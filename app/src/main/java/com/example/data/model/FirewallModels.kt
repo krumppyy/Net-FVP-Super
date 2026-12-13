@@ -30,6 +30,25 @@ enum class FirewallPosture(val title: String, val subtitle: String) {
     )
 }
 
+enum class TacticalProfile(val title: String, val subtitle: String) {
+    BALANCED(
+        "Balanced Guard",
+        "Smart Allowlist, BG trackers blocked, DoH & Nearby mDNS/SSDP isolated"
+    ),
+    PUBLIC_WIFI_FORTRESS(
+        "Public Wi-Fi Fortress",
+        "Strict Nearby/LAN isolation, block cleartext HTTP, DoH, Evil-Twin & DDoS"
+    ),
+    DUAL_SIM_SAVER(
+        "Dual-SIM Data Saver",
+        "BG trackers blocked, Night Lockdown on, Roaming & 2G/3G guarded"
+    ),
+    PARANOID_ZERO_TRUST(
+        "Paranoid Zero-Trust",
+        "Zero-Trust default block, FG+BG trackers, strict 60 PPS DDoS, Full PCAP"
+    )
+}
+
 enum class AppThemeOption(val displayName: String, val subtitle: String, val isDark: Boolean) {
     OBSIDIAN_CYBER("Obsidian Cyber", "Electric cyan & emerald on deep obsidian", true),
     EMERALD_TERMINAL("Emerald Terminal", "Phosphor SOC green on dark console", true),
@@ -83,7 +102,9 @@ enum class PacketDecision(val label: String) {
     NEARBY_BLOCKED("NEARBY DROP"),
     SINKHOLED("DNS SINKHOLE"),
     RATE_LIMITED("DDOS LIMIT"),
-    LOCKDOWN_BLOCKED("LOCKDOWN")
+    LOCKDOWN_BLOCKED("LOCKDOWN"),
+    PORT_HARDENING_BLOCKED("PORT GUARD"),
+    SCHEDULE_LOCKED("NIGHT GUARD")
 }
 
 enum class EndpointAction(val label: String) {
@@ -154,9 +175,11 @@ data class FirewallPreferences(
     val isLockdownMode: Boolean = false,
     val engineMode: EngineMode = EngineMode.HYBRID_TUN,
     val posture: FirewallPosture = FirewallPosture.SMART_ALLOWLIST,
+    val activeProfile: TacticalProfile = TacticalProfile.BALANCED,
     val autoStartOnBoot: Boolean = true,
     val ipv6LeakProtection: Boolean = true,
     val captivePortalBypass: Boolean = true,
+    // Tracker & Nearby Shields
     val blockBackgroundTrackersGlobal: Boolean = true,
     val blockForegroundTrackersGlobal: Boolean = false,
     val blockNearbyLanGlobal: Boolean = true,
@@ -165,10 +188,21 @@ data class FirewallPreferences(
     val blockNetbiosLlmnr: Boolean = true,
     val blockCastDiscovery: Boolean = false,
     val blockPrivateLanSubnets: Boolean = false,
+    // Protocol Hardening & Anti-Bypass Guards
+    val blockPlaintextHttp: Boolean = false,
+    val blockDnsBypassPorts: Boolean = true,
+    val blockDangerousPorts: Boolean = true,
+    val quarantineNewInstalledApps: Boolean = true,
+    // Scheduled Night Lockdown (automatic overnight background/screen-off clamp)
+    val nightScheduleEnabled: Boolean = false,
+    val nightStartHour: Int = 23,
+    val nightEndHour: Int = 7,
+    // DDoS, Port-Scan & Wi-Fi Security
     val ddosProtectionEnabled: Boolean = true,
     val ddosPpsThreshold: Int = 180,
     val portScanDetectionEnabled: Boolean = true,
     val wifiEvilTwinMonitorEnabled: Boolean = true,
+    // Encrypted DoH & Blocklist Categories
     val dohEnabled: Boolean = true,
     val dohProvider: DohProvider = DohProvider.CLOUDFLARE,
     val customDohUrl: String = "",
@@ -177,12 +211,29 @@ data class FirewallPreferences(
     val categoryAdsEnabled: Boolean = true,
     val categoryMalwareEnabled: Boolean = true,
     val categoryCryptoEnabled: Boolean = true,
+    // Appearance & PIN Vault
     val theme: AppThemeOption = AppThemeOption.OBSIDIAN_CYBER,
     val dynamicMaterialYou: Boolean = false,
     val pinVaultEnabled: Boolean = false,
     val pinSalt: String = "",
     val pinHash: String = ""
-)
+) {
+    fun computeSecurityScore(isVpnRunning: Boolean, isWifiUnsecured: Boolean): Int {
+        var score = 0
+        if (isVpnRunning) score += 25
+        if (dohEnabled) score += 12
+        if (blockBackgroundTrackersGlobal) score += 12
+        if (blockNearbyLanGlobal && blockMdns && blockSsdpUpnp) score += 10
+        if (ddosProtectionEnabled && portScanDetectionEnabled) score += 10
+        if (ipv6LeakProtection) score += 8
+        if (blockDnsBypassPorts && blockDangerousPorts) score += 8
+        if (autoStartOnBoot) score += 5
+        if (quarantineNewInstalledApps) score += 5
+        if (pinVaultEnabled) score += 5
+        if (isWifiUnsecured && !isLockdownMode) score = (score - 12).coerceAtLeast(0)
+        return score.coerceIn(0, 100)
+    }
+}
 
 data class NearbyAuditApp(
     val packageName: String,
@@ -196,4 +247,13 @@ data class ThroughputPoint(
     val timestampMs: Long,
     val allowedKbps: Float,
     val blockedCount: Int
+)
+
+data class DnsSelfTestResult(
+    val testedAtMs: Long,
+    val dohReachable: Boolean,
+    val dohLatencyMs: Long,
+    val trackerSinkholeWorking: Boolean,
+    val providerName: String,
+    val summary: String
 )

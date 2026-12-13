@@ -1,7 +1,12 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.NetFvpApp
@@ -13,15 +18,19 @@ import com.example.data.local.ThreatEventEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.AppThemeOption
 import com.example.data.model.BlocklistCategory
+import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.EndpointAction
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.NearbyAuditApp
+import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
+import com.example.vpn.AntiKillRuntimeState
 import com.example.vpn.FirewallRuntimeHub
 import com.example.vpn.NetworkAndAppMonitor
+import com.example.vpn.RuleEvaluator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,11 +42,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class PermissionReadinessState(
+    val hasPhoneState: Boolean = false,
+    val hasNotifications: Boolean = true,
+    val hasUsageAccess: Boolean = false,
+    val isBatteryUnrestricted: Boolean = false
+)
+
 class FirewallViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as NetFvpApp
     private val repository = app.firewallRepository
     private val prefsRepo = app.preferencesRepository
+    private val ruleEvaluator = RuleEvaluator()
 
     val preferences: StateFlow<FirewallPreferences> = prefsRepo.preferencesFlow.stateIn(
         viewModelScope,
@@ -46,6 +63,7 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     )
 
     val isVpnRunning: StateFlow<Boolean> = FirewallRuntimeHub.isVpnRunning
+    val antiKillState: StateFlow<AntiKillRuntimeState> = FirewallRuntimeHub.antiKillState
     val activeNetwork: StateFlow<ActiveNetworkState> = FirewallRuntimeHub.activeNetwork
     val currentPps: StateFlow<Int> = FirewallRuntimeHub.currentPps
     val throughputHistory: StateFlow<List<ThroughputPoint>> = FirewallRuntimeHub.throughputHistory
@@ -104,14 +122,17 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         0
     )
 
-    val activeBlocklistCount: StateFlow<Int> = repository.activeBlocklistCountFlow.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        0
-    )
-
     private val _nearbyAuditApps = MutableStateFlow<List<NearbyAuditApp>>(emptyList())
     val nearbyAuditApps: StateFlow<List<NearbyAuditApp>> = _nearbyAuditApps.asStateFlow()
+
+    private val _permissionReadiness = MutableStateFlow(PermissionReadinessState())
+    val permissionReadiness: StateFlow<PermissionReadinessState> = _permissionReadiness.asStateFlow()
+
+    private val _dnsSelfTestResult = MutableStateFlow<DnsSelfTestResult?>(null)
+    val dnsSelfTestResult: StateFlow<DnsSelfTestResult?> = _dnsSelfTestResult.asStateFlow()
+
+    private val _isRunningSelfTest = MutableStateFlow(false)
+    val isRunningSelfTest: StateFlow<Boolean> = _isRunningSelfTest.asStateFlow()
 
     private val _isVaultUnlocked = MutableStateFlow(false)
     val isVaultUnlocked: StateFlow<Boolean> = _isVaultUnlocked.asStateFlow()
@@ -125,13 +146,6 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private var previewMonitor: NetworkAndAppMonitor? = null
 
     init {
-        viewModelScope.launch {
-            _isSyncingApps.value = true
-            repository.initializeSeedAndSyncApps()
-            _nearbyAuditApps.value = repository.auditNearbyPermissionApps()
-            _isSyncingApps.value = false
-        }
-        // Keep live network telemetry accurate even while VPN is paused
         previewMonitor = NetworkAndAppMonitor(
             context = app,
             onStateChanged = { state ->
@@ -141,6 +155,14 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             },
             onWifiAnomalyDetected = { _, _ -> }
         ).also { it.start(viewModelScope) }
+
+        refreshPermissionState()
+
+        viewModelScope.launch {
+            _isSyncingApps.value = true
+            _nearbyAuditApps.value = repository.initializeSeedAndSyncApps()
+            _isSyncingApps.value = false
+        }
     }
 
     override fun onCleared() {
@@ -148,16 +170,73 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
     }
 
-    fun hasUsageAccessPermission(): Boolean = previewMonitor?.hasUsageStatsPermission() == true
+    fun refreshOnResume() {
+        refreshPermissionState()
+        previewMonitor?.refreshNetworkState()
+        viewModelScope.launch {
+            repository.refreshTrafficStatsOnly()
+        }
+    }
+
+    private fun refreshPermissionState() {
+        val hasPhone = ContextCompat.checkSelfPermission(
+            app,
+            Manifest.permission.READ_PHONE_STATE
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                app,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else true
+        val hasUsage = previewMonitor?.hasUsageStatsPermission() == true
+        val pm = app.getSystemService(PowerManager::class.java)
+        val batteryUnrestricted = runCatching {
+            pm?.isIgnoringBatteryOptimizations(app.packageName) == true
+        }.getOrDefault(false)
+        _permissionReadiness.value = PermissionReadinessState(
+            hasPhoneState = hasPhone,
+            hasNotifications = hasNotif,
+            hasUsageAccess = hasUsage,
+            isBatteryUnrestricted = batteryUnrestricted
+        )
+    }
+
+    fun evaluateLiveAppStatus(rule: AppRuleEntity): Pair<Boolean, String> {
+        return ruleEvaluator.evaluateAppBlockedForCurrentNetwork(
+            rule = rule,
+            prefs = preferences.value,
+            net = activeNetwork.value
+        )
+    }
 
     fun refreshAppsAndAudit() {
         viewModelScope.launch {
             _isSyncingApps.value = true
-            repository.syncInstalledApps()
-            _nearbyAuditApps.value = repository.auditNearbyPermissionApps()
+            _nearbyAuditApps.value = repository.syncInstalledAppsAndAuditNearby()
             previewMonitor?.refreshNetworkState()
+            refreshPermissionState()
             _isSyncingApps.value = false
             emitMessage("Synced installed apps & Nearby permissions")
+        }
+    }
+
+    fun applyTacticalProfile(profile: TacticalProfile) {
+        viewModelScope.launch {
+            repository.applyTacticalProfile(profile)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Profile applied: ${profile.title}")
+        }
+    }
+
+    fun runDnsSelfTest() {
+        if (_isRunningSelfTest.value) return
+        viewModelScope.launch {
+            _isRunningSelfTest.value = true
+            val result = repository.runDnsSelfTest()
+            _dnsSelfTestResult.value = result
+            _isRunningSelfTest.value = false
+            emitMessage(result.summary)
         }
     }
 
@@ -209,13 +288,12 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     fun updateAppRule(rule: AppRuleEntity) {
         viewModelScope.launch {
             repository.upsertAppRule(rule)
-            _nearbyAuditApps.value = repository.auditNearbyPermissionApps()
+            _nearbyAuditApps.value = _nearbyAuditApps.value.map { audit ->
+                if (audit.packageName == rule.packageName) audit.copy(isLanBlocked = !rule.allowLanNearby) else audit
+            }
             FirewallRuntimeHub.reloadVpnRules(app)
         }
     }
-
-    fun observeAppRule(packageName: String): Flow<AppRuleEntity?> =
-        repository.observeAppRule(packageName)
 
     fun observeEndpointsForApp(packageName: String): Flow<List<EndpointRuleEntity>> =
         repository.observeEndpointsForApp(packageName)
@@ -233,7 +311,7 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.upsertEndpointRule(packageName, hostOrIp, port, action)
             FirewallRuntimeHub.reloadVpnRules(app)
-            emitMessage("Endpoint rule saved: $hostOrIp (${action.label})")
+            emitMessage("Endpoint/CIDR rule saved: $hostOrIp (${action.label})")
         }
     }
 
@@ -277,7 +355,7 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 isAllowException = isAllowException
             )
             FirewallRuntimeHub.reloadVpnRules(app)
-            emitMessage(if (isAllowException) "Allowed domain: $domain" else "Sinkholed domain: $domain")
+            emitMessage(if (isAllowException) "Allowed rule: $domain" else "Blocked domain/CIDR: $domain")
         }
     }
 

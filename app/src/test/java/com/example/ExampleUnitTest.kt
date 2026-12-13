@@ -156,4 +156,106 @@ class ExampleUnitTest {
         // Verify RCODE = 3 (NXDOMAIN)
         assertEquals(0x83.toByte(), sinkhole[31])
     }
+
+    @Test
+    fun packetInspector_buildsValidIpv6DnsSinkhole_andMatchesCidr() {
+        // Minimal IPv6 (40 bytes) + UDP (8 bytes) + DNS header (12 bytes) = 60 bytes
+        val req = ByteArray(60)
+        req[0] = 0x60.toByte() // Version 6
+        req[4] = 0; req[5] = 20 // Payload length = 20 (8 UDP + 12 DNS)
+        req[6] = 17 // Next Header = UDP
+        req[7] = 64 // Hop limit
+        // Src IP: fd00:fvp::1
+        req[8] = 0xfd.toByte(); req[23] = 1
+        // Dst IP: fd00:fvp::2
+        req[24] = 0xfd.toByte(); req[39] = 2
+        // UDP src port 51000, dst port 53, length 20
+        req[40] = 0xC7.toByte(); req[41] = 0x38.toByte()
+        req[42] = 0; req[43] = 53
+        req[44] = 0; req[45] = 20
+
+        val parsed = PacketInspector.parse(req, req.size)
+        assertNotNull(parsed)
+        assertEquals(6, parsed!!.ipVersion)
+        assertEquals("DNS6", parsed.protocolName)
+
+        val sinkhole = PacketInspector.buildDnsSinkholeResponse(req, parsed)
+        assertNotNull(sinkhole)
+        assertEquals(60, sinkhole!!.size)
+        // Verify RCODE = 3 (NXDOMAIN) at offset 40 + 8 + 3 = 51
+        assertEquals(0x83.toByte(), sinkhole[51])
+        // Verify UDP checksum (bytes 46..47) is non-zero (mandatory per RFC 2460)
+        val checksum = ((sinkhole[46].toInt() and 0xFF) shl 8) or (sinkhole[47].toInt() and 0xFF)
+        assertTrue(checksum != 0)
+
+        // CIDR matching checks
+        assertTrue(PacketInspector.matchesIpOrCidr("185.220.101.42", "185.220.101.0/24"))
+        assertTrue(!PacketInspector.matchesIpOrCidr("185.220.102.1", "185.220.101.0/24"))
+        assertTrue(PacketInspector.matchesIpOrCidr("10.20.30.40", "10.0.0.0/8"))
+    }
+
+    @Test
+    fun ruleEvaluator_enforcesProtocolHardening_cidrBlocks_and_securityScore() {
+        val evaluator = RuleEvaluator()
+        val rule = AppRuleEntity(
+            packageName = "com.example.browser",
+            uid = 10300,
+            appName = "Browser",
+            isSystemApp = false
+        )
+        val wifiNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = "com.example.browser"
+        )
+        val prefs = FirewallPreferences(
+            blockPlaintextHttp = true,
+            blockDnsBypassPorts = true,
+            blockDangerousPorts = true
+        )
+
+        // 1. Cleartext HTTP (port 80) blocked when blockPlaintextHttp = true
+        val httpPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "93.184.216.34",
+            sourcePort = 44321, destPort = 80,
+            headerLength = 20, payloadOffset = 40, payloadLength = 20, totalLength = 60
+        )
+        val httpEval = evaluator.evaluatePacket(
+            uid = 10300, rule = rule, packet = httpPacket, prefs = prefs,
+            net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, httpEval.decision)
+
+        // 2. External DoT bypass (port 853) blocked
+        val dotPacket = httpPacket.copy(destPort = 853)
+        val dotEval = evaluator.evaluatePacket(
+            uid = 10300, rule = rule, packet = dotPacket, prefs = prefs,
+            net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, dotEval.decision)
+
+        // 3. Dangerous SMB port 445 blocked
+        val smbPacket = httpPacket.copy(destPort = 445)
+        val smbEval = evaluator.evaluatePacket(
+            uid = 10300, rule = rule, packet = smbPacket, prefs = prefs,
+            net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, smbEval.decision)
+
+        // 4. CIDR blocklist rule drops matching IP on HTTPS 443
+        val httpsPacket = httpPacket.copy(destIp = "185.220.101.77", destPort = 443)
+        val cidrEval = evaluator.evaluatePacket(
+            uid = 10300, rule = rule, packet = httpsPacket, prefs = prefs,
+            net = wifiNet, endpoints = emptyList(),
+            dnsBlocklist = listOf(DnsBlocklistEntity("185.220.101.0/24", BlocklistCategory.CUSTOM.name))
+        )
+        assertEquals(PacketDecision.SINKHOLED, cidrEval.decision)
+
+        // 5. Security score reflects armed vs paused + unsecured Wi-Fi penalty
+        val armedScore = prefs.computeSecurityScore(isVpnRunning = true, isWifiUnsecured = false)
+        val pausedScore = prefs.computeSecurityScore(isVpnRunning = false, isWifiUnsecured = true)
+        assertTrue(armedScore > pausedScore)
+        assertTrue(armedScore in 80..100)
+    }
 }

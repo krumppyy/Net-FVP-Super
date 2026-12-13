@@ -13,6 +13,7 @@ import com.example.data.model.DohProvider
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.TacticalProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -30,6 +31,7 @@ class PreferencesRepository(private val context: Context) {
         val LOCKDOWN_MODE = booleanPreferencesKey("lockdown_mode")
         val ENGINE_MODE = stringPreferencesKey("engine_mode")
         val POSTURE = stringPreferencesKey("posture")
+        val ACTIVE_PROFILE = stringPreferencesKey("active_profile")
         val AUTO_START_BOOT = booleanPreferencesKey("auto_start_boot")
         val IPV6_LEAK_GUARD = booleanPreferencesKey("ipv6_leak_guard")
         val CAPTIVE_PORTAL_BYPASS = booleanPreferencesKey("captive_portal_bypass")
@@ -41,6 +43,13 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_NETBIOS = booleanPreferencesKey("block_netbios")
         val BLOCK_CAST = booleanPreferencesKey("block_cast")
         val BLOCK_PRIVATE_LAN = booleanPreferencesKey("block_private_lan")
+        val BLOCK_PLAINTEXT_HTTP = booleanPreferencesKey("block_plaintext_http")
+        val BLOCK_DNS_BYPASS = booleanPreferencesKey("block_dns_bypass")
+        val BLOCK_DANGEROUS_PORTS = booleanPreferencesKey("block_dangerous_ports")
+        val QUARANTINE_NEW_APPS = booleanPreferencesKey("quarantine_new_apps")
+        val NIGHT_SCHEDULE_ENABLED = booleanPreferencesKey("night_schedule_enabled")
+        val NIGHT_START_HOUR = intPreferencesKey("night_start_hour")
+        val NIGHT_END_HOUR = intPreferencesKey("night_end_hour")
         val DDOS_ENABLED = booleanPreferencesKey("ddos_enabled")
         val DDOS_PPS = intPreferencesKey("ddos_pps")
         val PORT_SCAN_ENABLED = booleanPreferencesKey("port_scan_enabled")
@@ -68,6 +77,8 @@ class PreferencesRepository(private val context: Context) {
                 ?: EngineMode.HYBRID_TUN,
             posture = prefs[Keys.POSTURE]?.let { runCatching { FirewallPosture.valueOf(it) }.getOrNull() }
                 ?: FirewallPosture.SMART_ALLOWLIST,
+            activeProfile = prefs[Keys.ACTIVE_PROFILE]?.let { runCatching { TacticalProfile.valueOf(it) }.getOrNull() }
+                ?: TacticalProfile.BALANCED,
             autoStartOnBoot = prefs[Keys.AUTO_START_BOOT] ?: true,
             ipv6LeakProtection = prefs[Keys.IPV6_LEAK_GUARD] ?: true,
             captivePortalBypass = prefs[Keys.CAPTIVE_PORTAL_BYPASS] ?: true,
@@ -79,6 +90,13 @@ class PreferencesRepository(private val context: Context) {
             blockNetbiosLlmnr = prefs[Keys.BLOCK_NETBIOS] ?: true,
             blockCastDiscovery = prefs[Keys.BLOCK_CAST] ?: false,
             blockPrivateLanSubnets = prefs[Keys.BLOCK_PRIVATE_LAN] ?: false,
+            blockPlaintextHttp = prefs[Keys.BLOCK_PLAINTEXT_HTTP] ?: false,
+            blockDnsBypassPorts = prefs[Keys.BLOCK_DNS_BYPASS] ?: true,
+            blockDangerousPorts = prefs[Keys.BLOCK_DANGEROUS_PORTS] ?: true,
+            quarantineNewInstalledApps = prefs[Keys.QUARANTINE_NEW_APPS] ?: true,
+            nightScheduleEnabled = prefs[Keys.NIGHT_SCHEDULE_ENABLED] ?: false,
+            nightStartHour = prefs[Keys.NIGHT_START_HOUR] ?: 23,
+            nightEndHour = prefs[Keys.NIGHT_END_HOUR] ?: 7,
             ddosProtectionEnabled = prefs[Keys.DDOS_ENABLED] ?: true,
             ddosPpsThreshold = prefs[Keys.DDOS_PPS] ?: 180,
             portScanDetectionEnabled = prefs[Keys.PORT_SCAN_ENABLED] ?: true,
@@ -110,6 +128,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LOCKDOWN_MODE] = updated.isLockdownMode
             prefs[Keys.ENGINE_MODE] = updated.engineMode.name
             prefs[Keys.POSTURE] = updated.posture.name
+            prefs[Keys.ACTIVE_PROFILE] = updated.activeProfile.name
             prefs[Keys.AUTO_START_BOOT] = updated.autoStartOnBoot
             prefs[Keys.IPV6_LEAK_GUARD] = updated.ipv6LeakProtection
             prefs[Keys.CAPTIVE_PORTAL_BYPASS] = updated.captivePortalBypass
@@ -121,6 +140,13 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_NETBIOS] = updated.blockNetbiosLlmnr
             prefs[Keys.BLOCK_CAST] = updated.blockCastDiscovery
             prefs[Keys.BLOCK_PRIVATE_LAN] = updated.blockPrivateLanSubnets
+            prefs[Keys.BLOCK_PLAINTEXT_HTTP] = updated.blockPlaintextHttp
+            prefs[Keys.BLOCK_DNS_BYPASS] = updated.blockDnsBypassPorts
+            prefs[Keys.BLOCK_DANGEROUS_PORTS] = updated.blockDangerousPorts
+            prefs[Keys.QUARANTINE_NEW_APPS] = updated.quarantineNewInstalledApps
+            prefs[Keys.NIGHT_SCHEDULE_ENABLED] = updated.nightScheduleEnabled
+            prefs[Keys.NIGHT_START_HOUR] = updated.nightStartHour
+            prefs[Keys.NIGHT_END_HOUR] = updated.nightEndHour
             prefs[Keys.DDOS_ENABLED] = updated.ddosProtectionEnabled
             prefs[Keys.DDOS_PPS] = updated.ddosPpsThreshold
             prefs[Keys.PORT_SCAN_ENABLED] = updated.portScanDetectionEnabled

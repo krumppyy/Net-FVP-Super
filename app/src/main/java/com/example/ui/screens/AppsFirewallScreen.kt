@@ -1,9 +1,5 @@
 package com.example.ui.screens
 
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,6 +36,7 @@ import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SimCard
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
@@ -64,6 +61,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +80,7 @@ import com.example.data.local.AppRuleEntity
 import com.example.data.local.ConnectionLogEntity
 import com.example.data.local.EndpointRuleEntity
 import com.example.data.model.EndpointAction
+import com.example.ui.components.AppIconCache
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
 import kotlinx.coroutines.flow.Flow
@@ -95,12 +94,21 @@ private enum class AppFilterTab(val label: String) {
     NEARBY("Nearby Perms")
 }
 
+private enum class AppSortOption(val label: String) {
+    NAME("A–Z"),
+    MOST_DATA("Most Data"),
+    MOST_BLOCKED("Most Blocked"),
+    BLOCKED_FIRST("Blocked First")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppsFirewallScreen(
     rules: List<AppRuleEntity>,
     isSyncing: Boolean,
     foregroundPackage: String?,
+    activeNetworkBadge: String,
+    evaluateLiveAppStatus: (AppRuleEntity) -> Pair<Boolean, String>,
     onUpdateRule: (AppRuleEntity) -> Unit,
     onBulkBlockSystem: () -> Unit,
     onBulkForegroundOnly: () -> Unit,
@@ -113,11 +121,13 @@ fun AppsFirewallScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(AppFilterTab.ALL) }
+    var selectedSort by remember { mutableStateOf(AppSortOption.NAME) }
+    var sortMenuExpanded by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var inspectingPackage by remember { mutableStateOf<String?>(null) }
 
-    val filteredRules = remember(rules, searchQuery, selectedFilter) {
-        rules.filter { rule ->
+    val filteredRules = remember(rules, searchQuery, selectedFilter, selectedSort) {
+        val base = rules.filter { rule ->
             val matchesQuery = searchQuery.isBlank() ||
                 rule.appName.contains(searchQuery, ignoreCase = true) ||
                 rule.packageName.contains(searchQuery, ignoreCase = true)
@@ -130,6 +140,12 @@ fun AppsFirewallScreen(
                 AppFilterTab.NEARBY -> rule.hasNearbyPermissions || !rule.allowLanNearby
             }
             matchesQuery && matchesTab
+        }
+        when (selectedSort) {
+            AppSortOption.NAME -> base.sortedWith(compareBy<AppRuleEntity> { it.isSystemApp }.thenBy { it.appName.lowercase() })
+            AppSortOption.MOST_DATA -> base.sortedByDescending { it.bytesRx + it.bytesTx }
+            AppSortOption.MOST_BLOCKED -> base.sortedWith(compareByDescending<AppRuleEntity> { it.blockedHits }.thenBy { it.appName.lowercase() })
+            AppSortOption.BLOCKED_FIRST -> base.sortedWith(compareByDescending<AppRuleEntity> { it.isAnyNetworkBlocked }.thenBy { it.appName.lowercase() })
         }
     }
 
@@ -222,21 +238,58 @@ fun AppsFirewallScreen(
             }
         }
 
-        // Summary Count Strip
+        // Summary Count + Sort Selector Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "${filteredRules.size} apps shown · Tap any app for 13-channel matrix",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (isSyncing) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "${filteredRules.size} apps · Tap for 13-channel matrix",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (isSyncing) {
+                    Spacer(Modifier.width(8.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                }
+            }
+            Box {
+                FilterChip(
+                    selected = selectedSort != AppSortOption.NAME,
+                    onClick = { sortMenuExpanded = true },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Sort,
+                            contentDescription = "Sort apps",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text(selectedSort.label, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("apps_sort_chip")
+                )
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false }
+                ) {
+                    AppSortOption.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text("Sort: ${option.label}") },
+                            onClick = {
+                                selectedSort = option
+                                sortMenuExpanded = false
+                            }
+                        )
+                    }
+                }
             }
         }
 
@@ -279,8 +332,15 @@ fun AppsFirewallScreen(
         val appLogs by observeLogsForApp(activeInspectRule.packageName)
             .collectAsStateWithLifecycle(initialValue = emptyList())
 
+        val (isBlockedNow, liveReason) = remember(activeInspectRule, activeNetworkBadge) {
+            evaluateLiveAppStatus(activeInspectRule)
+        }
+
         AppFirewallInspectorSheet(
             rule = activeInspectRule,
+            activeNetworkBadge = activeNetworkBadge,
+            isBlockedNow = isBlockedNow,
+            liveStatusReason = liveReason,
             endpoints = endpoints,
             recentAppLogs = appLogs,
             onDismiss = { inspectingPackage = null },
@@ -434,6 +494,9 @@ private fun MiniMatrixToggle(
 @Composable
 private fun AppFirewallInspectorSheet(
     rule: AppRuleEntity,
+    activeNetworkBadge: String,
+    isBlockedNow: Boolean,
+    liveStatusReason: String,
     endpoints: List<EndpointRuleEntity>,
     recentAppLogs: List<ConnectionLogEntity>,
     onDismiss: () -> Unit,
@@ -472,6 +535,41 @@ private fun AppFirewallInspectorSheet(
                         style = MonoTelemetryStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Live Network Evaluation Banner
+            val statusTint = if (isBlockedNow) tactical.threat else tactical.safe
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = statusTint.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, statusTint.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isBlockedNow) Icons.Filled.Block else Icons.Filled.Check,
+                        contentDescription = "Live app status",
+                        tint = statusTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isBlockedNow) "LIVE STATUS: BLOCKED" else "LIVE STATUS: ALLOWED",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = statusTint,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "$activeNetworkBadge · $liveStatusReason",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
 
@@ -579,7 +677,7 @@ private fun AppFirewallInspectorSheet(
             OutlinedTextField(
                 value = newEndpointHost,
                 onValueChange = { newEndpointHost = it },
-                label = { Text("Domain or IP (e.g. graph.facebook.com)") },
+                label = { Text("Domain, IP, or CIDR (e.g. 185.220.101.0/24)") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -732,16 +830,18 @@ private fun InspectorSwitchRow(
 @Composable
 fun AppIconBadge(packageName: String, isSystem: Boolean) {
     val context = LocalContext.current
-    val bitmap = remember(packageName) {
-        runCatching {
-            val drawable = context.packageManager.getApplicationIcon(packageName)
-            drawableToBitmap(drawable, 72)
-        }.getOrNull()
+    val bitmap by produceState(
+        initialValue = AppIconCache.getCached(packageName),
+        key1 = packageName
+    ) {
+        if (value == null) {
+            value = AppIconCache.loadIcon(context, packageName)
+        }
     }
 
     if (bitmap != null) {
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = bitmap!!.asImageBitmap(),
             contentDescription = "$packageName icon",
             modifier = Modifier
                 .size(42.dp)
@@ -779,17 +879,6 @@ fun TagBadge(text: String, color: Color) {
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
         )
     }
-}
-
-private fun drawableToBitmap(drawable: Drawable, sizePx: Int): Bitmap {
-    if (drawable is BitmapDrawable && drawable.bitmap != null) {
-        return drawable.bitmap
-    }
-    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    drawable.setBounds(0, 0, canvas.width, canvas.height)
-    drawable.draw(canvas)
-    return bmp
 }
 
 fun formatBytes(bytes: Long): String {

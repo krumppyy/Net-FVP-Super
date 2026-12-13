@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.Manifest
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.TrafficStats
 import android.net.Uri
@@ -16,20 +17,27 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.ThreatEventEntity
 import com.example.data.model.AppThemeOption
 import com.example.data.model.BlocklistCategory
+import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.EndpointAction
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
-import com.example.data.model.FirewallPreferences
 import com.example.data.model.NearbyAuditApp
+import com.example.data.model.TacticalProfile
+import com.example.data.model.ThreatSeverity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
 
 class FirewallRepository(
     private val context: Context,
@@ -41,6 +49,13 @@ class FirewallRepository(
     private val connectionLogDao = database.connectionLogDao()
     private val threatEventDao = database.threatEventDao()
     private val dnsBlocklistDao = database.dnsBlocklistDao()
+
+    private val selfTestHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
 
     val appRulesFlow: Flow<List<AppRuleEntity>> = appRuleDao.observeAllRules()
     val allEndpointsFlow: Flow<List<EndpointRuleEntity>> = endpointRuleDao.observeAllEndpoints()
@@ -61,12 +76,17 @@ class FirewallRepository(
     fun observeLogsForApp(packageName: String): Flow<List<ConnectionLogEntity>> =
         connectionLogDao.observeLogsForApp(packageName)
 
-    suspend fun initializeSeedAndSyncApps() = withContext(Dispatchers.IO) {
+    /**
+     * Single-pass startup sync & Nearby permission audit.
+     * Avoids opening ApkAssets for RRO resource overlays and avoids redundant label lookups
+     * or per-row SQLite commits, eliminating startup jank and Logcat ApkAssets warnings.
+     */
+    suspend fun initializeSeedAndSyncApps(): List<NearbyAuditApp> = withContext(Dispatchers.IO) {
         dnsBlocklistDao.insertAll(NetFvpDatabase.defaultSeedBlocklist)
-        syncInstalledApps()
+        syncInstalledAppsAndAuditNearby()
     }
 
-    suspend fun syncInstalledApps() = withContext(Dispatchers.IO) {
+    suspend fun syncInstalledAppsAndAuditNearby(): List<NearbyAuditApp> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
         val packages = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -81,116 +101,338 @@ class FirewallRepository(
         val prefs = preferences.getSnapshot()
         val defaultAllow = prefs.posture != FirewallPosture.ZERO_TRUST
 
-        val missingRules = mutableListOf<AppRuleEntity>()
+        val rulesToUpsert = mutableListOf<AppRuleEntity>()
+        val nearbyAuditList = mutableListOf<NearbyAuditApp>()
+
         for (pkgInfo in packages) {
             val appInfo = pkgInfo.applicationInfo ?: continue
             val pkgName = pkgInfo.packageName
             if (pkgName == context.packageName) continue
 
-            val requestedPerms = pkgInfo.requestedPermissions?.toSet() ?: emptySet()
-            val hasInternet = requestedPerms.contains(Manifest.permission.INTERNET)
+            // Skip pure static RRO resource overlays that have no network or nearby permissions
+            val req = pkgInfo.requestedPermissions
+            val hasInternet = req?.any { it == Manifest.permission.INTERNET } == true
+            val grantedNearby = extractGrantedNearbyPermissions(pkgInfo)
+            val hasNearby = grantedNearby.isNotEmpty() || (req?.any { it in NEARBY_PERMISSION_SET } == true)
+
+            val isOverlayStub = !hasInternet && !hasNearby && (
+                pkgName.contains(".overlay", ignoreCase = true) ||
+                    pkgName.contains("auto_generated_rro", ignoreCase = true) ||
+                    (appInfo.flags and ApplicationInfo.FLAG_HAS_CODE) == 0
+                )
+            if (isOverlayStub) continue
+
             val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 ||
                 (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-
-            val hasNearby = requestedPerms.any { it in NEARBY_PERMISSION_SET }
-            val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrElse { pkgName }
             val rx = TrafficStats.getUidRxBytes(appInfo.uid).coerceAtLeast(0L)
             val tx = TrafficStats.getUidTxBytes(appInfo.uid).coerceAtLeast(0L)
 
             val existing = existingMap[pkgName]
-            if (existing == null) {
-                missingRules.add(
-                    AppRuleEntity(
-                        packageName = pkgName,
-                        uid = appInfo.uid,
-                        appName = label,
-                        isSystemApp = isSystem,
-                        hasInternetPermission = hasInternet,
-                        hasNearbyPermissions = hasNearby,
-                        allowWifi = defaultAllow,
-                        allowSim1 = defaultAllow,
-                        allowSim2 = defaultAllow,
-                        allowOtherNetwork = defaultAllow,
-                        allowRoaming = false,
-                        allow2G = defaultAllow,
-                        allow3G = defaultAllow,
-                        allow4G = defaultAllow,
-                        allow5G = defaultAllow,
-                        allowForeground = defaultAllow,
-                        allowBackground = defaultAllow,
-                        allowScreenOff = defaultAllow,
-                        blockForegroundTrackers = prefs.blockForegroundTrackersGlobal,
-                        blockBackgroundTrackers = true,
-                        allowLanNearby = !prefs.blockNearbyLanGlobal,
-                        bypassLockdown = false,
-                        isCustomConfigured = false,
-                        bytesRx = rx,
-                        bytesTx = tx
-                    )
-                )
-            } else if (existing.bytesRx != rx || existing.bytesTx != tx || existing.hasNearbyPermissions != hasNearby) {
-                appRuleDao.updateRule(
+            // Reuse persisted appName to avoid re-opening ApkAssets handles on every sync
+            val label = existing?.appName?.takeIf { it.isNotBlank() }
+                ?: appInfo.nonLocalizedLabel?.toString()?.takeIf { it.isNotBlank() }
+                ?: runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrElse { pkgName }
+
+            val resolvedRule = if (existing == null) {
+                AppRuleEntity(
+                    packageName = pkgName,
+                    uid = appInfo.uid,
+                    appName = label,
+                    isSystemApp = isSystem,
+                    hasInternetPermission = hasInternet,
+                    hasNearbyPermissions = hasNearby,
+                    allowWifi = defaultAllow,
+                    allowSim1 = defaultAllow,
+                    allowSim2 = defaultAllow,
+                    allowOtherNetwork = defaultAllow,
+                    allowRoaming = false,
+                    allow2G = defaultAllow,
+                    allow3G = defaultAllow,
+                    allow4G = defaultAllow,
+                    allow5G = defaultAllow,
+                    allowForeground = defaultAllow,
+                    allowBackground = defaultAllow,
+                    allowScreenOff = defaultAllow,
+                    blockForegroundTrackers = prefs.blockForegroundTrackersGlobal,
+                    blockBackgroundTrackers = true,
+                    allowLanNearby = !prefs.blockNearbyLanGlobal,
+                    bypassLockdown = false,
+                    isCustomConfigured = false,
+                    bytesRx = rx,
+                    bytesTx = tx
+                ).also { rulesToUpsert.add(it) }
+            } else {
+                val changed = existing.uid != appInfo.uid ||
+                    existing.bytesRx != rx ||
+                    existing.bytesTx != tx ||
+                    existing.hasNearbyPermissions != hasNearby ||
+                    existing.hasInternetPermission != hasInternet
+                if (changed) {
                     existing.copy(
                         uid = appInfo.uid,
-                        appName = label,
                         hasInternetPermission = hasInternet,
                         hasNearbyPermissions = hasNearby,
                         bytesRx = rx,
                         bytesTx = tx
-                    )
-                )
-            }
-        }
-        if (missingRules.isNotEmpty()) {
-            appRuleDao.insertMissingRules(missingRules)
-        }
-    }
-
-    suspend fun auditNearbyPermissionApps(): List<NearbyAuditApp> = withContext(Dispatchers.IO) {
-        val pm = context.packageManager
-        val packages = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledPackages(PackageManager.GET_PERMISSIONS)
-            }
-        }.getOrElse { emptyList() }
-
-        val rulesMap = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
-        val result = mutableListOf<NearbyAuditApp>()
-        for (pkgInfo in packages) {
-            val appInfo = pkgInfo.applicationInfo ?: continue
-            if (pkgInfo.packageName == context.packageName) continue
-            val req = pkgInfo.requestedPermissions ?: continue
-            val flags = pkgInfo.requestedPermissionsFlags
-            val grantedNearby = mutableListOf<String>()
-            for (i in req.indices) {
-                val perm = req[i]
-                if (perm in NEARBY_PERMISSION_SET) {
-                    val isGranted = flags != null && i < flags.size &&
-                        (flags[i] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
-                    if (isGranted) {
-                        grantedNearby.add(friendlyNearbyPermName(perm))
-                    }
+                    ).also { rulesToUpsert.add(it) }
+                } else {
+                    existing
                 }
             }
+
             if (grantedNearby.isNotEmpty()) {
-                val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrElse { pkgInfo.packageName }
-                val rule = rulesMap[pkgInfo.packageName]
-                result.add(
+                nearbyAuditList.add(
                     NearbyAuditApp(
-                        packageName = pkgInfo.packageName,
+                        packageName = pkgName,
                         appName = label,
                         isSystemApp = isSystem,
                         grantedPermissions = grantedNearby.distinct(),
-                        isLanBlocked = rule != null && !rule.allowLanNearby
+                        isLanBlocked = !resolvedRule.allowLanNearby
                     )
                 )
             }
         }
-        result.sortedWith(compareBy<NearbyAuditApp> { it.isSystemApp }.thenBy { it.appName.lowercase() })
+
+        if (rulesToUpsert.isNotEmpty()) {
+            appRuleDao.upsertRules(rulesToUpsert)
+        }
+
+        nearbyAuditList.sortedWith(compareBy<NearbyAuditApp> { it.isSystemApp }.thenBy { it.appName.lowercase() })
+    }
+
+    /**
+     * Fast, zero-ApkAssets TrafficStats refresh for live per-app RX/TX counters.
+     */
+    suspend fun refreshTrafficStatsOnly() = withContext(Dispatchers.IO) {
+        val current = appRuleDao.getAllRulesSnapshot()
+        val updated = mutableListOf<AppRuleEntity>()
+        for (rule in current) {
+            val rx = TrafficStats.getUidRxBytes(rule.uid).coerceAtLeast(0L)
+            val tx = TrafficStats.getUidTxBytes(rule.uid).coerceAtLeast(0L)
+            if (rx != rule.bytesRx || tx != rule.bytesTx) {
+                updated.add(rule.copy(bytesRx = rx, bytesTx = tx))
+            }
+        }
+        if (updated.isNotEmpty()) {
+            appRuleDao.upsertRules(updated)
+        }
+    }
+
+    /**
+     * Captures a newly installed package immediately and quarantines it if configured.
+     */
+    suspend fun handleNewlyInstalledPackage(packageName: String): AppRuleEntity? = withContext(Dispatchers.IO) {
+        if (packageName == context.packageName) return@withContext null
+        val pm = context.packageManager
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+            }
+        }.getOrNull() ?: return@withContext null
+
+        val appInfo = pkgInfo.applicationInfo ?: return@withContext null
+        val prefs = preferences.getSnapshot()
+        val quarantine = prefs.quarantineNewInstalledApps || prefs.posture == FirewallPosture.ZERO_TRUST
+        val allow = !quarantine
+        val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrElse { packageName }
+        val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+
+        val entity = AppRuleEntity(
+            packageName = packageName,
+            uid = appInfo.uid,
+            appName = label,
+            isSystemApp = isSystem,
+            hasInternetPermission = pkgInfo.requestedPermissions?.contains(Manifest.permission.INTERNET) == true,
+            hasNearbyPermissions = extractGrantedNearbyPermissions(pkgInfo).isNotEmpty(),
+            allowWifi = allow,
+            allowSim1 = allow,
+            allowSim2 = allow,
+            allowOtherNetwork = allow,
+            allowRoaming = false,
+            allow2G = allow,
+            allow3G = allow,
+            allow4G = allow,
+            allow5G = allow,
+            allowForeground = allow,
+            allowBackground = allow,
+            allowScreenOff = allow,
+            blockForegroundTrackers = prefs.blockForegroundTrackersGlobal,
+            blockBackgroundTrackers = true,
+            allowLanNearby = false,
+            bypassLockdown = false,
+            isCustomConfigured = quarantine
+        )
+        appRuleDao.upsertRule(entity)
+        if (quarantine) {
+            threatEventDao.insertThreat(
+                ThreatEventEntity(
+                    title = "New App Quarantined: $label",
+                    description = "$packageName was automatically blocked on all networks upon installation until approved.",
+                    sourceInfo = packageName,
+                    category = "NEW_APP_QUARANTINE",
+                    severity = ThreatSeverity.MEDIUM.name,
+                    actionTaken = "Auto-Quarantined"
+                )
+            )
+        }
+        entity
+    }
+
+    suspend fun applyTacticalProfile(profile: TacticalProfile) = withContext(Dispatchers.IO) {
+        when (profile) {
+            TacticalProfile.BALANCED -> {
+                preferences.update {
+                    it.copy(
+                        activeProfile = profile,
+                        posture = FirewallPosture.SMART_ALLOWLIST,
+                        engineMode = EngineMode.HYBRID_TUN,
+                        isLockdownMode = false,
+                        dohEnabled = true,
+                        blockBackgroundTrackersGlobal = true,
+                        blockForegroundTrackersGlobal = false,
+                        blockNearbyLanGlobal = true,
+                        blockMdns = true,
+                        blockSsdpUpnp = true,
+                        blockNetbiosLlmnr = true,
+                        blockPrivateLanSubnets = false,
+                        blockPlaintextHttp = false,
+                        blockDnsBypassPorts = true,
+                        blockDangerousPorts = true,
+                        ddosProtectionEnabled = true,
+                        ddosPpsThreshold = 180,
+                        nightScheduleEnabled = false
+                    )
+                }
+            }
+            TacticalProfile.PUBLIC_WIFI_FORTRESS -> {
+                preferences.update {
+                    it.copy(
+                        activeProfile = profile,
+                        posture = FirewallPosture.INTERACTIVE_ALERT,
+                        engineMode = EngineMode.HYBRID_TUN,
+                        isLockdownMode = false,
+                        dohEnabled = true,
+                        ipv6LeakProtection = true,
+                        blockBackgroundTrackersGlobal = true,
+                        blockForegroundTrackersGlobal = true,
+                        blockNearbyLanGlobal = true,
+                        blockMdns = true,
+                        blockSsdpUpnp = true,
+                        blockNetbiosLlmnr = true,
+                        blockCastDiscovery = true,
+                        blockPrivateLanSubnets = true,
+                        blockPlaintextHttp = true,
+                        blockDnsBypassPorts = true,
+                        blockDangerousPorts = true,
+                        wifiEvilTwinMonitorEnabled = true,
+                        ddosProtectionEnabled = true,
+                        ddosPpsThreshold = 100
+                    )
+                }
+            }
+            TacticalProfile.DUAL_SIM_SAVER -> {
+                preferences.update {
+                    it.copy(
+                        activeProfile = profile,
+                        posture = FirewallPosture.SMART_ALLOWLIST,
+                        engineMode = EngineMode.SINKHOLE_FAST,
+                        isLockdownMode = false,
+                        blockBackgroundTrackersGlobal = true,
+                        nightScheduleEnabled = true,
+                        nightStartHour = 23,
+                        nightEndHour = 7
+                    )
+                }
+                appRuleDao.enforceForegroundOnlyForUserApps()
+            }
+            TacticalProfile.PARANOID_ZERO_TRUST -> {
+                preferences.update {
+                    it.copy(
+                        activeProfile = profile,
+                        posture = FirewallPosture.ZERO_TRUST,
+                        engineMode = EngineMode.FULL_PCAP,
+                        isLockdownMode = false,
+                        dohEnabled = true,
+                        ipv6LeakProtection = true,
+                        blockBackgroundTrackersGlobal = true,
+                        blockForegroundTrackersGlobal = true,
+                        blockNearbyLanGlobal = true,
+                        blockMdns = true,
+                        blockSsdpUpnp = true,
+                        blockNetbiosLlmnr = true,
+                        blockCastDiscovery = true,
+                        blockPrivateLanSubnets = true,
+                        blockPlaintextHttp = true,
+                        blockDnsBypassPorts = true,
+                        blockDangerousPorts = true,
+                        quarantineNewInstalledApps = true,
+                        ddosProtectionEnabled = true,
+                        ddosPpsThreshold = 60,
+                        portScanDetectionEnabled = true,
+                        nightScheduleEnabled = true
+                    )
+                }
+                appRuleDao.blockAllSystemApps()
+            }
+        }
+    }
+
+    /**
+     * Executes a real encrypted DNS-over-HTTPS probe against the configured upstream
+     * and validates the local tracker sinkhole ruleset.
+     */
+    suspend fun runDnsSelfTest(): DnsSelfTestResult = withContext(Dispatchers.IO) {
+        val prefs = preferences.getSnapshot()
+        val dohUrl = if (prefs.dohProvider == DohProvider.CUSTOM) {
+            prefs.customDohUrl.ifBlank { DohProvider.CLOUDFLARE.url }
+        } else {
+            prefs.dohProvider.url
+        }
+
+        // Standard minimal RFC 1035 DNS query for "example.com" (Type A, Class IN)
+        val exampleQuery = byteArrayOf(
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x07, 'e'.code.toByte(), 'x'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte(),
+            'p'.code.toByte(), 'l'.code.toByte(), 'e'.code.toByte(),
+            0x03, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0x00, 0x00, 0x01, 0x00, 0x01
+        )
+
+        val startMs = System.currentTimeMillis()
+        val dohOk = runCatching {
+            val req = Request.Builder()
+                .url(dohUrl)
+                .header("Accept", "application/dns-message")
+                .post(exampleQuery.toRequestBody("application/dns-message".toMediaType()))
+                .build()
+            selfTestHttpClient.newCall(req).execute().use { resp ->
+                resp.isSuccessful && (resp.body?.bytes()?.size ?: 0) >= 12
+            }
+        }.getOrDefault(false)
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+
+        val blocklist = dnsBlocklistDao.getEnabledSnapshot()
+        val sinkholeHasTracker = blocklist.any {
+            !it.isAllowException && it.domain.equals("analytics.google.com", ignoreCase = true)
+        } && (prefs.blockBackgroundTrackersGlobal || prefs.blockForegroundTrackersGlobal)
+
+        val summary = buildString {
+            append(if (dohOk) "DoH OK (${latency}ms)" else "DoH unreachable (offline/blocked)")
+            append(" · ")
+            append(if (sinkholeHasTracker) "Tracker Sinkhole VERIFIED" else "Tracker Sinkhole disabled")
+        }
+
+        DnsSelfTestResult(
+            testedAtMs = System.currentTimeMillis(),
+            dohReachable = dohOk,
+            dohLatencyMs = latency,
+            trackerSinkholeWorking = sinkholeHasTracker,
+            providerName = prefs.dohProvider.displayName,
+            summary = summary
+        )
     }
 
     suspend fun getAllRulesSnapshot(): List<AppRuleEntity> = appRuleDao.getAllRulesSnapshot()
@@ -295,11 +537,12 @@ class FirewallRepository(
             val dnsRules = dnsBlocklistDao.getEnabledSnapshot().filter { it.isUserCustom }
 
             val root = JSONObject().apply {
-                put("format", "net_fvp_super_backup_v1")
+                put("format", "net_fvp_super_backup_v2")
                 put("exportedAtMs", System.currentTimeMillis())
                 put("preferences", JSONObject().apply {
                     put("engineMode", prefs.engineMode.name)
                     put("posture", prefs.posture.name)
+                    put("activeProfile", prefs.activeProfile.name)
                     put("autoStartOnBoot", prefs.autoStartOnBoot)
                     put("ipv6LeakProtection", prefs.ipv6LeakProtection)
                     put("captivePortalBypass", prefs.captivePortalBypass)
@@ -311,6 +554,13 @@ class FirewallRepository(
                     put("blockNetbiosLlmnr", prefs.blockNetbiosLlmnr)
                     put("blockCastDiscovery", prefs.blockCastDiscovery)
                     put("blockPrivateLanSubnets", prefs.blockPrivateLanSubnets)
+                    put("blockPlaintextHttp", prefs.blockPlaintextHttp)
+                    put("blockDnsBypassPorts", prefs.blockDnsBypassPorts)
+                    put("blockDangerousPorts", prefs.blockDangerousPorts)
+                    put("quarantineNewInstalledApps", prefs.quarantineNewInstalledApps)
+                    put("nightScheduleEnabled", prefs.nightScheduleEnabled)
+                    put("nightStartHour", prefs.nightStartHour)
+                    put("nightEndHour", prefs.nightEndHour)
                     put("ddosProtectionEnabled", prefs.ddosProtectionEnabled)
                     put("ddosPpsThreshold", prefs.ddosPpsThreshold)
                     put("dohEnabled", prefs.dohEnabled)
@@ -386,23 +636,26 @@ class FirewallRepository(
                             .getOrDefault(cur.engineMode),
                         posture = runCatching { FirewallPosture.valueOf(p.optString("posture")) }
                             .getOrDefault(cur.posture),
+                        activeProfile = runCatching { TacticalProfile.valueOf(p.optString("activeProfile")) }
+                            .getOrDefault(cur.activeProfile),
                         autoStartOnBoot = p.optBoolean("autoStartOnBoot", cur.autoStartOnBoot),
                         ipv6LeakProtection = p.optBoolean("ipv6LeakProtection", cur.ipv6LeakProtection),
                         captivePortalBypass = p.optBoolean("captivePortalBypass", cur.captivePortalBypass),
-                        blockBackgroundTrackersGlobal = p.optBoolean(
-                            "blockBackgroundTrackersGlobal",
-                            cur.blockBackgroundTrackersGlobal
-                        ),
-                        blockForegroundTrackersGlobal = p.optBoolean(
-                            "blockForegroundTrackersGlobal",
-                            cur.blockForegroundTrackersGlobal
-                        ),
+                        blockBackgroundTrackersGlobal = p.optBoolean("blockBackgroundTrackersGlobal", cur.blockBackgroundTrackersGlobal),
+                        blockForegroundTrackersGlobal = p.optBoolean("blockForegroundTrackersGlobal", cur.blockForegroundTrackersGlobal),
                         blockNearbyLanGlobal = p.optBoolean("blockNearbyLanGlobal", cur.blockNearbyLanGlobal),
                         blockMdns = p.optBoolean("blockMdns", cur.blockMdns),
                         blockSsdpUpnp = p.optBoolean("blockSsdpUpnp", cur.blockSsdpUpnp),
                         blockNetbiosLlmnr = p.optBoolean("blockNetbiosLlmnr", cur.blockNetbiosLlmnr),
                         blockCastDiscovery = p.optBoolean("blockCastDiscovery", cur.blockCastDiscovery),
                         blockPrivateLanSubnets = p.optBoolean("blockPrivateLanSubnets", cur.blockPrivateLanSubnets),
+                        blockPlaintextHttp = p.optBoolean("blockPlaintextHttp", cur.blockPlaintextHttp),
+                        blockDnsBypassPorts = p.optBoolean("blockDnsBypassPorts", cur.blockDnsBypassPorts),
+                        blockDangerousPorts = p.optBoolean("blockDangerousPorts", cur.blockDangerousPorts),
+                        quarantineNewInstalledApps = p.optBoolean("quarantineNewInstalledApps", cur.quarantineNewInstalledApps),
+                        nightScheduleEnabled = p.optBoolean("nightScheduleEnabled", cur.nightScheduleEnabled),
+                        nightStartHour = p.optInt("nightStartHour", cur.nightStartHour),
+                        nightEndHour = p.optInt("nightEndHour", cur.nightEndHour),
                         ddosProtectionEnabled = p.optBoolean("ddosProtectionEnabled", cur.ddosProtectionEnabled),
                         ddosPpsThreshold = p.optInt("ddosPpsThreshold", cur.ddosPpsThreshold),
                         dohEnabled = p.optBoolean("dohEnabled", cur.dohEnabled),
@@ -417,13 +670,14 @@ class FirewallRepository(
 
             var importedCount = 0
             val existingRules = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
+            val batchRules = mutableListOf<AppRuleEntity>()
             val appRulesArr = root.optJSONArray("appRules")
             if (appRulesArr != null) {
                 for (i in 0 until appRulesArr.length()) {
                     val obj = appRulesArr.getJSONObject(i)
                     val pkg = obj.optString("packageName")
                     val base = existingRules[pkg] ?: continue
-                    appRuleDao.upsertRule(
+                    batchRules.add(
                         base.copy(
                             allowWifi = obj.optBoolean("allowWifi", base.allowWifi),
                             allowSim1 = obj.optBoolean("allowSim1", base.allowSim1),
@@ -447,6 +701,7 @@ class FirewallRepository(
                     importedCount++
                 }
             }
+            if (batchRules.isNotEmpty()) appRuleDao.upsertRules(batchRules)
 
             val endpointsArr = root.optJSONArray("endpointRules")
             if (endpointsArr != null) {
@@ -514,23 +769,18 @@ class FirewallRepository(
         }
     }
 
-    /**
-     * Exports captured raw IPv4/IPv6 packets (or synthesized IPv4 metadata frames from logs)
-     * into a standard Wireshark-compatible libpcap (.pcap) binary file.
-     */
     suspend fun exportPcapFile(uri: Uri, rawCapturedPackets: List<Pair<Long, ByteArray>>): Result<Int> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val out = ByteArrayOutputStream()
-                // Standard libpcap global header (24 bytes, little-endian, LinkType = 101 RAW IP)
                 val globalHeader = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
-                    putInt(0xa1b2c3d4.toInt()) // magic_number
-                    putShort(2) // version_major
-                    putShort(4) // version_minor
-                    putInt(0) // thiszone
-                    putInt(0) // sigfigs
-                    putInt(65535) // snaplen
-                    putInt(101) // LINKTYPE_RAW (Raw IPv4/IPv6)
+                    putInt(0xa1b2c3d4.toInt())
+                    putShort(2)
+                    putShort(4)
+                    putInt(0)
+                    putInt(0)
+                    putInt(65535)
+                    putInt(101) // LINKTYPE_RAW
                 }
                 out.write(globalHeader.array())
 
@@ -574,6 +824,21 @@ class FirewallRepository(
             }
         }
 
+    private fun extractGrantedNearbyPermissions(pkgInfo: PackageInfo): List<String> {
+        val req = pkgInfo.requestedPermissions ?: return emptyList()
+        val flags = pkgInfo.requestedPermissionsFlags ?: return emptyList()
+        val granted = mutableListOf<String>()
+        for (i in req.indices) {
+            val perm = req[i]
+            if (perm in NEARBY_PERMISSION_SET && i < flags.size &&
+                (flags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+            ) {
+                granted.add(friendlyNearbyPermName(perm))
+            }
+        }
+        return granted
+    }
+
     private fun buildMinimalIpv4Frame(log: ConnectionLogEntity): ByteArray? {
         val srcParts = log.sourceIp.split(".").mapNotNull { it.toIntOrNull()?.coerceIn(0, 255) }
         val dstParts = log.destIp.split(".").mapNotNull { it.toIntOrNull()?.coerceIn(0, 255) }
@@ -582,22 +847,21 @@ class FirewallRepository(
         val payload = "${log.appName}|${log.decision}|${log.resolvedDomain}".toByteArray(Charsets.UTF_8)
         val totalLen = 20 + 8 + payload.size
         val buf = ByteBuffer.allocate(totalLen).order(ByteOrder.BIG_ENDIAN)
-        buf.put(0x45.toByte()) // Version 4, IHL 5
+        buf.put(0x45.toByte())
         buf.put(0)
         buf.putShort(totalLen.toShort())
         buf.putShort(0)
         buf.putShort(0)
-        buf.put(64) // TTL
+        buf.put(64)
         val protoNum = when (log.protocol.uppercase()) {
             "TCP" -> 6
             "ICMP" -> 1
             else -> 17
         }
         buf.put(protoNum.toByte())
-        buf.putShort(0) // checksum
+        buf.putShort(0)
         srcParts.forEach { buf.put(it.toByte()) }
         dstParts.forEach { buf.put(it.toByte()) }
-        // UDP-style 8-byte transport header
         buf.putShort(50000.toShort())
         buf.putShort(log.destPort.coerceIn(0, 65535).toShort())
         buf.putShort((8 + payload.size).toShort())

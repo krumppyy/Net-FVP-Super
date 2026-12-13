@@ -12,12 +12,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.ArrayDeque
 
+data class AntiKillRuntimeState(
+    val isAlwaysOnActive: Boolean = false,
+    val isKernelLockdownActive: Boolean = false,
+    val watchdogRecoveries: Int = 0,
+    val lastRevokeAlertMs: Long = 0L
+)
+
 object FirewallRuntimeHub {
 
     private var appContext: Context? = null
 
     private val _isVpnRunning = MutableStateFlow(false)
     val isVpnRunning: StateFlow<Boolean> = _isVpnRunning.asStateFlow()
+
+    private val _antiKillState = MutableStateFlow(AntiKillRuntimeState())
+    val antiKillState: StateFlow<AntiKillRuntimeState> = _antiKillState.asStateFlow()
 
     private val _activeNetwork = MutableStateFlow(ActiveNetworkState())
     val activeNetwork: StateFlow<ActiveNetworkState> = _activeNetwork.asStateFlow()
@@ -44,6 +54,25 @@ object FirewallRuntimeHub {
     fun setVpnRunning(running: Boolean) {
         _isVpnRunning.value = running
         appContext?.let { NetFvpTileService.requestTileSync(it) }
+    }
+
+    fun updateAntiKillKernelStatus(isAlwaysOn: Boolean, isKernelLockdown: Boolean) {
+        _antiKillState.value = _antiKillState.value.copy(
+            isAlwaysOnActive = isAlwaysOn,
+            isKernelLockdownActive = isKernelLockdown
+        )
+    }
+
+    fun recordWatchdogRecovery() {
+        _antiKillState.value = _antiKillState.value.copy(
+            watchdogRecoveries = _antiKillState.value.watchdogRecoveries + 1
+        )
+    }
+
+    fun recordRevokeAlert() {
+        _antiKillState.value = _antiKillState.value.copy(
+            lastRevokeAlertMs = System.currentTimeMillis()
+        )
     }
 
     fun updateActiveNetwork(state: ActiveNetworkState) {

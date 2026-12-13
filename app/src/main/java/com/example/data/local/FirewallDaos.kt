@@ -24,6 +24,9 @@ interface AppRuleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRule(rule: AppRuleEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRules(rules: List<AppRuleEntity>)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMissingRules(rules: List<AppRuleEntity>)
 

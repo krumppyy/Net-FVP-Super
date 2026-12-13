@@ -57,14 +57,15 @@
             </intent-filter>
         </activity>
 
-        <!-- Rootless Local VPN Firewall Service (Always-On VPN Capable) -->
+        <!-- Rootless Local VPN Firewall Service (Always-On VPN + Anti-Kill Capable) -->
         <service
             android:name=".vpn.NetFvpVpnService"
             android:directBootAware="true"
             android:exported="true"
             android:foregroundServiceType="specialUse"
             android:label="@string/vpn_service_name"
-            android:permission="android.permission.BIND_VPN_SERVICE">
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:stopWithTask="false">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
@@ -75,6 +76,13 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local rootless VpnService network firewall, DNS sinkhole, and intrusion protection engine" />
         </service>
+
+        <!-- Persistent Anti-Kill Watchdog JobService -->
+        <service
+            android:name=".vpn.FirewallWatchdogJobService"
+            android:directBootAware="true"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- Quick Settings Tile for Instant Shield / Lockdown Toggle -->
         <service
@@ -105,6 +113,16 @@
         <receiver
             android:name=".vpn.FirewallActionReceiver"
             android:exported="false" />
+
+        <!-- Auto-Quarantine Receiver for Newly Installed Packages -->
+        <receiver
+            android:name=".vpn.PackageInstallReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

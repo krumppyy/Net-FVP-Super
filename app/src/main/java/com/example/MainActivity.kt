@@ -45,6 +45,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -54,6 +55,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -122,6 +126,27 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
     val activeThreatCount by viewModel.activeThreatCount.collectAsStateWithLifecycle()
     val isSyncingApps by viewModel.isSyncingApps.collectAsStateWithLifecycle()
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
+    val antiKillState by viewModel.antiKillState.collectAsStateWithLifecycle()
+    val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
+    val dnsSelfTestResult by viewModel.dnsSelfTestResult.collectAsStateWithLifecycle()
+    val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
+
+    val topDataApps = remember(appRules) {
+        appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
+            .sortedByDescending { it.bytesRx + it.bytesTx }
+            .take(4)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -154,6 +179,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        viewModel.refreshOnResume()
         viewModel.emitMessage(
             if (granted) "Firewall status & security alerts enabled"
             else "Notifications disabled; alerts will only appear in-app"
@@ -202,6 +228,14 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
             context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }.onFailure {
             viewModel.emitMessage("Open Android Settings > Special App Access > Usage Access")
+        }
+    }
+
+    val openBatteryOptimizationSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }.onFailure {
+            viewModel.emitMessage("Open Android Settings > Apps > Net FVP Super > Battery > Unrestricted")
         }
     }
 
@@ -317,6 +351,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     isVpnRunning = isVpnRunning,
                                     prefs = prefs,
                                     activeNetwork = activeNetwork,
+                                    antiKillState = antiKillState,
                                     currentPps = currentPps,
                                     throughputHistory = throughputHistory,
                                     blockedTotal = blockedTotal,
@@ -326,7 +361,8 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     activeThreats = activeThreatCount,
                                     blockedAppsCount = appRules.count { it.isAnyNetworkBlocked },
                                     totalAppsCount = appRules.size,
-                                    hasUsageAccess = viewModel.hasUsageAccessPermission(),
+                                    topDataApps = topDataApps,
+                                    permissionReadiness = permissionReadiness,
                                     onToggleShield = requestStartOrStopVpn,
                                     onToggleLockdown = { viewModel.toggleLockdownMode() },
                                     onToggleNearbyGlobal = {
@@ -339,6 +375,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                             it.copy(blockBackgroundTrackersGlobal = !it.blockBackgroundTrackersGlobal)
                                         }
                                     },
+                                    onApplyProfile = { viewModel.applyTacticalProfile(it) },
                                     onRequestPhonePermission = {
                                         phonePermLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                                     },
@@ -350,6 +387,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                         }
                                     },
                                     onOpenAlwaysOnVpn = openAlwaysOnVpnSettings,
+                                    onOpenBatteryOptimization = openBatteryOptimizationSettings,
                                     onOpenUsageAccess = openUsageAccessSettings,
                                     onNavigateToShield = { navigateTopLevel(ROUTE_SHIELD) },
                                     onNavigateToApps = { navigateTopLevel(ROUTE_APPS) }
@@ -361,6 +399,8 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     rules = appRules,
                                     isSyncing = isSyncingApps,
                                     foregroundPackage = activeNetwork.foregroundPackage,
+                                    activeNetworkBadge = activeNetwork.badgeLabel,
+                                    evaluateLiveAppStatus = { viewModel.evaluateLiveAppStatus(it) },
                                     onUpdateRule = { viewModel.updateAppRule(it) },
                                     onBulkBlockSystem = { viewModel.bulkBlockSystemApps() },
                                     onBulkForegroundOnly = { viewModel.bulkForegroundOnlyUserApps() },
@@ -406,6 +446,9 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     bgTrackersBlocked = bgTrackersBlocked,
                                     fgTrackersBlocked = fgTrackersBlocked,
                                     nearbyBlocked = nearbyBlocked,
+                                    dnsSelfTestResult = dnsSelfTestResult,
+                                    isRunningSelfTest = isRunningSelfTest,
+                                    onRunDnsSelfTest = { viewModel.runDnsSelfTest() },
                                     onUpdatePrefs = { viewModel.updatePreferences(it) },
                                     onSetDohProvider = { prov, custom -> viewModel.setDohProvider(prov, custom) },
                                     onAddDnsRule = { dom, allow -> viewModel.addCustomDnsRule(dom, allow) },
@@ -420,6 +463,8 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                             composable(ROUTE_SETTINGS) {
                                 SettingsAndThemesScreen(
                                     prefs = prefs,
+                                    antiKillState = antiKillState,
+                                    isBatteryUnrestricted = permissionReadiness.isBatteryUnrestricted,
                                     onSetEngineMode = { viewModel.setEngineMode(it) },
                                     onSetPosture = { viewModel.setPosture(it) },
                                     onSetTheme = { viewModel.setTheme(it) },
@@ -433,7 +478,8 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     onImportBackup = {
                                         importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
                                     },
-                                    onOpenAlwaysOnVpn = openAlwaysOnVpnSettings
+                                    onOpenAlwaysOnVpn = openAlwaysOnVpnSettings,
+                                    onOpenBatteryOptimization = openBatteryOptimizationSettings
                                 )
                             }
                         }

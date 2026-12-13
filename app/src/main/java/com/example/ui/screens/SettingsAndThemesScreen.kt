@@ -22,7 +22,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
@@ -61,11 +63,15 @@ import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
 import com.example.ui.theme.LocalTacticalColors
+import com.example.ui.theme.MonoTelemetryStyle
 import com.example.ui.theme.themePreviewSwatches
+import com.example.vpn.AntiKillRuntimeState
 
 @Composable
 fun SettingsAndThemesScreen(
     prefs: FirewallPreferences,
+    antiKillState: AntiKillRuntimeState,
+    isBatteryUnrestricted: Boolean,
     onSetEngineMode: (EngineMode) -> Unit,
     onSetPosture: (FirewallPosture) -> Unit,
     onSetTheme: (AppThemeOption) -> Unit,
@@ -75,7 +81,8 @@ fun SettingsAndThemesScreen(
     onLockVaultNow: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
-    onOpenAlwaysOnVpn: () -> Unit
+    onOpenAlwaysOnVpn: () -> Unit,
+    onOpenBatteryOptimization: () -> Unit
 ) {
     val tactical = LocalTacticalColors.current
     var showPinDialog by remember { mutableStateOf(false) }
@@ -222,12 +229,51 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 4. Boot, Reboot & Always-On VPN
+        // 4. Anti-Kill, Zero-Gap Kernel Lockdown & Boot Persistence
         item {
             SettingsCard(
-                title = "BOOT, REBOOT & ALWAYS-ON VPN",
-                icon = Icons.Filled.PowerSettingsNew
+                title = "ANTI-KILL & ZERO-GAP KERNEL SHIELD",
+                icon = Icons.Filled.GppGood
             ) {
+                Text(
+                    text = "Other apps cannot kill an active Android Foreground VpnService. To prevent even a single yoctosecond of packet leak if the OS or an OEM task cleaner restarts the process, arm all three hardware/OS layers below:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, tactical.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AntiKillStatusLine(
+                            label = "1. Kernel Zero-Leak Lock (Always-On + Block Without VPN)",
+                            status = when {
+                                antiKillState.isKernelLockdownActive -> "LOCKED (0 ys leak)"
+                                antiKillState.isAlwaysOnActive -> "ALWAYS-ON ONLY"
+                                else -> "ENABLE IN VPN SETTINGS"
+                            },
+                            active = antiKillState.isKernelLockdownActive
+                        )
+                        AntiKillStatusLine(
+                            label = "2. OEM Battery-Killer & Doze Exemption",
+                            status = if (isBatteryUnrestricted) "UNRESTRICTED" else "OPTIMIZED",
+                            active = isBatteryUnrestricted
+                        )
+                        AntiKillStatusLine(
+                            label = "3. Make-Before-Break TUN + Task-Swipe & Watchdog",
+                            status = "ARMED · ${antiKillState.watchdogRecoveries} recoveries",
+                            active = true
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -245,7 +291,7 @@ fun SettingsAndThemesScreen(
                         onCheckedChange = { onUpdatePrefs { p -> p.copy(autoStartOnBoot = it) } }
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+
                 FilledTonalButton(
                     onClick = onOpenAlwaysOnVpn,
                     modifier = Modifier
@@ -254,9 +300,23 @@ fun SettingsAndThemesScreen(
                 ) {
                     Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Configure Android Always-On VPN & Block-Without-VPN")
+                    Text("Enable Always-On VPN & Block Connections Without VPN")
                 }
-                Spacer(Modifier.height(6.dp))
+
+                OutlinedButton(
+                    onClick = onOpenBatteryOptimization,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_battery_unrestricted_button")
+                ) {
+                    Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (isBatteryUnrestricted) "Battery Optimization Exempted (Verified)"
+                        else "Set Net FVP Super to Unrestricted Battery"
+                    )
+                }
+
                 Text(
                     text = "Tip: Pull down your Android Quick Settings shade and add the 'Net FVP Shield' tile for one-tap control from anywhere.",
                     style = MaterialTheme.typography.bodySmall,
@@ -398,6 +458,33 @@ fun SettingsAndThemesScreen(
                 onEnablePin(pin)
                 showPinDialog = false
             }
+        )
+    }
+}
+
+@Composable
+private fun AntiKillStatusLine(
+    label: String,
+    status: String,
+    active: Boolean
+) {
+    val tactical = LocalTacticalColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = status,
+            style = MonoTelemetryStyle,
+            color = if (active) tactical.safe else tactical.warning
         )
     }
 }

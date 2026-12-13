@@ -320,7 +320,7 @@ private fun TrafficLogCard(
         PacketDecision.ALLOWED -> tactical.safe
         PacketDecision.BG_TRACKER_BLOCKED, PacketDecision.FG_TRACKER_BLOCKED -> tactical.trackerAccent
         PacketDecision.NEARBY_BLOCKED -> tactical.nearbyAccent
-        PacketDecision.RATE_LIMITED -> tactical.warning
+        PacketDecision.RATE_LIMITED, PacketDecision.PORT_HARDENING_BLOCKED, PacketDecision.SCHEDULE_LOCKED -> tactical.warning
         else -> tactical.threat
     }
     val destination = log.resolvedDomain.ifBlank { "${log.destIp}:${log.destPort}" }

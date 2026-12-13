@@ -21,17 +21,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AppRuleEntity
 import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.ThreatEventEntity
+import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.NearbyAuditApp
@@ -82,6 +87,9 @@ fun ShieldDefenseScreen(
     bgTrackersBlocked: Int,
     fgTrackersBlocked: Int,
     nearbyBlocked: Int,
+    dnsSelfTestResult: DnsSelfTestResult?,
+    isRunningSelfTest: Boolean,
+    onRunDnsSelfTest: () -> Unit,
     onUpdatePrefs: ((FirewallPreferences) -> FirewallPreferences) -> Unit,
     onSetDohProvider: (DohProvider, String) -> Unit,
     onAddDnsRule: (String, Boolean) -> Unit,
@@ -271,19 +279,62 @@ fun ShieldDefenseScreen(
                                     Text("Save Custom DoH URL")
                                 }
                             }
+
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onRunDnsSelfTest,
+                                enabled = !isRunningSelfTest,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("run_dns_selftest_button")
+                            ) {
+                                if (isRunningSelfTest) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Probing DoH & Tracker Sinkhole...")
+                                } else {
+                                    Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Run Live DoH & Sinkhole Self-Test")
+                                }
+                            }
+
+                            if (dnsSelfTestResult != null) {
+                                val ok = dnsSelfTestResult.dohReachable && dnsSelfTestResult.trackerSinkholeWorking
+                                val resTint = if (ok) tactical.safe else tactical.warning
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = resTint.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, resTint.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = dnsSelfTestResult.summary,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = resTint
+                                        )
+                                        Text(
+                                            text = "Provider: ${dnsSelfTestResult.providerName} · RTT: ${dnsSelfTestResult.dohLatencyMs}ms · Sinkhole: ${if (dnsSelfTestResult.trackerSinkholeWorking) "VERIFIED" else "CHECK"}",
+                                            style = MonoTelemetryStyle,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
                     item {
                         ShieldSectionCard(
-                            title = "CUSTOM DOMAIN SINKHOLE & ALLOWLIST",
+                            title = "CUSTOM DOMAIN, IP & CIDR SINKHOLE",
                             icon = Icons.Filled.Security,
                             accent = tactical.safe
                         ) {
                             OutlinedTextField(
                                 value = customDomain,
                                 onValueChange = { customDomain = it },
-                                label = { Text("Add domain (e.g. tracker.example.com)") },
+                                label = { Text("Domain, IP, or CIDR (e.g. 185.220.101.0/24)") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -532,6 +583,86 @@ fun ShieldDefenseScreen(
                                 checked = prefs.captivePortalBypass,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(captivePortalBypass = it) } }
                             )
+                        }
+                    }
+
+                    item {
+                        ShieldSectionCard(
+                            title = "PROTOCOL HARDENING & ANTI-BYPASS GUARDS",
+                            icon = Icons.Filled.GppGood,
+                            accent = MaterialTheme.colorScheme.primary
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Auto-Quarantine Newly Installed Apps",
+                                subtitle = "Blocks fresh installs by default until you approve via notification or Matrix",
+                                checked = prefs.quarantineNewInstalledApps,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(quarantineNewInstalledApps = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block External DoT Bypass (Port 853)",
+                                subtitle = "Stops apps from bypassing your local DNS sinkhole via hardcoded DoT",
+                                checked = prefs.blockDnsBypassPorts,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockDnsBypassPorts = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block High-Risk Exploit Ports",
+                                subtitle = "Drops Telnet (23), RPC (135), SMB (445), RDP (3389), and VNC (5900)",
+                                checked = prefs.blockDangerousPorts,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockDangerousPorts = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block Cleartext Unencrypted HTTP (Port 80)",
+                                subtitle = "Forces HTTPS-only traffic (auto-relaxes on captive portals if bypass is ON)",
+                                checked = prefs.blockPlaintextHttp,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockPlaintextHttp = it) } }
+                            )
+                        }
+                    }
+
+                    item {
+                        ShieldSectionCard(
+                            title = "SCHEDULED NIGHT LOCKDOWN",
+                            icon = Icons.Filled.Bedtime,
+                            accent = tactical.trackerAccent
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Enable Night Lockdown Guard",
+                                subtitle = "Automatically clamps non-whitelisted background & screen-off traffic overnight",
+                                checked = prefs.nightScheduleEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(nightScheduleEnabled = it) } }
+                            )
+                            if (prefs.nightScheduleEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val nextStart = (prefs.nightStartHour + 1) % 24
+                                            onUpdatePrefs { p -> p.copy(nightStartHour = nextStart) }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "Start: %02d:00".format(prefs.nightStartHour),
+                                            style = MonoTelemetryStyle
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val nextEnd = (prefs.nightEndHour + 1) % 24
+                                            onUpdatePrefs { p -> p.copy(nightEndHour = nextEnd) }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "End: %02d:00".format(prefs.nightEndHour),
+                                            style = MonoTelemetryStyle
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

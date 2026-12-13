@@ -13,6 +13,7 @@ import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.PacketDecision
 import com.example.data.model.SimSlot
+import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
 data class EvaluationResult(
@@ -34,23 +35,43 @@ class RuleEvaluator {
 
     private val rateTrackers = ConcurrentHashMap<Int, RateWindow>()
 
+    fun isNightScheduleActive(prefs: FirewallPreferences, hourOfDay: Int = currentHour()): Boolean {
+        if (!prefs.nightScheduleEnabled) return false
+        val start = prefs.nightStartHour.coerceIn(0, 23)
+        val end = prefs.nightEndHour.coerceIn(0, 23)
+        return if (start <= end) {
+            hourOfDay in start until end
+        } else {
+            hourOfDay >= start || hourOfDay < end
+        }
+    }
+
     fun evaluateAppBlockedForCurrentNetwork(
         rule: AppRuleEntity,
         prefs: FirewallPreferences,
-        net: ActiveNetworkState
+        net: ActiveNetworkState,
+        hourOfDay: Int = currentHour()
     ): Pair<Boolean, String> {
         // 1. Lockdown Kill-Switch
         if (prefs.isLockdownMode && !rule.bypassLockdown) {
             return true to "Lockdown Kill-Switch active"
         }
 
-        // 2. Posture Zero-Trust for unconfigured apps
+        // 2. Scheduled Night Lockdown (blocks background & screen-off unless whitelisted)
+        val execState = resolveExecutionState(rule.packageName, net)
+        if (isNightScheduleActive(prefs, hourOfDay) &&
+            !rule.bypassLockdown &&
+            execState != AppExecutionState.FOREGROUND
+        ) {
+            return true to "Night Schedule Guard (${prefs.nightStartHour}:00-${prefs.nightEndHour}:00)"
+        }
+
+        // 3. Posture Zero-Trust for unconfigured apps
         if (prefs.posture == FirewallPosture.ZERO_TRUST && !rule.isCustomConfigured) {
             return true to "Zero-Trust default block"
         }
 
-        // 3. App Execution State (Screen-Off / Background / Foreground)
-        val execState = resolveExecutionState(rule.packageName, net)
+        // 4. App Execution State (Screen-Off / Background / Foreground)
         if (execState == AppExecutionState.SCREEN_OFF && !rule.allowScreenOff) {
             return true to "Blocked while Screen-Off"
         }
@@ -61,7 +82,7 @@ class RuleEvaluator {
             return true to "Blocked in Foreground"
         }
 
-        // 4. Transport, Dual-SIM, Roaming & Cellular Generation Matrix
+        // 5. Transport, Dual-SIM, Roaming & Cellular Generation Matrix
         return when (net.transport) {
             ActiveTransport.WIFI -> {
                 if (net.isCaptivePortal && prefs.captivePortalBypass) {
@@ -117,7 +138,9 @@ class RuleEvaluator {
         net: ActiveNetworkState,
         endpoints: List<EndpointRuleEntity>,
         dnsBlocklist: List<DnsBlocklistEntity>,
-        nowMs: Long = System.currentTimeMillis()
+        reverseMappedDomain: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        hourOfDay: Int = currentHour()
     ): EvaluationResult {
         val pkgName = rule?.packageName ?: "uid.$uid"
         val execState = resolveExecutionState(pkgName, net)
@@ -131,7 +154,19 @@ class RuleEvaluator {
             )
         }
 
-        // 2. DDoS Flood & Port-Scan Intrusion Shield
+        // 2. Scheduled Night Lockdown
+        if (isNightScheduleActive(prefs, hourOfDay) &&
+            rule?.bypassLockdown != true &&
+            execState != AppExecutionState.FOREGROUND
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.SCHEDULE_LOCKED,
+                reason = "Night Guard active (${prefs.nightStartHour}:00-${prefs.nightEndHour}:00)",
+                executionState = execState
+            )
+        }
+
+        // 3. DDoS Flood & Port-Scan Intrusion Shield
         if (prefs.ddosProtectionEnabled || prefs.portScanDetectionEnabled) {
             val window = rateTrackers.getOrPut(uid) { RateWindow(windowStartMs = nowMs) }
             synchronized(window) {
@@ -172,7 +207,32 @@ class RuleEvaluator {
             }
         }
 
-        // 3. Nearby Services & Local LAN Discovery Guard
+        // 4. Protocol Hardening Guards (Cleartext HTTP, DNS Bypass DoT/53, Dangerous Ports)
+        if (prefs.blockPlaintextHttp && packet.protocolNumber == 6 && packet.destPort == 80) {
+            return EvaluationResult(
+                decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = "Cleartext HTTP (port 80) blocked",
+                executionState = execState,
+                threatCategory = "PLAINTEXT_HTTP"
+            )
+        }
+        if (prefs.blockDnsBypassPorts && packet.destPort == 853) {
+            return EvaluationResult(
+                decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = "External DoT (port 853) DNS bypass blocked",
+                executionState = execState
+            )
+        }
+        if (prefs.blockDangerousPorts && packet.destPort in DANGEROUS_PORTS) {
+            return EvaluationResult(
+                decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = "High-risk port ${packet.destPort} blocked (Telnet/SMB/RDP/RPC)",
+                executionState = execState,
+                threatCategory = "DANGEROUS_PORT"
+            )
+        }
+
+        // 5. Nearby Services & Local LAN Discovery Guard
         if (packet.nearbyType != NearbyProtocolType.NONE) {
             val blockedByGlobalNearby = prefs.blockNearbyLanGlobal && when (packet.nearbyType) {
                 NearbyProtocolType.MDNS -> prefs.blockMdns
@@ -194,12 +254,12 @@ class RuleEvaluator {
             }
         }
 
-        // 4. Per-App Endpoint Overrides (Domain / IP / Port)
-        val domain = packet.resolvedDomain
+        // 6. Per-App Endpoint Overrides (Domain, exact IP, or CIDR range)
+        val domain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
         val matchingEndpoint = endpoints.firstOrNull { ep ->
             ep.packageName == pkgName &&
                 (ep.port == 0 || ep.port == packet.destPort) &&
-                (ep.hostOrIp == packet.destIp ||
+                (PacketInspector.matchesIpOrCidr(packet.destIp, ep.hostOrIp) ||
                     (domain.isNotBlank() && (domain == ep.hostOrIp || domain.endsWith(".${ep.hostOrIp}"))))
         }
         if (matchingEndpoint != null) {
@@ -211,7 +271,7 @@ class RuleEvaluator {
                 )
                 EndpointAction.BLOCK -> return EvaluationResult(
                     decision = PacketDecision.BLOCKED,
-                    reason = "Blocked by per-app endpoint rule",
+                    reason = "Blocked by per-app endpoint/CIDR rule",
                     executionState = execState
                 )
                 EndpointAction.BLOCK_BACKGROUND_ONLY -> if (execState != AppExecutionState.FOREGROUND) {
@@ -225,46 +285,43 @@ class RuleEvaluator {
             }
         }
 
-        // 5. Foreground vs. Background Tracker & DNS Sinkhole Filter
-        if (domain.isNotBlank()) {
-            val match = findMatchingBlocklistRule(domain, dnsBlocklist, prefs)
-            if (match != null && !match.isAllowException) {
-                val isTrackerCategory = match.category == BlocklistCategory.TRACKERS.name ||
-                    match.category == BlocklistCategory.TELEMETRY.name ||
-                    match.category == BlocklistCategory.ADS.name
+        // 7. Foreground vs. Background Tracker & DNS/CIDR Sinkhole Filter
+        val match = findMatchingBlocklistRule(domain, packet.destIp, dnsBlocklist, prefs)
+        if (match != null && !match.isAllowException) {
+            val isTrackerCategory = match.category == BlocklistCategory.TRACKERS.name ||
+                match.category == BlocklistCategory.TELEMETRY.name ||
+                match.category == BlocklistCategory.ADS.name
 
-                if (isTrackerCategory) {
-                    val blockBg = prefs.blockBackgroundTrackersGlobal || (rule?.blockBackgroundTrackers == true)
-                    val blockFg = prefs.blockForegroundTrackersGlobal || (rule?.blockForegroundTrackers == true)
-                    if (execState != AppExecutionState.FOREGROUND && blockBg) {
-                        return EvaluationResult(
-                            decision = PacketDecision.BG_TRACKER_BLOCKED,
-                            reason = "Background tracker sinkholed: $domain",
-                            executionState = execState
-                        )
-                    }
-                    if (execState == AppExecutionState.FOREGROUND && blockFg) {
-                        return EvaluationResult(
-                            decision = PacketDecision.FG_TRACKER_BLOCKED,
-                            reason = "Foreground tracker sinkholed: $domain",
-                            executionState = execState
-                        )
-                    }
-                } else {
-                    // Malware, Crypto-Miners, Custom User Block always sinkhole regardless of FG/BG
+            if (isTrackerCategory) {
+                val blockBg = prefs.blockBackgroundTrackersGlobal || (rule?.blockBackgroundTrackers == true)
+                val blockFg = prefs.blockForegroundTrackersGlobal || (rule?.blockForegroundTrackers == true)
+                if (execState != AppExecutionState.FOREGROUND && blockBg) {
                     return EvaluationResult(
-                        decision = PacketDecision.SINKHOLED,
-                        reason = "DNS sinkhole (${match.category}): $domain",
-                        executionState = execState,
-                        threatCategory = if (match.category == BlocklistCategory.MALWARE.name) "MALWARE_DNS" else null
+                        decision = PacketDecision.BG_TRACKER_BLOCKED,
+                        reason = "Background tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
+                        executionState = execState
                     )
                 }
+                if (execState == AppExecutionState.FOREGROUND && blockFg) {
+                    return EvaluationResult(
+                        decision = PacketDecision.FG_TRACKER_BLOCKED,
+                        reason = "Foreground tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
+                        executionState = execState
+                    )
+                }
+            } else {
+                return EvaluationResult(
+                    decision = PacketDecision.SINKHOLED,
+                    reason = "Sinkhole (${match.category}): ${domain.ifBlank { packet.destIp }}",
+                    executionState = execState,
+                    threatCategory = if (match.category == BlocklistCategory.MALWARE.name) "MALWARE_DNS" else null
+                )
             }
         }
 
-        // 6. Per-App Multi-SIM / 2G-5G / Wi-Fi / Other / Screen-Off / BG Matrix
+        // 8. Per-App Multi-SIM / 2G-5G / Wi-Fi / Other / Screen-Off / BG Matrix
         if (rule != null) {
-            val (isBlocked, reason) = evaluateAppBlockedForCurrentNetwork(rule, prefs, net)
+            val (isBlocked, reason) = evaluateAppBlockedForCurrentNetwork(rule, prefs, net, hourOfDay)
             if (isBlocked) {
                 return EvaluationResult(
                     decision = PacketDecision.BLOCKED,
@@ -297,12 +354,12 @@ class RuleEvaluator {
 
     private fun findMatchingBlocklistRule(
         domain: String,
+        destIp: String,
         blocklist: List<DnsBlocklistEntity>,
         prefs: FirewallPreferences
     ): DnsBlocklistEntity? {
-        // Allowlist exceptions take priority
         val allowMatch = blocklist.firstOrNull { entry ->
-            entry.isEnabled && entry.isAllowException && domainMatches(domain, entry.domain)
+            entry.isEnabled && entry.isAllowException && targetMatches(domain, destIp, entry.domain)
         }
         if (allowMatch != null) return allowMatch
 
@@ -316,11 +373,19 @@ class RuleEvaluator {
                 BlocklistCategory.CRYPTO_MINERS.name -> prefs.categoryCryptoEnabled
                 else -> true
             }
-            catEnabled && domainMatches(domain, entry.domain)
+            catEnabled && targetMatches(domain, destIp, entry.domain)
         }
     }
 
-    private fun domainMatches(query: String, ruleDomain: String): Boolean {
-        return query == ruleDomain || query.endsWith(".$ruleDomain")
+    private fun targetMatches(domain: String, destIp: String, rule: String): Boolean {
+        if (PacketInspector.matchesIpOrCidr(destIp, rule)) return true
+        if (domain.isNotBlank() && (domain == rule || domain.endsWith(".$rule"))) return true
+        return false
+    }
+
+    private fun currentHour(): Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+
+    companion object {
+        private val DANGEROUS_PORTS = setOf(23, 135, 445, 3389, 5900)
     }
 }

@@ -1,10 +1,5 @@
 package com.example.ui.screens
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,9 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.GppGood
@@ -50,7 +48,9 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -67,27 +67,30 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.local.AppRuleEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.ActiveTransport
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
+import com.example.ui.PermissionReadinessState
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoMetricLargeStyle
 import com.example.ui.theme.MonoTelemetryStyle
+import com.example.vpn.AntiKillRuntimeState
 
 @Composable
 fun DashboardScreen(
     isVpnRunning: Boolean,
     prefs: FirewallPreferences,
     activeNetwork: ActiveNetworkState,
+    antiKillState: AntiKillRuntimeState,
     currentPps: Int,
     throughputHistory: List<ThroughputPoint>,
     blockedTotal: Int,
@@ -97,30 +100,23 @@ fun DashboardScreen(
     activeThreats: Int,
     blockedAppsCount: Int,
     totalAppsCount: Int,
-    hasUsageAccess: Boolean,
+    topDataApps: List<AppRuleEntity>,
+    permissionReadiness: PermissionReadinessState,
     onToggleShield: () -> Unit,
     onToggleLockdown: () -> Unit,
     onToggleNearbyGlobal: () -> Unit,
     onToggleBgTrackersGlobal: () -> Unit,
+    onApplyProfile: (TacticalProfile) -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenAlwaysOnVpn: () -> Unit,
+    onOpenBatteryOptimization: () -> Unit,
     onOpenUsageAccess: () -> Unit,
     onNavigateToShield: () -> Unit,
     onNavigateToApps: () -> Unit
 ) {
-    val context = LocalContext.current
     val tactical = LocalTacticalColors.current
-    val hasPhonePerm = ContextCompat.checkSelfPermission(
-        context,
-        Manifest.permission.READ_PHONE_STATE
-    ) == PackageManager.PERMISSION_GRANTED
-    val hasNotifPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-    } else true
+    val securityScore = prefs.computeSecurityScore(isVpnRunning, activeNetwork.isWifiUnsecured)
 
     LazyColumn(
         modifier = Modifier
@@ -135,7 +131,15 @@ fun DashboardScreen(
                 prefs = prefs,
                 activeNetwork = activeNetwork,
                 currentPps = currentPps,
+                securityScore = securityScore,
                 onToggleShield = onToggleShield
+            )
+        }
+
+        item {
+            TacticalProfileStripCard(
+                activeProfile = prefs.activeProfile,
+                onApplyProfile = onApplyProfile
             )
         }
 
@@ -272,16 +276,29 @@ fun DashboardScreen(
             }
         }
 
+        if (topDataApps.isNotEmpty()) {
+            item {
+                TopDataTalkersCard(
+                    apps = topDataApps,
+                    onOpenApps = onNavigateToApps
+                )
+            }
+        }
+
         item {
             SystemReadinessCard(
-                hasPhonePerm = hasPhonePerm,
-                hasNotifPerm = hasNotifPerm,
-                hasUsageAccess = hasUsageAccess,
+                hasPhonePerm = permissionReadiness.hasPhoneState,
+                hasNotifPerm = permissionReadiness.hasNotifications,
+                hasUsageAccess = permissionReadiness.hasUsageAccess,
+                isBatteryUnrestricted = permissionReadiness.isBatteryUnrestricted,
+                isKernelLockdown = antiKillState.isKernelLockdownActive,
+                isAlwaysOn = antiKillState.isAlwaysOnActive,
                 autoStartBoot = prefs.autoStartOnBoot,
                 onRequestPhonePermission = onRequestPhonePermission,
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenUsageAccess = onOpenUsageAccess,
-                onOpenAlwaysOnVpn = onOpenAlwaysOnVpn
+                onOpenAlwaysOnVpn = onOpenAlwaysOnVpn,
+                onOpenBatteryOptimization = onOpenBatteryOptimization
             )
         }
 
@@ -295,6 +312,7 @@ private fun ShieldCoreHeroCard(
     prefs: FirewallPreferences,
     activeNetwork: ActiveNetworkState,
     currentPps: Int,
+    securityScore: Int,
     onToggleShield: () -> Unit
 ) {
     val tactical = LocalTacticalColors.current
@@ -497,6 +515,167 @@ private fun ShieldCoreHeroCard(
                 ) {
                     StatusMiniChip(text = prefs.engineMode.title, accent = MaterialTheme.colorScheme.primary)
                     StatusMiniChip(text = prefs.posture.title, accent = MaterialTheme.colorScheme.secondary)
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Perimeter Security Score HUD
+                val scoreColor = when {
+                    securityScore >= 80 -> tactical.safe
+                    securityScore >= 50 -> tactical.warning
+                    else -> tactical.threat
+                }
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "PERIMETER HARDENING SCORE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "$securityScore / 100",
+                            style = MonoTelemetryStyle,
+                            color = scoreColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(
+                        progress = { securityScore / 100f },
+                        color = scoreColor,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TacticalProfileStripCard(
+    activeProfile: TacticalProfile,
+    onApplyProfile: (TacticalProfile) -> Unit
+) {
+    val tactical = LocalTacticalColors.current
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, tactical.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "1-TAP TACTICAL PROFILES",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = activeProfile.title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tactical.safe
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TacticalProfile.entries.forEach { profile ->
+                    FilterChip(
+                        selected = activeProfile == profile,
+                        onClick = { onApplyProfile(profile) },
+                        label = { Text(profile.title, style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("profile_${profile.name.lowercase()}")
+                    )
+                }
+            }
+            Text(
+                text = activeProfile.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopDataTalkersCard(
+    apps: List<AppRuleEntity>,
+    onOpenApps: () -> Unit
+) {
+    val tactical = LocalTacticalColors.current
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, tactical.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onOpenApps)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "TOP DATA CONSUMERS (LIVE UID STATS)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Manage",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            apps.forEach { app ->
+                val totalBytes = app.bytesRx + app.bytesTx
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppIconBadge(packageName = app.packageName, isSystem = app.isSystemApp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = app.appName,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "RX ${formatBytes(app.bytesRx)} · TX ${formatBytes(app.bytesTx)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = formatBytes(totalBytes),
+                        style = MonoTelemetryStyle,
+                        color = if (app.isAnyNetworkBlocked) tactical.threat else MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -731,11 +910,15 @@ private fun SystemReadinessCard(
     hasPhonePerm: Boolean,
     hasNotifPerm: Boolean,
     hasUsageAccess: Boolean,
+    isBatteryUnrestricted: Boolean,
+    isKernelLockdown: Boolean,
+    isAlwaysOn: Boolean,
     autoStartBoot: Boolean,
     onRequestPhonePermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenUsageAccess: () -> Unit,
-    onOpenAlwaysOnVpn: () -> Unit
+    onOpenAlwaysOnVpn: () -> Unit,
+    onOpenBatteryOptimization: () -> Unit
 ) {
     val tactical = LocalTacticalColors.current
     Card(
@@ -749,9 +932,28 @@ private fun SystemReadinessCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "SYSTEM READINESS & SENSORS",
+                text = "SYSTEM READINESS & ANTI-KILL SENSORS",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
+            )
+            ReadinessRow(
+                icon = Icons.Filled.VpnKey,
+                title = "Kernel Zero-Leak Lock (Always-On VPN)",
+                status = when {
+                    isKernelLockdown -> "0 ys Locked"
+                    isAlwaysOn -> "Enable Block-No-VPN"
+                    autoStartBoot -> "Configure"
+                    else -> "Off"
+                },
+                isReady = isKernelLockdown,
+                onClick = onOpenAlwaysOnVpn
+            )
+            ReadinessRow(
+                icon = Icons.Filled.BatteryChargingFull,
+                title = "Anti-Kill Battery Unrestricted Mode",
+                status = if (isBatteryUnrestricted) "Unrestricted" else "Tap to Exempt",
+                isReady = isBatteryUnrestricted,
+                onClick = onOpenBatteryOptimization
             )
             ReadinessRow(
                 icon = Icons.Outlined.PhoneAndroid,
@@ -773,13 +975,6 @@ private fun SystemReadinessCard(
                 status = if (hasNotifPerm) "Active" else "Tap to grant",
                 isReady = hasNotifPerm,
                 onClick = onRequestNotificationPermission
-            )
-            ReadinessRow(
-                icon = Icons.Filled.VpnKey,
-                title = "Always-On VPN & Boot Guard",
-                status = if (autoStartBoot) "Boot Ready · System VPN" else "Configure",
-                isReady = autoStartBoot,
-                onClick = onOpenAlwaysOnVpn
             )
         }
     }
