@@ -56,6 +56,8 @@ class NetworkAndAppMonitor(
         override fun onLost(network: Network) = refreshNetworkState()
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
             refreshNetworkState()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) =
+            refreshNetworkState()
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -119,7 +121,7 @@ class NetworkAndAppMonitor(
     }
 
     fun refreshNetworkState() {
-        val activeNetwork = connectivityManager.activeNetwork
+        val activeNetwork = findUnderlyingPhysicalNetwork(connectivityManager)
         val caps = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
 
         if (caps == null) {
@@ -142,6 +144,24 @@ class NetworkAndAppMonitor(
         val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         val isRoaming = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
         val isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+        val linkProps = activeNetwork?.let { runCatching { connectivityManager.getLinkProperties(it) }.getOrNull() }
+        val isPrivateDnsActive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && linkProps != null) {
+            runCatching { linkProps.isPrivateDnsActive }.getOrDefault(false)
+        } else {
+            false
+        }
+        val privateDnsServer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && linkProps != null) {
+            runCatching { linkProps.privateDnsServerName.orEmpty() }.getOrDefault("")
+        } else {
+            ""
+        }
+        val activeProxy = linkProps?.httpProxy?.takeIf { !it.host.isNullOrBlank() }
+            ?.let { "${it.host}:${it.port}" }
+            ?: run {
+                val h = System.getProperty("http.proxyHost").orEmpty()
+                val p = System.getProperty("http.proxyPort").orEmpty()
+                if (h.isNotBlank()) if (p.isNotBlank()) "$h:$p" else h else ""
+            }
 
         when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
@@ -179,7 +199,10 @@ class NetworkAndAppMonitor(
                         isCaptivePortal = isCaptivePortal,
                         isWifiUnsecured = unsecured,
                         wifiSsidOrSummary = ssid.ifBlank { "Wi-Fi Network" },
-                        wifiBssid = bssid
+                        wifiBssid = bssid,
+                        isPrivateDnsActive = isPrivateDnsActive,
+                        privateDnsServerName = privateDnsServer,
+                        activeHttpProxy = activeProxy
                     )
                 }
             }
@@ -197,7 +220,10 @@ class NetworkAndAppMonitor(
                         isMetered = isMetered,
                         isCaptivePortal = isCaptivePortal,
                         isWifiUnsecured = false,
-                        wifiSsidOrSummary = ""
+                        wifiSsidOrSummary = "",
+                        isPrivateDnsActive = isPrivateDnsActive,
+                        privateDnsServerName = privateDnsServer,
+                        activeHttpProxy = activeProxy
                     )
                 }
             }
@@ -212,7 +238,10 @@ class NetworkAndAppMonitor(
                         isRoaming = false,
                         isMetered = isMetered,
                         isCaptivePortal = isCaptivePortal,
-                        isWifiUnsecured = false
+                        isWifiUnsecured = false,
+                        isPrivateDnsActive = isPrivateDnsActive,
+                        privateDnsServerName = privateDnsServer,
+                        activeHttpProxy = activeProxy
                     )
                 }
             }
@@ -227,7 +256,10 @@ class NetworkAndAppMonitor(
                         isRoaming = isRoaming,
                         isMetered = isMetered,
                         isCaptivePortal = isCaptivePortal,
-                        isWifiUnsecured = false
+                        isWifiUnsecured = false,
+                        isPrivateDnsActive = isPrivateDnsActive,
+                        privateDnsServerName = privateDnsServer,
+                        activeHttpProxy = activeProxy
                     )
                 }
             }
@@ -367,6 +399,38 @@ class NetworkAndAppMonitor(
         if (updated != currentState) {
             currentState = updated
             onStateChanged(updated)
+        }
+    }
+
+    companion object {
+        /**
+         * Resolves the real underlying physical network (Wi-Fi, Cellular, Ethernet) even while
+         * Net FVP Super's local VPN is active. Using cm.activeNetwork directly when VPN is ON
+         * returns the TUN network, which hides Private DNS, HTTP Proxy, and WifiInfo telemetry.
+         */
+        @Suppress("DEPRECATION")
+        fun findUnderlyingPhysicalNetwork(cm: ConnectivityManager): Network? {
+            val defaultNet = cm.activeNetwork
+            val defaultCaps = defaultNet?.let { cm.getNetworkCapabilities(it) }
+            if (defaultNet != null && defaultCaps != null &&
+                defaultCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                return defaultNet
+            }
+
+            var bestFallback: Network? = null
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                    return net
+                }
+                if (bestFallback == null) {
+                    bestFallback = net
+                }
+            }
+            return bestFallback ?: defaultNet
         }
     }
 }

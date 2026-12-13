@@ -43,6 +43,20 @@ class PackageInstallReceiver : BroadcastReceiver() {
 
                 val prefs = app.preferencesRepository.getSnapshot()
                 if (prefs.quarantineNewInstalledApps) {
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && nm != null) {
+                        runCatching {
+                            nm.createNotificationChannel(
+                                android.app.NotificationChannel(
+                                    "net_fvp_security_alerts",
+                                    context.getString(R.string.notif_channel_alerts_name),
+                                    NotificationManager.IMPORTANCE_HIGH
+                                ).apply {
+                                    description = context.getString(R.string.notif_channel_alerts_desc)
+                                }
+                            )
+                        }
+                    }
                     val allowPending = PendingIntent.getBroadcast(
                         context,
                         rule.uid * 3,
@@ -62,8 +76,7 @@ class PackageInstallReceiver : BroadcastReceiver() {
                         .addAction(0, context.getString(R.string.action_allow), allowPending)
                         .build()
                     runCatching {
-                        context.getSystemService(NotificationManager::class.java)
-                            ?.notify(rule.uid + 9000, notif)
+                        nm?.notify(rule.uid + 9000, notif)
                     }
                 }
             } finally {

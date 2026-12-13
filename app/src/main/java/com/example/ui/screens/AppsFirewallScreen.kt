@@ -406,7 +406,7 @@ fun AppsFirewallScreen(
         val appLogs by observeLogsForApp(activeInspectRule.packageName)
             .collectAsStateWithLifecycle(initialValue = emptyList())
 
-        val (isBlockedNow, liveReason) = remember(activeInspectRule, activeNetworkBadge, isLockdownMode) {
+        val (isBlockedNow, liveReason) = remember(activeInspectRule, activeNetworkBadge, isLockdownMode, foregroundPackage) {
             evaluateLiveAppStatus(activeInspectRule)
         }
 

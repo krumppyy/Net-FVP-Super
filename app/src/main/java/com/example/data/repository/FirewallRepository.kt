@@ -275,7 +275,7 @@ class FirewallRepository(
             allowScreenOff = allow,
             blockForegroundTrackers = prefs.blockForegroundTrackersGlobal,
             blockBackgroundTrackers = true,
-            allowLanNearby = false,
+            allowLanNearby = if (quarantine) false else !prefs.blockNearbyLanGlobal,
             bypassLockdown = false,
             isCustomConfigured = quarantine
         )
@@ -320,6 +320,12 @@ class FirewallRepository(
                         blockPlaintextHttp = false,
                         blockDnsBypassPorts = true,
                         blockDangerousPorts = true,
+                        blockQuicUdp443 = true,
+                        blockDohCanaryAndResolvers = true,
+                        blockStunWebRtcLeaks = true,
+                        blockCloudC2Abuse = true,
+                        quarantineNewInstalledApps = false,
+                        portScanDetectionEnabled = true,
                         ddosProtectionEnabled = true,
                         ddosPpsThreshold = 180,
                         nightScheduleEnabled = false
@@ -346,6 +352,10 @@ class FirewallRepository(
                         blockPlaintextHttp = true,
                         blockDnsBypassPorts = true,
                         blockDangerousPorts = true,
+                        blockQuicUdp443 = true,
+                        blockDohCanaryAndResolvers = true,
+                        blockStunWebRtcLeaks = true,
+                        blockCloudC2Abuse = true,
                         wifiEvilTwinMonitorEnabled = true,
                         ddosProtectionEnabled = true,
                         ddosPpsThreshold = 100
@@ -387,6 +397,10 @@ class FirewallRepository(
                         blockPlaintextHttp = true,
                         blockDnsBypassPorts = true,
                         blockDangerousPorts = true,
+                        blockQuicUdp443 = true,
+                        blockDohCanaryAndResolvers = true,
+                        blockStunWebRtcLeaks = true,
+                        blockCloudC2Abuse = true,
                         quarantineNewInstalledApps = true,
                         ddosProtectionEnabled = true,
                         ddosPpsThreshold = 60,
@@ -465,12 +479,15 @@ class FirewallRepository(
 
     suspend fun quickSetAppAllow(packageName: String, allow: Boolean) {
         val current = appRuleDao.getRule(packageName) ?: return
+        val prefs = preferences.getSnapshot()
         appRuleDao.upsertRule(
             current.copy(
+                applyRules = true,
                 allowWifi = allow,
                 allowSim1 = allow,
                 allowSim2 = allow,
                 allowOtherNetwork = allow,
+                allowRoaming = if (allow) current.allowRoaming else false,
                 allow2G = allow,
                 allow3G = allow,
                 allow4G = allow,
@@ -478,6 +495,8 @@ class FirewallRepository(
                 allowForeground = allow,
                 allowBackground = allow,
                 allowScreenOff = allow,
+                allowLanNearby = if (allow) !prefs.blockNearbyLanGlobal else false,
+                bypassLockdown = if (allow) current.bypassLockdown else false,
                 isCustomConfigured = true,
                 lastUpdatedMs = System.currentTimeMillis()
             )
@@ -676,6 +695,7 @@ class FirewallRepository(
                     put("engineMode", prefs.engineMode.name)
                     put("posture", prefs.posture.name)
                     put("activeProfile", prefs.activeProfile.name)
+                    put("isLockdownMode", prefs.isLockdownMode)
                     put("autoStartOnBoot", prefs.autoStartOnBoot)
                     put("ipv6LeakProtection", prefs.ipv6LeakProtection)
                     put("captivePortalBypass", prefs.captivePortalBypass)
@@ -690,16 +710,30 @@ class FirewallRepository(
                     put("blockPlaintextHttp", prefs.blockPlaintextHttp)
                     put("blockDnsBypassPorts", prefs.blockDnsBypassPorts)
                     put("blockDangerousPorts", prefs.blockDangerousPorts)
+                    put("blockQuicUdp443", prefs.blockQuicUdp443)
+                    put("blockDohCanaryAndResolvers", prefs.blockDohCanaryAndResolvers)
+                    put("blockStunWebRtcLeaks", prefs.blockStunWebRtcLeaks)
+                    put("blockCloudC2Abuse", prefs.blockCloudC2Abuse)
+                    put("antiTapjackingEnabled", prefs.antiTapjackingEnabled)
+                    put("screenPrivacyFlagSecure", prefs.screenPrivacyFlagSecure)
                     put("quarantineNewInstalledApps", prefs.quarantineNewInstalledApps)
                     put("nightScheduleEnabled", prefs.nightScheduleEnabled)
                     put("nightStartHour", prefs.nightStartHour)
                     put("nightEndHour", prefs.nightEndHour)
                     put("ddosProtectionEnabled", prefs.ddosProtectionEnabled)
                     put("ddosPpsThreshold", prefs.ddosPpsThreshold)
+                    put("portScanDetectionEnabled", prefs.portScanDetectionEnabled)
+                    put("wifiEvilTwinMonitorEnabled", prefs.wifiEvilTwinMonitorEnabled)
                     put("dohEnabled", prefs.dohEnabled)
                     put("dohProvider", prefs.dohProvider.name)
                     put("customDohUrl", prefs.customDohUrl)
+                    put("categoryTrackersEnabled", prefs.categoryTrackersEnabled)
+                    put("categoryTelemetryEnabled", prefs.categoryTelemetryEnabled)
+                    put("categoryAdsEnabled", prefs.categoryAdsEnabled)
+                    put("categoryMalwareEnabled", prefs.categoryMalwareEnabled)
+                    put("categoryCryptoEnabled", prefs.categoryCryptoEnabled)
                     put("theme", prefs.theme.name)
+                    put("dynamicMaterialYou", prefs.dynamicMaterialYou)
                 })
                 put("appRules", JSONArray().apply {
                     rules.forEach { r ->
@@ -772,6 +806,7 @@ class FirewallRepository(
                             .getOrDefault(cur.posture),
                         activeProfile = runCatching { TacticalProfile.valueOf(p.optString("activeProfile")) }
                             .getOrDefault(cur.activeProfile),
+                        isLockdownMode = p.optBoolean("isLockdownMode", cur.isLockdownMode),
                         autoStartOnBoot = p.optBoolean("autoStartOnBoot", cur.autoStartOnBoot),
                         ipv6LeakProtection = p.optBoolean("ipv6LeakProtection", cur.ipv6LeakProtection),
                         captivePortalBypass = p.optBoolean("captivePortalBypass", cur.captivePortalBypass),
@@ -786,18 +821,32 @@ class FirewallRepository(
                         blockPlaintextHttp = p.optBoolean("blockPlaintextHttp", cur.blockPlaintextHttp),
                         blockDnsBypassPorts = p.optBoolean("blockDnsBypassPorts", cur.blockDnsBypassPorts),
                         blockDangerousPorts = p.optBoolean("blockDangerousPorts", cur.blockDangerousPorts),
+                        blockQuicUdp443 = p.optBoolean("blockQuicUdp443", cur.blockQuicUdp443),
+                        blockDohCanaryAndResolvers = p.optBoolean("blockDohCanaryAndResolvers", cur.blockDohCanaryAndResolvers),
+                        blockStunWebRtcLeaks = p.optBoolean("blockStunWebRtcLeaks", cur.blockStunWebRtcLeaks),
+                        blockCloudC2Abuse = p.optBoolean("blockCloudC2Abuse", cur.blockCloudC2Abuse),
+                        antiTapjackingEnabled = p.optBoolean("antiTapjackingEnabled", cur.antiTapjackingEnabled),
+                        screenPrivacyFlagSecure = p.optBoolean("screenPrivacyFlagSecure", cur.screenPrivacyFlagSecure),
                         quarantineNewInstalledApps = p.optBoolean("quarantineNewInstalledApps", cur.quarantineNewInstalledApps),
                         nightScheduleEnabled = p.optBoolean("nightScheduleEnabled", cur.nightScheduleEnabled),
                         nightStartHour = p.optInt("nightStartHour", cur.nightStartHour),
                         nightEndHour = p.optInt("nightEndHour", cur.nightEndHour),
                         ddosProtectionEnabled = p.optBoolean("ddosProtectionEnabled", cur.ddosProtectionEnabled),
                         ddosPpsThreshold = p.optInt("ddosPpsThreshold", cur.ddosPpsThreshold),
+                        portScanDetectionEnabled = p.optBoolean("portScanDetectionEnabled", cur.portScanDetectionEnabled),
+                        wifiEvilTwinMonitorEnabled = p.optBoolean("wifiEvilTwinMonitorEnabled", cur.wifiEvilTwinMonitorEnabled),
                         dohEnabled = p.optBoolean("dohEnabled", cur.dohEnabled),
                         dohProvider = runCatching { DohProvider.valueOf(p.optString("dohProvider")) }
                             .getOrDefault(cur.dohProvider),
                         customDohUrl = p.optString("customDohUrl", cur.customDohUrl),
+                        categoryTrackersEnabled = p.optBoolean("categoryTrackersEnabled", cur.categoryTrackersEnabled),
+                        categoryTelemetryEnabled = p.optBoolean("categoryTelemetryEnabled", cur.categoryTelemetryEnabled),
+                        categoryAdsEnabled = p.optBoolean("categoryAdsEnabled", cur.categoryAdsEnabled),
+                        categoryMalwareEnabled = p.optBoolean("categoryMalwareEnabled", cur.categoryMalwareEnabled),
+                        categoryCryptoEnabled = p.optBoolean("categoryCryptoEnabled", cur.categoryCryptoEnabled),
                         theme = runCatching { AppThemeOption.valueOf(p.optString("theme")) }
-                            .getOrDefault(cur.theme)
+                            .getOrDefault(cur.theme),
+                        dynamicMaterialYou = p.optBoolean("dynamicMaterialYou", cur.dynamicMaterialYou)
                     )
                 }
             }

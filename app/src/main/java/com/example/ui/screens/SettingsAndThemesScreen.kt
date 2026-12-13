@@ -314,6 +314,39 @@ fun SettingsAndThemesScreen(
             }
         }
 
+        // 4b. App Self-Hardening (Anti-Tapjacking & Screen-Capture Protection)
+        item {
+            SettingsCard(
+                title = "APP SELF-HARDENING (ANTI-TAPJACKING & SCREEN PRIVACY)",
+                icon = Icons.Filled.VerifiedUser
+            ) {
+                TacticalSwitchRow(
+                    title = "Anti-Tapjacking Overlay Shield",
+                    subtitle = "Automatically rejects taps when any malicious overlay covers Net FVP Super controls",
+                    isRightSelected = prefs.antiTapjackingEnabled,
+                    leftLabel = "OPEN",
+                    rightLabel = "SECURED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Overlay clicks OPEN · Click SECURED to block tapjacking",
+                    rightStatusHint = "Tapjacking BLOCKED (Secured) · Click OPEN to allow overlays",
+                    onToggle = { onUpdatePrefs { p -> p.copy(antiTapjackingEnabled = it) } }
+                )
+                TacticalSwitchRow(
+                    title = "Screenshot & Screen-Recorder Shield (FLAG_SECURE)",
+                    subtitle = "Opt-in: blocks screenshots, screen recorders, and remote/emulator display mirroring when secured",
+                    isRightSelected = prefs.screenPrivacyFlagSecure,
+                    leftLabel = "OPEN",
+                    rightLabel = "SECURED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Display & screenshots OPEN · Click SECURED to enable FLAG_SECURE",
+                    rightStatusHint = "Screen capture BLOCKED (FLAG_SECURE) · Click OPEN to allow",
+                    onToggle = { onUpdatePrefs { p -> p.copy(screenPrivacyFlagSecure = it) } }
+                )
+            }
+        }
+
         // 5. PIN Vault Lock & Tamper Protection
         item {
             SettingsCard(

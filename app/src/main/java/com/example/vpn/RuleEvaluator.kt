@@ -251,6 +251,95 @@ class RuleEvaluator {
             )
         }
 
+        val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
+        val explicitEndpointAllow = endpoints.any { ep ->
+            ep.packageName == pkgName &&
+                ep.action == EndpointAction.ALLOW.name &&
+                (ep.port == 0 || ep.port == packet.destPort) &&
+                (PacketInspector.matchesIpOrCidr(packet.destIp, ep.hostOrIp) ||
+                    (inspectedDomain.isNotBlank() && (inspectedDomain == ep.hostOrIp || inspectedDomain.endsWith(".${ep.hostOrIp}"))) ||
+                    (reversePtrHost.isNotBlank() && (reversePtrHost == ep.hostOrIp || reversePtrHost.endsWith(".${ep.hostOrIp}"))))
+        }
+        val explicitDnsAllow = dnsBlocklist.any { entry ->
+            entry.isEnabled && entry.isAllowException &&
+                targetMatches(inspectedDomain.ifBlank { reversePtrHost }, packet.destIp, entry.domain)
+        }
+
+        // 4b. QUIC / HTTP3 / DoH3 Anti-Bypass Guard (UDP 443 -> forces clean fallback to inspectable TCP 443)
+        if (prefs.blockQuicUdp443 && !explicitEndpointAllow && packet.protocolNumber == 17 && packet.destPort == 443) {
+            return EvaluationResult(
+                decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = "QUIC/HTTP3 (UDP 443) blocked to prevent firewall/SNI bypass",
+                executionState = execState,
+                threatCategory = "QUIC_BYPASS"
+            )
+        }
+
+        // 4c. Anti-DoH Canary Sinkhole & Hardcoded Third-Party Public DoH/DoT Resolver Bypass Guard
+        if (prefs.blockDohCanaryAndResolvers && !explicitEndpointAllow && !explicitDnsAllow) {
+            if (inspectedDomain.isNotBlank() &&
+                DOH_CANARY_DOMAINS.any { inspectedDomain == it || inspectedDomain.endsWith(".$it") }
+            ) {
+                return EvaluationResult(
+                    decision = PacketDecision.SINKHOLED,
+                    reason = "DoH canary domain sinkholed ($inspectedDomain) to keep local firewall in control",
+                    executionState = execState
+                )
+            }
+            val isPublicDohResolverDomain = inspectedDomain.isNotBlank() &&
+                PUBLIC_DOH_RESOLVER_DOMAINS.any { inspectedDomain == it || inspectedDomain.endsWith(".$it") }
+            val isPublicDohResolverIp = (packet.destPort == 443 || packet.destPort == 853) &&
+                PUBLIC_DOH_RESOLVER_IPS.any { PacketInspector.matchesIpOrCidr(packet.destIp, it) }
+            if (isPublicDohResolverDomain || isPublicDohResolverIp) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "Third-party DoH/DoT resolver bypass blocked (${inspectedDomain.ifBlank { packet.destIp }})",
+                    executionState = execState,
+                    threatCategory = "DOH_BYPASS"
+                )
+            }
+        }
+
+        // 4d. STUN / TURN / WebRTC IP-Leak & Covert UDP Tunneling Guard
+        if (prefs.blockStunWebRtcLeaks && !explicitEndpointAllow && !explicitDnsAllow) {
+            val isStunPort = packet.protocolNumber == 17 && packet.destPort in STUN_WEBRTC_PORTS
+            val isStunDomain = inspectedDomain.startsWith("stun.") || inspectedDomain.startsWith("turn.") ||
+                inspectedDomain.contains(".stun.") || inspectedDomain.contains("stunprotocol.org")
+            if (isStunPort || isStunDomain) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "STUN/WebRTC IP-leak or UDP tunnel blocked (${inspectedDomain.ifBlank { "UDP:${packet.destPort}" }})",
+                    executionState = execState,
+                    threatCategory = "STUN_WEBRTC_LEAK"
+                )
+            }
+        }
+
+        // 4e. Behavioral Living-off-the-Cloud (LotC) Spyware C2 Detection (Telegram Bot API / Discord Webhooks / Tunnel C2)
+        if (prefs.blockCloudC2Abuse && !explicitEndpointAllow && !explicitDnsAllow && inspectedDomain.isNotBlank()) {
+            val isTelegramBotApi = inspectedDomain == "api.telegram.org" || inspectedDomain.endsWith(".api.telegram.org")
+            val isDiscordApi = inspectedDomain == "discord.com" || inspectedDomain.endsWith(".discord.com") ||
+                inspectedDomain == "discordapp.com" || inspectedDomain.endsWith(".discordapp.com")
+            val isCovertTunnelC2 = COVERT_TUNNEL_C2_DOMAINS.any {
+                inspectedDomain == it || inspectedDomain.endsWith(".$it")
+            }
+
+            val effectivePkg = rule?.packageName ?: net.foregroundPackage.orEmpty()
+            val isTrustedTelegram = effectivePkg in ALLOWED_TELEGRAM_PACKAGES || effectivePkg in BROWSER_PACKAGES
+            val isTrustedDiscord = effectivePkg in ALLOWED_DISCORD_PACKAGES || effectivePkg in BROWSER_PACKAGES
+            val unauthorizedTelegram = isTelegramBotApi && !isTrustedTelegram
+            val unauthorizedDiscord = isDiscordApi && !isTrustedDiscord
+
+            if (unauthorizedTelegram || unauthorizedDiscord || isCovertTunnelC2) {
+                return EvaluationResult(
+                    decision = PacketDecision.SINKHOLED,
+                    reason = "Suspicious Cloud C2 / covert exfiltration channel blocked ($pkgName -> $inspectedDomain)",
+                    executionState = execState,
+                    threatCategory = "CLOUD_C2_EXFIL"
+                )
+            }
+        }
+
         // 5. Nearby Services & Local LAN Discovery Guard
         if (packet.nearbyType != NearbyProtocolType.NONE) {
             val blockedByGlobalNearby = prefs.blockNearbyLanGlobal && when (packet.nearbyType) {
@@ -434,5 +523,82 @@ class RuleEvaluator {
 
     companion object {
         private val DANGEROUS_PORTS = setOf(23, 135, 445, 3389, 5900)
+        private val STUN_WEBRTC_PORTS = setOf(3478, 3479, 5349, 19302, 19303, 19304, 19305, 19306, 19307, 19308, 19309)
+
+        val DOH_CANARY_DOMAINS = setOf(
+            "use-application-dns.net",
+            "_dns.resolver.arpa",
+            "mask.icloud.com",
+            "mask-h2.icloud.com"
+        )
+
+        val PUBLIC_DOH_RESOLVER_DOMAINS = setOf(
+            "dns.google",
+            "dns.google.com",
+            "dns64.dns.google",
+            "cloudflare-dns.com",
+            "mozilla.cloudflare-dns.com",
+            "security.cloudflare-dns.com",
+            "family.cloudflare-dns.com",
+            "one.one.one.one",
+            "dns.quad9.net",
+            "doh.opendns.com",
+            "dns.nextdns.io",
+            "dns.adguard-dns.com",
+            "dns.adguard.com",
+            "doh.cleanbrowsing.org",
+            "dns.mullvad.net"
+        )
+
+        val PUBLIC_DOH_RESOLVER_IPS = listOf(
+            "8.8.8.8",
+            "8.8.4.4",
+            "1.1.1.1",
+            "1.0.0.1",
+            "9.9.9.9",
+            "149.112.112.112",
+            "94.140.14.14",
+            "94.140.15.15",
+            "2001:4860:4860::8888",
+            "2001:4860:4860::8844",
+            "2606:4700:4700::1111",
+            "2606:4700:4700::1001",
+            "2620:fe::fe"
+        )
+
+        private val COVERT_TUNNEL_C2_DOMAINS = setOf(
+            "ngrok.io",
+            "ngrok-free.app",
+            "trycloudflare.com",
+            "oastify.com",
+            "interact.sh",
+            "burpcollaborator.net",
+            "transfer.sh"
+        )
+
+        private val ALLOWED_TELEGRAM_PACKAGES = setOf(
+            "org.telegram.messenger",
+            "org.telegram.messenger.web",
+            "org.telegram.plus",
+            "org.thunderdog.challegram",
+            "tw.nekomimi.nekogram"
+        )
+
+        private val ALLOWED_DISCORD_PACKAGES = setOf(
+            "com.discord",
+            "com.aliucord"
+        )
+
+        private val BROWSER_PACKAGES = setOf(
+            "com.android.chrome",
+            "org.mozilla.firefox",
+            "org.mozilla.fenix",
+            "com.brave.browser",
+            "com.duckduckgo.mobile.android",
+            "com.microsoft.emmx",
+            "com.vivaldi.browser",
+            "org.cromite.cromite",
+            "app.vanadium.browser"
+        )
     }
 }

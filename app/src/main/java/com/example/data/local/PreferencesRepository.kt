@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -15,6 +16,7 @@ import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.TacticalProfile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
@@ -46,7 +48,13 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_PLAINTEXT_HTTP = booleanPreferencesKey("block_plaintext_http")
         val BLOCK_DNS_BYPASS = booleanPreferencesKey("block_dns_bypass")
         val BLOCK_DANGEROUS_PORTS = booleanPreferencesKey("block_dangerous_ports")
+        val BLOCK_QUIC_UDP_443 = booleanPreferencesKey("block_quic_udp_443")
+        val BLOCK_DOH_CANARY_RESOLVERS = booleanPreferencesKey("block_doh_canary_resolvers")
+        val BLOCK_STUN_WEBRTC = booleanPreferencesKey("block_stun_webrtc")
+        val BLOCK_CLOUD_C2 = booleanPreferencesKey("block_cloud_c2")
         val QUARANTINE_NEW_APPS = booleanPreferencesKey("quarantine_new_apps")
+        val ANTI_TAPJACKING = booleanPreferencesKey("anti_tapjacking")
+        val SCREEN_PRIVACY_SECURE = booleanPreferencesKey("screen_privacy_secure_opt_in")
         val NIGHT_SCHEDULE_ENABLED = booleanPreferencesKey("night_schedule_enabled")
         val NIGHT_START_HOUR = intPreferencesKey("night_start_hour")
         val NIGHT_END_HOUR = intPreferencesKey("night_end_hour")
@@ -69,7 +77,9 @@ class PreferencesRepository(private val context: Context) {
         val PIN_HASH = stringPreferencesKey("pin_hash")
     }
 
-    val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data.map(::mapPreferences)
+    val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map(::mapPreferences)
 
     private fun mapPreferences(prefs: Preferences): FirewallPreferences = FirewallPreferences(
         isFirewallEnabled = prefs[Keys.FIREWALL_ENABLED] ?: false,
@@ -94,7 +104,13 @@ class PreferencesRepository(private val context: Context) {
         blockPlaintextHttp = prefs[Keys.BLOCK_PLAINTEXT_HTTP] ?: false,
         blockDnsBypassPorts = prefs[Keys.BLOCK_DNS_BYPASS] ?: true,
         blockDangerousPorts = prefs[Keys.BLOCK_DANGEROUS_PORTS] ?: true,
+        blockQuicUdp443 = prefs[Keys.BLOCK_QUIC_UDP_443] ?: true,
+        blockDohCanaryAndResolvers = prefs[Keys.BLOCK_DOH_CANARY_RESOLVERS] ?: true,
+        blockStunWebRtcLeaks = prefs[Keys.BLOCK_STUN_WEBRTC] ?: true,
+        blockCloudC2Abuse = prefs[Keys.BLOCK_CLOUD_C2] ?: true,
         quarantineNewInstalledApps = prefs[Keys.QUARANTINE_NEW_APPS] ?: true,
+        antiTapjackingEnabled = prefs[Keys.ANTI_TAPJACKING] ?: true,
+        screenPrivacyFlagSecure = prefs[Keys.SCREEN_PRIVACY_SECURE] ?: false,
         nightScheduleEnabled = prefs[Keys.NIGHT_SCHEDULE_ENABLED] ?: false,
         nightStartHour = prefs[Keys.NIGHT_START_HOUR] ?: 23,
         nightEndHour = prefs[Keys.NIGHT_END_HOUR] ?: 7,
@@ -144,7 +160,13 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_PLAINTEXT_HTTP] = updated.blockPlaintextHttp
             prefs[Keys.BLOCK_DNS_BYPASS] = updated.blockDnsBypassPorts
             prefs[Keys.BLOCK_DANGEROUS_PORTS] = updated.blockDangerousPorts
+            prefs[Keys.BLOCK_QUIC_UDP_443] = updated.blockQuicUdp443
+            prefs[Keys.BLOCK_DOH_CANARY_RESOLVERS] = updated.blockDohCanaryAndResolvers
+            prefs[Keys.BLOCK_STUN_WEBRTC] = updated.blockStunWebRtcLeaks
+            prefs[Keys.BLOCK_CLOUD_C2] = updated.blockCloudC2Abuse
             prefs[Keys.QUARANTINE_NEW_APPS] = updated.quarantineNewInstalledApps
+            prefs[Keys.ANTI_TAPJACKING] = updated.antiTapjackingEnabled
+            prefs[Keys.SCREEN_PRIVACY_SECURE] = updated.screenPrivacyFlagSecure
             prefs[Keys.NIGHT_SCHEDULE_ENABLED] = updated.nightScheduleEnabled
             prefs[Keys.NIGHT_START_HOUR] = updated.nightStartHour
             prefs[Keys.NIGHT_END_HOUR] = updated.nightEndHour

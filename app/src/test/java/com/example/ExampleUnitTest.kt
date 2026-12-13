@@ -506,4 +506,227 @@ class ExampleUnitTest {
         )
         assertEquals(PacketDecision.ALLOWED, allowedEval.decision)
     }
+
+    @Test
+    fun antiBypassDefenses_blockQuic_dohCanary_publicResolvers_stun_and_unauthorizedCloudC2() {
+        val evaluator = RuleEvaluator()
+        val sketchyApp = AppRuleEntity(
+            packageName = "com.sketchy.flashlight",
+            uid = 10700,
+            appName = "Flashlight",
+            isSystemApp = false
+        )
+        val telegramApp = AppRuleEntity(
+            packageName = "org.telegram.messenger",
+            uid = 10701,
+            appName = "Telegram",
+            isSystemApp = false
+        )
+        val wifiNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = "com.sketchy.flashlight"
+        )
+        val prefs = FirewallPreferences(
+            blockQuicUdp443 = true,
+            blockDohCanaryAndResolvers = true,
+            blockStunWebRtcLeaks = true,
+            blockCloudC2Abuse = true
+        )
+
+        // 1. QUIC / HTTP3 (UDP 443) blocked to force inspectable TCP fallback
+        val quicPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 17, protocolName = "UDP",
+            sourceIp = "10.215.173.1", destIp = "142.250.190.14",
+            sourcePort = 51000, destPort = 443,
+            headerLength = 20, payloadOffset = 28, payloadLength = 120, totalLength = 148
+        )
+        val quicEval = evaluator.evaluatePacket(
+            uid = 10700, rule = sketchyApp, packet = quicPacket,
+            prefs = prefs, net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, quicEval.decision)
+        assertEquals("QUIC_BYPASS", quicEval.threatCategory)
+
+        // 2. DoH Canary domain (use-application-dns.net) sinkholed
+        val canaryPacket = quicPacket.copy(
+            destIp = "10.215.173.2", destPort = 53, protocolName = "DNS",
+            dnsQueryDomain = "use-application-dns.net"
+        )
+        val canaryEval = evaluator.evaluatePacket(
+            uid = 10700, rule = sketchyApp, packet = canaryPacket,
+            prefs = prefs, net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.SINKHOLED, canaryEval.decision)
+
+        // 3. Hardcoded public DoH resolver bypass (8.8.8.8:443 TCP) blocked
+        val hardcodedDohPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "8.8.8.8",
+            sourcePort = 52000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 60, totalLength = 100,
+            tlsSniDomain = "dns.google"
+        )
+        val dohBypassEval = evaluator.evaluatePacket(
+            uid = 10700, rule = sketchyApp, packet = hardcodedDohPacket,
+            prefs = prefs, net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, dohBypassEval.decision)
+        assertEquals("DOH_BYPASS", dohBypassEval.threatCategory)
+
+        // 4. STUN / WebRTC UDP 19302 leak blocked
+        val stunPacket = quicPacket.copy(destIp = "74.125.250.129", destPort = 19302)
+        val stunEval = evaluator.evaluatePacket(
+            uid = 10700, rule = sketchyApp, packet = stunPacket,
+            prefs = prefs, net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, stunEval.decision)
+        assertEquals("STUN_WEBRTC_LEAK", stunEval.threatCategory)
+
+        // 5. Living-off-the-Cloud C2: Flashlight contacting api.telegram.org is BLOCKED as CLOUD_C2_EXFIL,
+        //    while official org.telegram.messenger is ALLOWED!
+        val telegramApiPacket = hardcodedDohPacket.copy(
+            destIp = "149.154.167.220",
+            tlsSniDomain = "api.telegram.org"
+        )
+        val spywareEval = evaluator.evaluatePacket(
+            uid = 10700, rule = sketchyApp, packet = telegramApiPacket,
+            prefs = prefs, net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.SINKHOLED, spywareEval.decision)
+        assertEquals("CLOUD_C2_EXFIL", spywareEval.threatCategory)
+
+        val officialTelegramEval = evaluator.evaluatePacket(
+            uid = 10701, rule = telegramApp, packet = telegramApiPacket,
+            prefs = prefs, net = wifiNet.copy(foregroundPackage = "org.telegram.messenger"),
+            endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, officialTelegramEval.decision)
+    }
+
+    @Test
+    fun regression_edns0Stripping_explicitAllowOverride_andIpv6UlaClassification() {
+        // 1. EDNS0 OPT additional record (11 trailing bytes, ARCOUNT=1) is stripped cleanly in DNS sinkhole
+        val dnsPayload = byteArrayOf(
+            0x12, 0x34, 0x01, 0x00, // TxID=0x1234, standard query
+            0x00, 0x01, 0x00, 0x00, // QDCOUNT=1, ANCOUNT=0
+            0x00, 0x00, 0x00, 0x01, // NSCOUNT=0, ARCOUNT=1 (EDNS0 OPT)
+            0x03, 'a'.code.toByte(), 'd'.code.toByte(), 's'.code.toByte(),
+            0x04, 't'.code.toByte(), 'e'.code.toByte(), 's'.code.toByte(), 't'.code.toByte(),
+            0x00, 0x00, 0x01, 0x00, 0x01, // ads.test IN A (14 bytes -> question ends at offset 26)
+            // Trailing EDNS0 OPT pseudo-RR (11 bytes)
+            0x00, 0x00, 0x29, 0x04, 0xD0.toByte(), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        val totalLen = 20 + 8 + dnsPayload.size
+        val ipv4Req = ByteArray(totalLen)
+        ipv4Req[0] = 0x45
+        ipv4Req[2] = ((totalLen ushr 8) and 0xFF).toByte()
+        ipv4Req[3] = (totalLen and 0xFF).toByte()
+        ipv4Req[8] = 64
+        ipv4Req[9] = 17 // UDP
+        // src 10.215.173.1 -> dst 10.215.173.2
+        ipv4Req[12] = 10; ipv4Req[13] = 215.toByte(); ipv4Req[14] = 173.toByte(); ipv4Req[15] = 1
+        ipv4Req[16] = 10; ipv4Req[17] = 215.toByte(); ipv4Req[18] = 173.toByte(); ipv4Req[19] = 2
+        val udpLen = 8 + dnsPayload.size
+        ipv4Req[20] = 0xC0.toByte(); ipv4Req[21] = 0x01 // srcPort 49153
+        ipv4Req[22] = 0x00; ipv4Req[23] = 0x35 // dstPort 53
+        ipv4Req[24] = ((udpLen ushr 8) and 0xFF).toByte()
+        ipv4Req[25] = (udpLen and 0xFF).toByte()
+        System.arraycopy(dnsPayload, 0, ipv4Req, 28, dnsPayload.size)
+
+        val parsedReq = PacketInspector.parse(ipv4Req, ipv4Req.size)
+        assertNotNull(parsedReq)
+        val sinkholePkt = PacketInspector.buildDnsSinkholeResponse(ipv4Req, parsedReq!!)
+        assertNotNull(sinkholePkt)
+        // IP(20) + UDP(8) + DNS header(12) + Question(14) = 54 bytes (11-byte EDNS0 OPT removed!)
+        assertEquals(20 + 8 + 26, sinkholePkt!!.size)
+        // ARCOUNT must be 0 and RCODE must be NXDOMAIN (3)
+        assertEquals(0, sinkholePkt[28 + 10].toInt() and 0xFF)
+        assertEquals(0, sinkholePkt[28 + 11].toInt() and 0xFF)
+        assertEquals(0x03, sinkholePkt[28 + 3].toInt() and 0x0F)
+
+        // 2. Explicit per-app EndpointAction.ALLOW overrides QUIC and Cloud C2 anti-bypass guards
+        val evaluator = RuleEvaluator()
+        val appRule = AppRuleEntity(
+            packageName = "com.custom.botclient",
+            uid = 10910,
+            appName = "Custom Bot Client",
+            isSystemApp = false,
+            allowWifi = true
+        )
+        val prefs = FirewallPreferences(
+            blockQuicUdp443 = true,
+            blockCloudC2Abuse = true
+        )
+        val wifiNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            foregroundPackage = "com.custom.botclient"
+        )
+        val quicPkt = ParsedPacket(
+            ipVersion = 4, protocolNumber = 17, protocolName = "UDP",
+            sourceIp = "10.215.173.1", destIp = "172.217.14.206",
+            sourcePort = 51000, destPort = 443,
+            headerLength = 20, payloadOffset = 28, payloadLength = 1200, totalLength = 1228
+        )
+        val allowQuicRule = EndpointRuleEntity(
+            packageName = "com.custom.botclient",
+            hostOrIp = "172.217.14.206",
+            port = 443,
+            action = EndpointAction.ALLOW.name
+        )
+        val quicAllowed = evaluator.evaluatePacket(
+            uid = 10910, rule = appRule, packet = quicPkt,
+            prefs = prefs, net = wifiNet, endpoints = listOf(allowQuicRule), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, quicAllowed.decision)
+
+        val c2Pkt = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "149.154.167.220",
+            sourcePort = 51001, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 60, totalLength = 100,
+            tlsSniDomain = "api.telegram.org"
+        )
+        val allowC2Rule = EndpointRuleEntity(
+            packageName = "com.custom.botclient",
+            hostOrIp = "api.telegram.org",
+            action = EndpointAction.ALLOW.name
+        )
+        val c2Allowed = evaluator.evaluatePacket(
+            uid = 10910, rule = appRule, packet = c2Pkt,
+            prefs = prefs, net = wifiNet, endpoints = listOf(allowC2Rule), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, c2Allowed.decision)
+
+        // 3. IPv6 ULA (fd12::1) classified as PRIVATE_LAN while local TUN DNS (fd00:10:215:173::2) is NONE
+        fun buildIpv6UdpPacket(destBytes: ByteArray, destPort: Int): ByteArray {
+            val pkt = ByteArray(40 + 8)
+            pkt[0] = 0x60 // IPv6
+            pkt[5] = 8    // payload len = 8
+            pkt[6] = 17   // UDP
+            pkt[7] = 64   // hop limit
+            // src = fd00:0010:0215:0173::1
+            pkt[8] = 0xFD.toByte(); pkt[9] = 0x00; pkt[10] = 0x00; pkt[11] = 0x10
+            pkt[12] = 0x02; pkt[13] = 0x15; pkt[14] = 0x01; pkt[15] = 0x73; pkt[23] = 0x01
+            System.arraycopy(destBytes, 0, pkt, 24, 16)
+            pkt[40] = 0xC0.toByte(); pkt[41] = 0x05
+            pkt[42] = ((destPort ushr 8) and 0xFF).toByte()
+            pkt[43] = (destPort and 0xFF).toByte()
+            pkt[45] = 8
+            return pkt
+        }
+
+        val ulaPeer = byteArrayOf(
+            0xFD.toByte(), 0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01
+        )
+        val localTunDns = byteArrayOf(
+            0xFD.toByte(), 0x00, 0x00, 0x10, 0x02, 0x15, 0x01, 0x73, 0, 0, 0, 0, 0, 0, 0, 0x02
+        )
+        val parsedUla = PacketInspector.parse(buildIpv6UdpPacket(ulaPeer, 443), 48)
+        val parsedLocalTun = PacketInspector.parse(buildIpv6UdpPacket(localTunDns, 53), 48)
+        assertNotNull(parsedUla)
+        assertNotNull(parsedLocalTun)
+        assertEquals(NearbyProtocolType.PRIVATE_LAN, parsedUla!!.nearbyType)
+        assertEquals(NearbyProtocolType.NONE, parsedLocalTun!!.nearbyType)
+    }
 }

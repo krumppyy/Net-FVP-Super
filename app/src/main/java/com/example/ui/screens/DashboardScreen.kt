@@ -90,6 +90,7 @@ import com.example.R
 import com.example.data.local.AppRuleEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.ActiveTransport
+import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
@@ -114,6 +115,7 @@ fun DashboardScreen(
     activeNetwork: ActiveNetworkState,
     antiKillState: AntiKillRuntimeState,
     dnsTelemetry: DnsEngineTelemetry,
+    deviceSecurityAudit: DeviceSecurityAuditReport,
     currentPps: Int,
     throughputHistory: List<ThroughputPoint>,
     blockedTotal: Int,
@@ -137,6 +139,7 @@ fun DashboardScreen(
     onOpenAlwaysOnVpn: () -> Unit,
     onOpenBatteryOptimization: () -> Unit,
     onOpenUsageAccess: () -> Unit,
+    onOpenPrivateDnsSettings: () -> Unit,
     onNavigateToShield: () -> Unit,
     onNavigateToApps: () -> Unit
 ) {
@@ -196,6 +199,92 @@ fun DashboardScreen(
                             )
                             Text(
                                 text = "Public or open network active. Enable Lockdown or keep DoH & Nearby Guard armed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val privateDnsBypass = activeNetwork.isPrivateDnsActive || deviceSecurityAudit.isPrivateDnsActive
+        if (privateDnsBypass) {
+            val dnsServerLabel = activeNetwork.privateDnsServerName.ifBlank {
+                deviceSecurityAudit.privateDnsServerName.ifBlank { "System Automatic" }
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = tactical.warning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, tactical.warning.copy(alpha = 0.50f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = "Android Private DNS bypass warning",
+                            tint = tactical.warning
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ANDROID PRIVATE DNS BYPASS ACTIVE",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tactical.warning
+                            )
+                            Text(
+                                text = "System Private DNS ($dnsServerLabel) routes queries outside local VPN DNS filtering. Set Android Private DNS to Off to let Net FVP Super filter & encrypt via DoH.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = onOpenPrivateDnsSettings,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("Settings", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        val nonDnsIntegrityRisks = deviceSecurityAudit.highRiskFindingCount - (if (deviceSecurityAudit.isPrivateDnsActive) 1 else 0)
+        if (nonDnsIntegrityRisks > 0) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = tactical.threat.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, tactical.threat.copy(alpha = 0.48f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onNavigateToShield)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.GppBad,
+                            contentDescription = "Device integrity warning",
+                            tint = tactical.threat
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "DEVICE INTEGRITY ALERT ($nonDnsIntegrityRisks FINDING${if (nonDnsIntegrityRisks > 1) "S" else ""})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tactical.threat
+                            )
+                            Text(
+                                text = "Proxy, User MITM CA, Spyware Accessibility, or Root/Hook indicator detected. Tap to audit in Shield.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -965,6 +1054,9 @@ private fun LiveTelemetryWaveformCard(
 
             Spacer(Modifier.height(12.dp))
 
+            val strokePath = remember { Path() }
+            val fillPath = remember { Path() }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -979,18 +1071,18 @@ private fun LiveTelemetryWaveformCard(
                 if (points.size >= 2) {
                     val maxKbps = (points.maxOfOrNull { it.allowedKbps } ?: 10f).coerceAtLeast(10f)
                     val stepX = size.width / (points.size - 1).coerceAtLeast(1)
-                    val path = Path()
-                    val fillPath = Path()
+                    strokePath.reset()
+                    fillPath.reset()
                     points.forEachIndexed { idx, pt ->
                         val x = idx * stepX
                         val normY = (pt.allowedKbps / maxKbps).coerceIn(0f, 1f)
                         val y = size.height - (normY * size.height * 0.85f) - 4f
                         if (idx == 0) {
-                            path.moveTo(x, y)
+                            strokePath.moveTo(x, y)
                             fillPath.moveTo(x, size.height)
                             fillPath.lineTo(x, y)
                         } else {
-                            path.lineTo(x, y)
+                            strokePath.lineTo(x, y)
                             fillPath.lineTo(x, y)
                         }
                         if (pt.blockedCount > 0) {
@@ -1010,7 +1102,7 @@ private fun LiveTelemetryWaveformCard(
                         )
                     )
                     drawPath(
-                        path = path,
+                        path = strokePath,
                         color = lineColor,
                         style = Stroke(width = 3f, cap = StrokeCap.Round)
                     )

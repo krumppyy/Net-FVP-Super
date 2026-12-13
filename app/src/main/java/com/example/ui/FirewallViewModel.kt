@@ -18,6 +18,7 @@ import com.example.data.local.ThreatEventEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.AppThemeOption
 import com.example.data.model.BlocklistCategory
+import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.EndpointAction
@@ -29,11 +30,13 @@ import com.example.data.model.NearbyAuditApp
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
 import com.example.vpn.AntiKillRuntimeState
+import com.example.vpn.DeviceSecurityAuditor
 import com.example.vpn.DnsEngineTelemetry
 import com.example.vpn.FirewallRuntimeHub
 import com.example.vpn.NetworkAndAppMonitor
 import com.example.vpn.RuleEvaluator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,6 +142,9 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _permissionReadiness = MutableStateFlow(PermissionReadinessState())
     val permissionReadiness: StateFlow<PermissionReadinessState> = _permissionReadiness.asStateFlow()
 
+    private val _deviceSecurityAudit = MutableStateFlow(DeviceSecurityAuditReport())
+    val deviceSecurityAudit: StateFlow<DeviceSecurityAuditReport> = _deviceSecurityAudit.asStateFlow()
+
     private val _dnsSelfTestResult = MutableStateFlow<DnsSelfTestResult?>(null)
     val dnsSelfTestResult: StateFlow<DnsSelfTestResult?> = _dnsSelfTestResult.asStateFlow()
 
@@ -163,18 +169,21 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
 
     init {
         lastResumeRefreshMs = System.currentTimeMillis()
-        previewMonitor = NetworkAndAppMonitor(
-            context = app,
-            onStateChanged = { state ->
-                if (!FirewallRuntimeHub.isVpnRunning.value) {
-                    FirewallRuntimeHub.updateActiveNetwork(state)
-                }
-            },
-            onWifiAnomalyDetected = { _, _ -> }
-        ).also { it.start(viewModelScope) }
-
         viewModelScope.launch(Dispatchers.IO) {
+            previewMonitor = NetworkAndAppMonitor(
+                context = app,
+                onStateChanged = { state ->
+                    if (!FirewallRuntimeHub.isVpnRunning.value) {
+                        FirewallRuntimeHub.updateActiveNetwork(state)
+                    }
+                },
+                onWifiAnomalyDetected = { _, _ -> }
+            ).also { it.start(viewModelScope) }
+
+            // Let Frame 1 compose and render before saturating CPU with PackageManager & CAStore scans
+            delay(350L)
             refreshPermissionStateOffMain()
+            _deviceSecurityAudit.value = DeviceSecurityAuditor.runFullAudit(app)
             _isSyncingApps.value = true
             _nearbyAuditApps.value = repository.initializeSeedAndSyncApps()
             _isSyncingApps.value = false
@@ -193,7 +202,28 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             refreshPermissionStateOffMain()
             previewMonitor?.refreshNetworkState()
+            _deviceSecurityAudit.value = DeviceSecurityAuditor.runFullAudit(app)
             repository.refreshTrafficStatsOnly()
+        }
+    }
+
+    fun runDeviceSecurityAudit() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = DeviceSecurityAuditor.runFullAudit(app)
+            _deviceSecurityAudit.value = report
+            val count = report.highRiskFindingCount
+            emitMessage(
+                if (count == 0) "Device integrity scan clean (0 security risks found)"
+                else "Device integrity scan found $count security warning(s)"
+            )
+        }
+    }
+
+    fun blockPackageFromAudit(packageName: String) {
+        viewModelScope.launch {
+            repository.quickSetAppAllow(packageName, allow = false)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Blocked all network access for $packageName")
         }
     }
 

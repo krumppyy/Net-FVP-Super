@@ -72,6 +72,8 @@ class NetFvpVpnService : VpnService() {
     private var tunInterface: ParcelFileDescriptor? = null
     @Volatile
     private var userRequestedStop: Boolean = false
+    @Volatile
+    private var revokedBySystem: Boolean = false
     private var packetLoopJob: Job? = null
     private var telemetryJob: Job? = null
     private var logFlusherJob: Job? = null
@@ -100,6 +102,7 @@ class NetFvpVpnService : VpnService() {
     private val ppsCounter = AtomicInteger(0)
     private val blockedInSecond = AtomicInteger(0)
     private val alertedPackages = ConcurrentHashMap.newKeySet<String>()
+    private val recentThreatTimestamps = ConcurrentHashMap<String, Long>()
     private val writeLock = Any()
 
     // High-speed local DNS cache (512 entries, up to 90s TTL) + Reverse IP -> Domain & PTR rDNS caches
@@ -125,6 +128,7 @@ class NetFvpVpnService : VpnService() {
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .socketFactory(protectedSocketFactory)
+            .connectionSpecs(listOf(okhttp3.ConnectionSpec.MODERN_TLS))
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .build()
@@ -184,6 +188,7 @@ class NetFvpVpnService : VpnService() {
             }
             else -> {
                 userRequestedStop = false
+                revokedBySystem = false
                 startFirewallForeground()
                 publishKernelAntiKillState()
                 FirewallWatchdogJobService.schedulePeriodicWatchdog(applicationContext)
@@ -208,6 +213,7 @@ class NetFvpVpnService : VpnService() {
 
     override fun onRevoke() {
         // Triggered when another app attempts to hijack the VPN slot or forcibly revoke protection
+        revokedBySystem = true
         if (!userRequestedStop) {
             FirewallRuntimeHub.recordRevokeAlert()
             val detail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled) {
@@ -240,7 +246,7 @@ class NetFvpVpnService : VpnService() {
         networkMonitor?.stop()
         closeTunnel()
         FirewallRuntimeHub.setVpnRunning(false)
-        if (!userRequestedStop && cachedPrefs.isFirewallEnabled) {
+        if (!userRequestedStop && !revokedBySystem && cachedPrefs.isFirewallEnabled) {
             // Unexpected OS / OOM / task-killer termination while armed -> resurrect immediately
             scheduleImmediateSelfResurrection()
         }
@@ -482,6 +488,16 @@ class NetFvpVpnService : VpnService() {
                         runCatching { builder.addRoute(ip, prefix) }
                     }
                 }
+            // Route known hardcoded public DoH/DoT resolver IPs into TUN so third-party apps cannot bypass DNS filtering
+            // (Our own DoH sockets call VpnService.protect() so Net FVP Super never loops)
+            if (prefs.blockDohCanaryAndResolvers) {
+                RuleEvaluator.PUBLIC_DOH_RESOLVER_IPS.forEach { resolverIp ->
+                    val isIpv6 = resolverIp.contains(':')
+                    if (!isIpv6 || prefs.ipv6LeakProtection) {
+                        runCatching { builder.addRoute(resolverIp, if (isIpv6) 128 else 32) }
+                    }
+                }
+            }
             runCatching { builder.addDisallowedApplication(packageName) }
             // NetGuard-style Apply Rules OFF -> natively exclude app from TUN unless Lockdown is engaged
             if (!prefs.isLockdownMode) {
@@ -607,8 +623,12 @@ class NetFvpVpnService : VpnService() {
                 else -> "IP"
             }
 
-            // Queue async non-blocking PTR reverse DNS lookup for non-local IPs
-            if (cachedPtrHost.isBlank() && !isLocalTunAddress(parsed.destIp) && inFlightPtrLookups.add(parsed.destIp)) {
+            // Queue async non-blocking PTR reverse DNS lookup for routable non-local/non-multicast IPs
+            if (cachedPtrHost.isBlank() &&
+                !isLocalTunAddress(parsed.destIp) &&
+                !isNonRoutableForPtr(parsed.destIp) &&
+                inFlightPtrLookups.add(parsed.destIp)
+            ) {
                 val ipToLookup = parsed.destIp
                 serviceScope.launch(Dispatchers.IO) {
                     try {
@@ -653,35 +673,43 @@ class NetFvpVpnService : VpnService() {
                 if (eval.threatCategory == "DNS_TUNNEL") {
                     FirewallRuntimeHub.recordDnsTunnelFlagged()
                 }
-                serviceScope.launch(Dispatchers.IO) {
-                    if (eval.threatCategory != null) {
-                        repository.recordThreat(
-                            ThreatEventEntity(
-                                title = when (eval.threatCategory) {
-                                    "DDOS_FLOOD" -> "DDoS / High-Rate Packet Flood Mitigated"
-                                    "PORT_SCAN" -> "Port-Scan Probe Detected"
-                                    "NEARBY_PROBE" -> "Blocked Local Nearby Discovery Probe"
-                                    "MALWARE_DNS" -> "Malicious Domain Sinkholed"
-                                    "DNS_TUNNEL" -> "DNS Tunneling / Data Exfiltration Blocked"
-                                    "PLAINTEXT_HTTP" -> "Insecure Plaintext HTTP Blocked"
-                                    "DANGEROUS_PORT" -> "High-Risk Port Attempt Blocked"
-                                    else -> "Firewall Threat Mitigated"
-                                },
-                                description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
-                                sourceInfo = pkgName,
-                                category = eval.threatCategory,
-                                severity = when (eval.threatCategory) {
-                                    "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "DANGEROUS_PORT" -> ThreatSeverity.CRITICAL.name
-                                    "PORT_SCAN", "PLAINTEXT_HTTP" -> ThreatSeverity.HIGH.name
-                                    else -> ThreatSeverity.MEDIUM.name
-                                },
-                                actionTaken = eval.decision.label
+                val shouldRecordThreat = eval.threatCategory != null && shouldLogThreatNow(pkgName, eval.threatCategory)
+                val shouldAlertApp = eval.triggerInteractiveAlert && rule != null && alertedPackages.add(rule.packageName)
+                if (shouldRecordThreat || shouldAlertApp) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        if (shouldRecordThreat && eval.threatCategory != null) {
+                            repository.recordThreat(
+                                ThreatEventEntity(
+                                    title = when (eval.threatCategory) {
+                                        "DDOS_FLOOD" -> "DDoS / High-Rate Packet Flood Mitigated"
+                                        "PORT_SCAN" -> "Port-Scan Probe Detected"
+                                        "NEARBY_PROBE" -> "Blocked Local Nearby Discovery Probe"
+                                        "MALWARE_DNS" -> "Malicious Domain Sinkholed"
+                                        "DNS_TUNNEL" -> "DNS Tunneling / Data Exfiltration Blocked"
+                                        "CLOUD_C2_EXFIL" -> "Covert Cloud C2 / Spyware Exfiltration Blocked"
+                                        "DOH_BYPASS" -> "Hardcoded DoH / DoT Bypass Attempt Blocked"
+                                        "STUN_WEBRTC_LEAK" -> "STUN / WebRTC IP-Leak Blocked"
+                                        "QUIC_BYPASS" -> "QUIC / HTTP3 Bypass Blocked (Forced TCP)"
+                                        "PLAINTEXT_HTTP" -> "Insecure Plaintext HTTP Blocked"
+                                        "DANGEROUS_PORT" -> "High-Risk Port Attempt Blocked"
+                                        else -> "Firewall Threat Mitigated"
+                                    },
+                                    description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
+                                    sourceInfo = pkgName,
+                                    category = eval.threatCategory,
+                                    severity = when (eval.threatCategory) {
+                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT" -> ThreatSeverity.CRITICAL.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP" -> ThreatSeverity.HIGH.name
+                                        else -> ThreatSeverity.MEDIUM.name
+                                    },
+                                    actionTaken = eval.decision.label
+                                )
                             )
-                        )
-                    }
+                        }
 
-                    if (eval.triggerInteractiveAlert && rule != null && alertedPackages.add(rule.packageName)) {
-                        postInteractiveAppNotification(rule)
+                        if (shouldAlertApp && rule != null) {
+                            postInteractiveAppNotification(rule)
+                        }
                     }
                 }
             }
@@ -733,6 +761,25 @@ class NetFvpVpnService : VpnService() {
         return ip == LOCAL_TUN_IPV4 || ip == LOCAL_DNS_IPV4 ||
             ip == LOCAL_TUN_IPV6 || ip == LOCAL_DNS_IPV6 ||
             ip.startsWith("127.") || ip == "::1" || ip == "0.0.0.0"
+    }
+
+    private fun isNonRoutableForPtr(ip: String): Boolean {
+        if (ip.isBlank()) return true
+        val lower = ip.lowercase()
+        if (lower.startsWith("ff") || lower.startsWith("fe80:") || lower == "::") return true
+        if (lower.startsWith("169.254.") || lower.startsWith("255.")) return true
+        val firstOctet = lower.substringBefore('.').toIntOrNull()
+        return firstOctet != null && (firstOctet in 224..255 || firstOctet == 0)
+    }
+
+    private fun shouldLogThreatNow(pkgName: String, category: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val key = "$pkgName|$category"
+        val prev = recentThreatTimestamps[key]
+        if (prev != null && now - prev < 15_000L) return false
+        if (recentThreatTimestamps.size > 256) recentThreatTimestamps.clear()
+        recentThreatTimestamps[key] = now
+        return true
     }
 
     private fun executeDohPost(url: String, dnsPayload: ByteArray): ByteArray? = runCatching {

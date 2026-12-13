@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AppRuleEntity
 import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.ThreatEventEntity
+import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.FirewallPreferences
@@ -88,12 +89,17 @@ fun ShieldDefenseScreen(
     threats: List<ThreatEventEntity>,
     nearbyAuditApps: List<NearbyAuditApp>,
     appRules: List<AppRuleEntity>,
+    deviceSecurityAudit: DeviceSecurityAuditReport,
     bgTrackersBlocked: Int,
     fgTrackersBlocked: Int,
     nearbyBlocked: Int,
     dnsSelfTestResult: DnsSelfTestResult?,
     isRunningSelfTest: Boolean,
     onRunDnsSelfTest: () -> Unit,
+    onRescanSecurityAudit: () -> Unit,
+    onOpenPrivateDnsSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onBlockAuditApp: (String) -> Unit,
     onUpdatePrefs: ((FirewallPreferences) -> FirewallPreferences) -> Unit,
     onSetDohProvider: (DohProvider, String) -> Unit,
     onAddDnsRule: (String, Boolean) -> Unit,
@@ -384,7 +390,7 @@ fun ShieldDefenseScreen(
                         }
                     }
 
-                    items(dnsRules.take(25), key = { it.domain }) { rule ->
+                    items(dnsRules.take(60), key = { it.domain }) { rule ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -660,6 +666,164 @@ fun ShieldDefenseScreen(
                                 checked = prefs.blockPlaintextHttp,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(blockPlaintextHttp = it) } }
                             )
+                            ShieldSwitchRow(
+                                title = "Block QUIC / HTTP3 Bypass (UDP 443)",
+                                subtitle = "Drops UDP 443 so Google/browsers cleanly fall back to inspectable TCP 443",
+                                checked = prefs.blockQuicUdp443,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockQuicUdp443 = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Anti-DoH Canary & Public Resolver Shield",
+                                subtitle = "Sinkholes DoH canary domains (use-application-dns.net) & blocks hardcoded 8.8.8.8/1.1.1.1 bypasses",
+                                checked = prefs.blockDohCanaryAndResolvers,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockDohCanaryAndResolvers = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block STUN / WebRTC IP-Leaks & UDP Tunnels",
+                                subtitle = "Drops UDP 3478/3479/5349/19302-19309 STUN/TURN channels abused for IP leaks & exfil",
+                                checked = prefs.blockStunWebRtcLeaks,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockStunWebRtcLeaks = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block Cloud C2 Spyware Abuse (Telegram/Discord/Ngrok)",
+                                subtitle = "Stops unauthorized non-messenger apps from exfiltrating data via Telegram Bot API, Discord webhooks, or ngrok",
+                                checked = prefs.blockCloudC2Abuse,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockCloudC2Abuse = it) } }
+                            )
+                        }
+                    }
+
+                    item {
+                        ShieldSectionCard(
+                            title = "DEVICE & SPYWARE INTEGRITY AUDITOR",
+                            icon = Icons.Filled.Security,
+                            accent = if (deviceSecurityAudit.highRiskFindingCount > 0) tactical.threat else tactical.safe
+                        ) {
+                            IntegrityAuditRow(
+                                label = "Android Private DNS Bypass",
+                                status = if (deviceSecurityAudit.isPrivateDnsActive) {
+                                    "ACTIVE (${deviceSecurityAudit.privateDnsServerName.ifBlank { "Auto" }})"
+                                } else {
+                                    "OFF (Firewall In Control)"
+                                },
+                                isSafe = !deviceSecurityAudit.isPrivateDnsActive,
+                                actionLabel = if (deviceSecurityAudit.isPrivateDnsActive) "Fix" else null,
+                                onAction = onOpenPrivateDnsSettings
+                            )
+                            IntegrityAuditRow(
+                                label = "System HTTP / MITM Proxy",
+                                status = if (deviceSecurityAudit.activeHttpProxy.isNotBlank()) {
+                                    "PROXY: ${deviceSecurityAudit.activeHttpProxy}"
+                                } else {
+                                    "NONE (Direct)"
+                                },
+                                isSafe = deviceSecurityAudit.activeHttpProxy.isBlank()
+                            )
+                            IntegrityAuditRow(
+                                label = "User-Installed MITM CA Certificates",
+                                status = if (deviceSecurityAudit.userCaCertificates.isNotEmpty()) {
+                                    "${deviceSecurityAudit.userCaCertificates.size} INSTALLED"
+                                } else {
+                                    "0 (Clean)"
+                                },
+                                isSafe = deviceSecurityAudit.userCaCertificates.isEmpty()
+                            )
+                            if (deviceSecurityAudit.userCaCertificates.isNotEmpty()) {
+                                Text(
+                                    text = "User CAs: ${deviceSecurityAudit.userCaCertificates.take(4).joinToString(", ")}",
+                                    style = MonoTelemetryStyle,
+                                    color = tactical.threat
+                                )
+                            }
+                            IntegrityAuditRow(
+                                label = "Root / Magisk / Frida / Debugger",
+                                status = when {
+                                    deviceSecurityAudit.isFridaSuspected -> "HOOK/FRIDA DETECTED"
+                                    deviceSecurityAudit.isDebuggerAttached -> "DEBUGGER ATTACHED"
+                                    deviceSecurityAudit.isRootSuspected -> "ROOT DETECTED (${deviceSecurityAudit.rootIndicators.size})"
+                                    else -> "CLEAN"
+                                },
+                                isSafe = !deviceSecurityAudit.isRootSuspected &&
+                                    !deviceSecurityAudit.isDebuggerAttached &&
+                                    !deviceSecurityAudit.isFridaSuspected
+                            )
+                            IntegrityAuditRow(
+                                label = "Active Device Admins",
+                                status = if (deviceSecurityAudit.activeDeviceAdmins.isEmpty()) "0"
+                                else "${deviceSecurityAudit.activeDeviceAdmins.size} active",
+                                isSafe = deviceSecurityAudit.activeDeviceAdmins.isEmpty()
+                            )
+                            val riskyAccessibility = deviceSecurityAudit.accessibilityServices.filter {
+                                !it.isSystemApp && (it.canReadScreen || it.canFilterKeys)
+                            }
+                            IntegrityAuditRow(
+                                label = "Accessibility Spyware Services",
+                                status = if (riskyAccessibility.isNotEmpty()) {
+                                    "${riskyAccessibility.size} HIGH-RISK ACTIVE"
+                                } else {
+                                    "${deviceSecurityAudit.accessibilityServices.size} enabled (0 risky)"
+                                },
+                                isSafe = riskyAccessibility.isEmpty(),
+                                actionLabel = "Inspect",
+                                onAction = onOpenAccessibilitySettings
+                            )
+
+                            deviceSecurityAudit.accessibilityServices.take(5).forEach { entry ->
+                                val risky = !entry.isSystemApp && (entry.canReadScreen || entry.canFilterKeys)
+                                val caps = buildList {
+                                    if (entry.canReadScreen) add("READ SCREEN")
+                                    if (entry.canFilterKeys) add("KEY EVENTS")
+                                    if (entry.isSystemApp) add("SYSTEM")
+                                }.joinToString(" · ")
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = (if (risky) tactical.threat else MaterialTheme.colorScheme.surfaceVariant).copy(alpha = if (risky) 0.14f else 0.4f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = entry.appName,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${entry.packageName} · ${caps.ifBlank { "Standard" }}",
+                                                style = MonoTelemetryStyle,
+                                                color = if (risky) tactical.threat else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (!entry.isSystemApp) {
+                                            Spacer(Modifier.width(6.dp))
+                                            OutlinedButton(
+                                                onClick = { onBlockAuditApp(entry.packageName) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("Block Net", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = onRescanSecurityAudit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("rescan_device_integrity_button")
+                            ) {
+                                Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Re-Scan Device & Spyware Integrity")
+                            }
                         }
                     }
 
@@ -855,4 +1019,43 @@ private fun ShieldSwitchRow(
         rightStatusHint = rightHint,
         onToggle = onCheckedChange
     )
+}
+
+@Composable
+private fun IntegrityAuditRow(
+    label: String,
+    status: String,
+    isSafe: Boolean,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
+) {
+    val tactical = LocalTacticalColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = status,
+                style = MonoTelemetryStyle,
+                color = if (isSafe) tactical.safe else tactical.threat
+            )
+        }
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                Text(actionLabel, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
 }

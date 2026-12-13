@@ -141,7 +141,10 @@ data class ActiveNetworkState(
     val wifiSsidOrSummary: String = "Offline",
     val wifiBssid: String = "",
     val isScreenOn: Boolean = true,
-    val foregroundPackage: String? = null
+    val foregroundPackage: String? = null,
+    val isPrivateDnsActive: Boolean = false,
+    val privateDnsServerName: String = "",
+    val activeHttpProxy: String = ""
 ) {
     val badgeLabel: String
         get() = when (transport) {
@@ -192,7 +195,14 @@ data class FirewallPreferences(
     val blockPlaintextHttp: Boolean = false,
     val blockDnsBypassPorts: Boolean = true,
     val blockDangerousPorts: Boolean = true,
+    val blockQuicUdp443: Boolean = true,
+    val blockDohCanaryAndResolvers: Boolean = true,
+    val blockStunWebRtcLeaks: Boolean = true,
+    val blockCloudC2Abuse: Boolean = true,
     val quarantineNewInstalledApps: Boolean = true,
+    // App Self-Hardening (Anti-Tapjacking Overlay & Screenshot Protection)
+    val antiTapjackingEnabled: Boolean = true,
+    val screenPrivacyFlagSecure: Boolean = false,
     // Scheduled Night Lockdown (automatic overnight background/screen-off clamp)
     val nightScheduleEnabled: Boolean = false,
     val nightStartHour: Int = 23,
@@ -220,16 +230,19 @@ data class FirewallPreferences(
 ) {
     fun computeSecurityScore(isVpnRunning: Boolean, isWifiUnsecured: Boolean): Int {
         var score = 0
-        if (isVpnRunning) score += 25
-        if (dohEnabled) score += 12
-        if (blockBackgroundTrackersGlobal) score += 12
-        if (blockNearbyLanGlobal && blockMdns && blockSsdpUpnp) score += 10
-        if (ddosProtectionEnabled && portScanDetectionEnabled) score += 10
-        if (ipv6LeakProtection) score += 8
-        if (blockDnsBypassPorts && blockDangerousPorts) score += 8
-        if (autoStartOnBoot) score += 5
-        if (quarantineNewInstalledApps) score += 5
-        if (pinVaultEnabled) score += 5
+        if (isVpnRunning) score += 22
+        if (dohEnabled) score += 10
+        if (blockBackgroundTrackersGlobal) score += 10
+        if (blockNearbyLanGlobal && blockMdns && blockSsdpUpnp) score += 9
+        if (ddosProtectionEnabled && portScanDetectionEnabled) score += 9
+        if (ipv6LeakProtection) score += 7
+        if (blockDnsBypassPorts && blockDangerousPorts) score += 7
+        if (blockQuicUdp443 && blockDohCanaryAndResolvers) score += 7
+        if (blockStunWebRtcLeaks && blockCloudC2Abuse) score += 6
+        if (antiTapjackingEnabled) score += 4
+        if (autoStartOnBoot) score += 3
+        if (quarantineNewInstalledApps) score += 3
+        if (pinVaultEnabled) score += 3
         if (isWifiUnsecured && !isLockdownMode) score = (score - 12).coerceAtLeast(0)
         return score.coerceIn(0, 100)
     }
@@ -267,3 +280,39 @@ data class HostResolutionReport(
     val resolvedAtMs: Long = System.currentTimeMillis(),
     val summary: String = ""
 )
+
+data class AccessibilityAuditEntry(
+    val packageName: String,
+    val appName: String,
+    val serviceName: String,
+    val canReadScreen: Boolean,
+    val canFilterKeys: Boolean,
+    val isSystemApp: Boolean
+)
+
+data class DeviceSecurityAuditReport(
+    val scannedAtMs: Long = 0L,
+    val isPrivateDnsActive: Boolean = false,
+    val privateDnsServerName: String = "",
+    val activeHttpProxy: String = "",
+    val userCaCertificates: List<String> = emptyList(),
+    val accessibilityServices: List<AccessibilityAuditEntry> = emptyList(),
+    val activeDeviceAdmins: List<String> = emptyList(),
+    val isRootSuspected: Boolean = false,
+    val rootIndicators: List<String> = emptyList(),
+    val isDebuggerAttached: Boolean = false,
+    val isFridaSuspected: Boolean = false
+) {
+    val highRiskFindingCount: Int
+        get() {
+            var count = 0
+            if (isPrivateDnsActive) count++
+            if (activeHttpProxy.isNotBlank()) count++
+            if (userCaCertificates.isNotEmpty()) count++
+            count += accessibilityServices.count { !it.isSystemApp && (it.canReadScreen || it.canFilterKeys) }
+            if (isRootSuspected) count++
+            if (isDebuggerAttached) count++
+            if (isFridaSuspected) count++
+            return count
+        }
+}

@@ -7,24 +7,33 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Dashboard
@@ -32,6 +41,7 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -100,18 +110,57 @@ private val TopDestinations = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+
+    @Volatile
+    internal var antiTapjackingArmed: Boolean = true
+    private var lastTapjackingToastMs: Long = 0L
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.decorView.filterTouchesWhenObscured = true
         setContent {
-            NetFvpSuperAppRoot()
+            NetFvpSuperAppRoot(activity = this)
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (antiTapjackingArmed) {
+            val isFullyObscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0
+            if (isFullyObscured) {
+                val now = System.currentTimeMillis()
+                if (now - lastTapjackingToastMs > 3000L) {
+                    lastTapjackingToastMs = now
+                    Toast.makeText(
+                        this,
+                        "Anti-Tapjacking Shield blocked touch from screen overlay",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                return false
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    internal fun applyWindowHardening(antiTapjacking: Boolean, flagSecure: Boolean) {
+        antiTapjackingArmed = antiTapjacking
+        window.decorView.filterTouchesWhenObscured = antiTapjacking
+        if (flagSecure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
+fun NetFvpSuperAppRoot(
+    activity: MainActivity? = null,
+    viewModel: FirewallViewModel = viewModel()
+) {
     val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isPreferencesLoaded by viewModel.isPreferencesLoaded.collectAsStateWithLifecycle()
@@ -220,6 +269,30 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
         }
     }
 
+    val openPrivateDnsSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+        }.onFailure {
+            runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+        }
+    }
+
+    val openAccessibilitySettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }.onFailure {
+            viewModel.emitMessage("Open Android Settings > Accessibility to review active services")
+        }
+    }
+
+    val shouldEnforceFlagSecure = prefs.screenPrivacyFlagSecure
+    LaunchedEffect(prefs.antiTapjackingEnabled, shouldEnforceFlagSecure) {
+        activity?.applyWindowHardening(
+            antiTapjacking = prefs.antiTapjackingEnabled,
+            flagSecure = shouldEnforceFlagSecure
+        )
+    }
+
     NetFvpSuperTheme(
         themeOption = prefs.theme,
         dynamicMaterialYou = prefs.dynamicMaterialYou
@@ -228,7 +301,32 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 modifier = Modifier.fillMaxSize()
-            ) {}
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Shield,
+                        contentDescription = "Net FVP Super",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(56.dp)
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "NET FVP SUPER",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
             return@NetFvpSuperTheme
         }
 
@@ -349,6 +447,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                 val activeThreatCount by viewModel.activeThreatCount.collectAsStateWithLifecycle()
                                 val appRules by viewModel.appRules.collectAsStateWithLifecycle()
                                 val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
+                                val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
 
                                 val topDataApps = remember(appRules) {
                                     appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
@@ -368,6 +467,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     activeNetwork = activeNetwork,
                                     antiKillState = antiKillState,
                                     dnsTelemetry = dnsTelemetry,
+                                    deviceSecurityAudit = deviceSecurityAudit,
                                     currentPps = currentPps,
                                     throughputHistory = throughputHistory,
                                     blockedTotal = blockedTotal,
@@ -407,6 +507,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     onOpenAlwaysOnVpn = openAlwaysOnVpnSettings,
                                     onOpenBatteryOptimization = openBatteryOptimizationSettings,
                                     onOpenUsageAccess = openUsageAccessSettings,
+                                    onOpenPrivateDnsSettings = openPrivateDnsSettings,
                                     onNavigateToShield = { navigateTopLevel(ROUTE_SHIELD) },
                                     onNavigateToApps = { navigateTopLevel(ROUTE_APPS) }
                                 )
@@ -490,6 +591,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                 val nearbyBlocked by viewModel.nearbyBlocked.collectAsStateWithLifecycle()
                                 val dnsSelfTestResult by viewModel.dnsSelfTestResult.collectAsStateWithLifecycle()
                                 val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
+                                val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
 
                                 ShieldDefenseScreen(
                                     prefs = prefs,
@@ -497,12 +599,17 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     threats = threats,
                                     nearbyAuditApps = nearbyAuditApps,
                                     appRules = appRules,
+                                    deviceSecurityAudit = deviceSecurityAudit,
                                     bgTrackersBlocked = bgTrackersBlocked,
                                     fgTrackersBlocked = fgTrackersBlocked,
                                     nearbyBlocked = nearbyBlocked,
                                     dnsSelfTestResult = dnsSelfTestResult,
                                     isRunningSelfTest = isRunningSelfTest,
                                     onRunDnsSelfTest = { viewModel.runDnsSelfTest() },
+                                    onRescanSecurityAudit = { viewModel.runDeviceSecurityAudit() },
+                                    onOpenPrivateDnsSettings = openPrivateDnsSettings,
+                                    onOpenAccessibilitySettings = openAccessibilitySettings,
+                                    onBlockAuditApp = { pkg -> viewModel.blockPackageFromAudit(pkg) },
                                     onUpdatePrefs = { viewModel.updatePreferences(it) },
                                     onSetDohProvider = { prov, custom -> viewModel.setDohProvider(prov, custom) },
                                     onAddDnsRule = { dom, allow -> viewModel.addCustomDnsRule(dom, allow) },

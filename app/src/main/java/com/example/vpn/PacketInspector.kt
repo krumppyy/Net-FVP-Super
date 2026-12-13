@@ -70,7 +70,7 @@ object PacketInspector {
         if (protocolNum == 6 && length >= ihl + 20) {
             srcPort = ((packet[ihl].toInt() and 0xFF) shl 8) or (packet[ihl + 1].toInt() and 0xFF)
             dstPort = ((packet[ihl + 2].toInt() and 0xFF) shl 8) or (packet[ihl + 3].toInt() and 0xFF)
-            val dataOffset = ((packet[ihl + 12].toInt() ushr 4) and 0x0F) * 4
+            val dataOffset = (((packet[ihl + 12].toInt() ushr 4) and 0x0F) * 4).coerceAtLeast(20)
             val flags = packet[ihl + 13].toInt() and 0x3F
             isSynOnly = (flags and 0x02) != 0 && (flags and 0x10) == 0
             payloadOffset = (ihl + dataOffset).coerceAtMost(length)
@@ -138,7 +138,7 @@ object PacketInspector {
         if (nextHeader == 6 && length >= 60) {
             srcPort = ((packet[40].toInt() and 0xFF) shl 8) or (packet[41].toInt() and 0xFF)
             dstPort = ((packet[42].toInt() and 0xFF) shl 8) or (packet[43].toInt() and 0xFF)
-            val dataOffset = ((packet[52].toInt() ushr 4) and 0x0F) * 4
+            val dataOffset = (((packet[52].toInt() ushr 4) and 0x0F) * 4).coerceAtLeast(20)
             val flags = packet[53].toInt() and 0x3F
             isSynOnly = (flags and 0x02) != 0 && (flags and 0x10) == 0
             payloadOffset = (40 + dataOffset).coerceAtMost(length)
@@ -210,10 +210,18 @@ object PacketInspector {
         }
         val first = dstBytes[0].toInt() and 0xFF
         val second = dstBytes[1].toInt() and 0xFF
-        // Exclude our local TUN IPv6 DNS fd00:10:215:173::2 (and loopback test fd00::2)
-        if (first == 0xFD && second == 0x00 && (dstBytes[15].toInt() and 0xFF) == 2) return NearbyProtocolType.NONE
+        // Exclude our local TUN IPv6 subnet fd00:10:215:173::/64 and unit-test loopback fd00::2
+        val isLocalTunV6 = first == 0xFD && second == 0x00 && (
+            ((dstBytes[2].toInt() and 0xFF) == 0x00 && (dstBytes[3].toInt() and 0xFF) == 0x10 &&
+                (dstBytes[4].toInt() and 0xFF) == 0x02 && (dstBytes[5].toInt() and 0xFF) == 0x15 &&
+                (dstBytes[6].toInt() and 0xFF) == 0x01 && (dstBytes[7].toInt() and 0xFF) == 0x73) ||
+                ((dstBytes[2].toInt() or dstBytes[3].toInt() or dstBytes[4].toInt() or dstBytes[5].toInt() or
+                    dstBytes[6].toInt() or dstBytes[7].toInt()) == 0 && (dstBytes[15].toInt() and 0xFF) == 2)
+            )
+        if (isLocalTunV6) return NearbyProtocolType.NONE
         if (first == 0xFF) return NearbyProtocolType.MULTICAST
         if (first == 0xFE && (second and 0xC0) == 0x80) return NearbyProtocolType.PRIVATE_LAN
+        if ((first and 0xFE) == 0xFC) return NearbyProtocolType.PRIVATE_LAN // RFC 4193 IPv6 ULA
         return NearbyProtocolType.NONE
     }
 
@@ -508,17 +516,42 @@ object PacketInspector {
     }
 
     /**
-     * Builds a valid IPv4 or IPv6 UDP DNS NXDOMAIN sinkhole response packet.
+     * Builds a valid RFC 1035 IPv4 or IPv6 UDP DNS NXDOMAIN sinkhole response packet,
+     * stripping any trailing EDNS0 OPT additional records so strict resolvers accept it immediately.
      */
     fun buildDnsSinkholeResponse(requestPacket: ByteArray, parsed: ParsedPacket): ByteArray? {
         if (parsed.payloadLength < 12) return null
         val dnsReq = requestPacket.copyOfRange(parsed.payloadOffset, parsed.totalLength)
-        val dnsResp = dnsReq.copyOf()
+        val qdCount = (((dnsReq[4].toInt() and 0xFF) shl 8) or (dnsReq[5].toInt() and 0xFF)).coerceAtMost(8)
+        var pos = 12
+        var validQuestions = true
+        repeat(qdCount) {
+            var safety = 0
+            while (pos < dnsReq.size && safety < 64) {
+                val len = dnsReq[pos].toInt() and 0xFF
+                if (len == 0) {
+                    pos++
+                    break
+                }
+                if ((len and 0xC0) == 0xC0) {
+                    pos += 2
+                    break
+                }
+                pos += 1 + len
+                safety++
+            }
+            pos += 4 // QTYPE + QCLASS
+            if (pos > dnsReq.size) {
+                validQuestions = false
+            }
+        }
+        val responseLen = if (validQuestions && pos in 12..dnsReq.size) pos else dnsReq.size
+        val dnsResp = dnsReq.copyOf(responseLen)
         dnsResp[2] = ((dnsReq[2].toInt() and 0x01) or 0x81).toByte()
-        dnsResp[3] = 0x83.toByte() // NXDOMAIN
-        dnsResp[6] = 0; dnsResp[7] = 0
-        dnsResp[8] = 0; dnsResp[9] = 0
-        dnsResp[10] = 0; dnsResp[11] = 0
+        dnsResp[3] = 0x83.toByte() // RA + NXDOMAIN
+        dnsResp[6] = 0; dnsResp[7] = 0 // ANCOUNT = 0
+        dnsResp[8] = 0; dnsResp[9] = 0 // NSCOUNT = 0
+        dnsResp[10] = 0; dnsResp[11] = 0 // ARCOUNT = 0 (EDNS0 OPT cleanly stripped)
 
         return when (parsed.ipVersion) {
             4 -> wrapIpv4UdpResponse(requestPacket, parsed, dnsResp)

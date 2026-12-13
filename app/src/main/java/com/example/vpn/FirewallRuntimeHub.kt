@@ -174,10 +174,12 @@ object FirewallRuntimeHub {
         val intent = Intent(context, NetFvpVpnService::class.java).apply {
             action = NetFvpVpnService.ACTION_START
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 
@@ -185,7 +187,7 @@ object FirewallRuntimeHub {
         val intent = Intent(context, NetFvpVpnService::class.java).apply {
             action = NetFvpVpnService.ACTION_STOP
         }
-        context.startService(intent)
+        runCatching { context.startService(intent) }
     }
 
     fun reloadVpnRules(context: Context) {
@@ -193,6 +195,6 @@ object FirewallRuntimeHub {
         val intent = Intent(context, NetFvpVpnService::class.java).apply {
             action = NetFvpVpnService.ACTION_RELOAD
         }
-        context.startService(intent)
+        runCatching { context.startService(intent) }
     }
 }
