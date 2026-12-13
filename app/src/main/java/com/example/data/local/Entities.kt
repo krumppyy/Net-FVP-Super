@@ -1,0 +1,115 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import com.example.data.model.AppExecutionState
+import com.example.data.model.BlocklistCategory
+import com.example.data.model.EndpointAction
+import com.example.data.model.PacketDecision
+import com.example.data.model.ThreatSeverity
+
+@Entity(tableName = "app_rules")
+data class AppRuleEntity(
+    @PrimaryKey val packageName: String,
+    val uid: Int,
+    val appName: String,
+    val isSystemApp: Boolean,
+    val hasInternetPermission: Boolean = true,
+    val hasNearbyPermissions: Boolean = false,
+    // Wireless, Multi-SIM & Other Network channels
+    val allowWifi: Boolean = true,
+    val allowSim1: Boolean = true,
+    val allowSim2: Boolean = true,
+    val allowOtherNetwork: Boolean = true,
+    val allowRoaming: Boolean = false,
+    // Cellular Generation channels
+    val allow2G: Boolean = true,
+    val allow3G: Boolean = true,
+    val allow4G: Boolean = true,
+    val allow5G: Boolean = true,
+    // App Activity & Foreground/Background Tracker channels
+    val allowForeground: Boolean = true,
+    val allowBackground: Boolean = true,
+    val allowScreenOff: Boolean = true,
+    val blockForegroundTrackers: Boolean = false,
+    val blockBackgroundTrackers: Boolean = true,
+    // Local Discovery / Nearby & Lockdown Overrides
+    val allowLanNearby: Boolean = true,
+    val bypassLockdown: Boolean = false,
+    val isCustomConfigured: Boolean = false,
+    // Real TrafficStats counters
+    val bytesRx: Long = 0L,
+    val bytesTx: Long = 0L,
+    val blockedHits: Int = 0,
+    val lastUpdatedMs: Long = System.currentTimeMillis()
+) {
+    val isAnyNetworkBlocked: Boolean
+        get() = !allowWifi || !allowSim1 || !allowSim2 || !allowOtherNetwork ||
+            !allow2G || !allow3G || !allow4G || !allow5G ||
+            !allowForeground || !allowBackground || !allowScreenOff || !allowLanNearby
+
+    val isAllMobileAllowed: Boolean
+        get() = allowSim1 && allowSim2 && allow2G && allow3G && allow4G && allow5G
+}
+
+@Entity(
+    tableName = "endpoint_rules",
+    indices = [Index(value = ["packageName", "hostOrIp", "port"], unique = true)]
+)
+data class EndpointRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val packageName: String,
+    val hostOrIp: String,
+    val port: Int = 0,
+    val action: String = EndpointAction.BLOCK.name,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "connection_logs",
+    indices = [Index(value = ["timestampMs"]), Index(value = ["packageName"])]
+)
+data class ConnectionLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val uid: Int,
+    val packageName: String,
+    val appName: String,
+    val executionState: String = AppExecutionState.FOREGROUND.name,
+    val transportLabel: String,
+    val protocol: String,
+    val sourceIp: String,
+    val destIp: String,
+    val destPort: Int,
+    val resolvedDomain: String = "",
+    val decision: String = PacketDecision.ALLOWED.name,
+    val reason: String = "",
+    val bytesUp: Long = 0L,
+    val bytesDown: Long = 0L
+)
+
+@Entity(
+    tableName = "threat_events",
+    indices = [Index(value = ["timestampMs"])]
+)
+data class ThreatEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val title: String,
+    val description: String,
+    val sourceInfo: String,
+    val category: String,
+    val severity: String = ThreatSeverity.MEDIUM.name,
+    val actionTaken: String,
+    val acknowledged: Boolean = false
+)
+
+@Entity(tableName = "dns_blocklist")
+data class DnsBlocklistEntity(
+    @PrimaryKey val domain: String,
+    val category: String = BlocklistCategory.TRACKERS.name,
+    val isEnabled: Boolean = true,
+    val isUserCustom: Boolean = false,
+    val isAllowException: Boolean = false
+)

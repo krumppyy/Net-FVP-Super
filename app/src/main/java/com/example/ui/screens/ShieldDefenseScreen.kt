@@ -1,0 +1,679 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.AppRuleEntity
+import com.example.data.local.DnsBlocklistEntity
+import com.example.data.local.ThreatEventEntity
+import com.example.data.model.DohProvider
+import com.example.data.model.FirewallPreferences
+import com.example.data.model.NearbyAuditApp
+import com.example.data.model.ThreatSeverity
+import com.example.ui.theme.LocalTacticalColors
+import com.example.ui.theme.MonoTelemetryStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class ShieldTab(val label: String) {
+    TRACKERS_DNS("Trackers & DNS"),
+    NEARBY_LAN("Nearby & LAN"),
+    DDOS_THREATS("DDoS & Wi-Fi")
+}
+
+@Composable
+fun ShieldDefenseScreen(
+    prefs: FirewallPreferences,
+    dnsRules: List<DnsBlocklistEntity>,
+    threats: List<ThreatEventEntity>,
+    nearbyAuditApps: List<NearbyAuditApp>,
+    appRules: List<AppRuleEntity>,
+    bgTrackersBlocked: Int,
+    fgTrackersBlocked: Int,
+    nearbyBlocked: Int,
+    onUpdatePrefs: ((FirewallPreferences) -> FirewallPreferences) -> Unit,
+    onSetDohProvider: (DohProvider, String) -> Unit,
+    onAddDnsRule: (String, Boolean) -> Unit,
+    onToggleDnsRule: (DnsBlocklistEntity, Boolean) -> Unit,
+    onDeleteDnsRule: (String) -> Unit,
+    onUpdateAppRule: (AppRuleEntity) -> Unit,
+    onAcknowledgeAllThreats: () -> Unit,
+    onClearThreats: () -> Unit
+) {
+    var activeTab by remember { mutableStateOf(ShieldTab.TRACKERS_DNS) }
+    var customDomain by remember { mutableStateOf("") }
+    var customDohInput by remember(prefs.customDohUrl) { mutableStateOf(prefs.customDohUrl) }
+    val tactical = LocalTacticalColors.current
+    val context = LocalContext.current
+    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("shield_defense_screen")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ShieldTab.entries.forEach { tab ->
+                FilterChip(
+                    selected = activeTab == tab,
+                    onClick = { activeTab = tab },
+                    label = { Text(tab.label, style = MaterialTheme.typography.labelLarge) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("shield_tab_${tab.name.lowercase()}")
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when (activeTab) {
+                ShieldTab.TRACKERS_DNS -> {
+                    item {
+                        ShieldSectionCard(
+                            title = "FOREGROUND & BACKGROUND TRACKER SHIELD",
+                            icon = Icons.Filled.Shield,
+                            accent = tactical.trackerAccent
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tactical.trackerAccent.copy(alpha = 0.14f),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text("BG TRACKERS BLOCKED", style = MaterialTheme.typography.labelSmall, color = tactical.trackerAccent)
+                                        Text(bgTrackersBlocked.toString(), style = MaterialTheme.typography.headlineSmall)
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text("FG TRACKERS BLOCKED", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text(fgTrackersBlocked.toString(), style = MaterialTheme.typography.headlineSmall)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            ShieldSwitchRow(
+                                title = "Block Background Trackers Globally",
+                                subtitle = "Stops silent analytics, telemetry & ad beacons whenever apps are in background or screen-off",
+                                checked = prefs.blockBackgroundTrackersGlobal,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockBackgroundTrackersGlobal = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block Foreground Trackers Globally",
+                                subtitle = "Aggressively blocks tracker domains even while actively using apps",
+                                checked = prefs.blockForegroundTrackersGlobal,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockForegroundTrackersGlobal = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Analytics & Tracker List",
+                                subtitle = "Facebook Pixel, Mixpanel, AppsFlyer, Adjust, Segment, Amplitude",
+                                checked = prefs.categoryTrackersEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryTrackersEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "OEM & System Telemetry List",
+                                subtitle = "Device diagnostic, vendor tracking & telemetry endpoints",
+                                checked = prefs.categoryTelemetryEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryTelemetryEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Ad Networks List",
+                                subtitle = "DoubleClick, UnityAds, AppLovin, InMobi & mobile ad SDKs",
+                                checked = prefs.categoryAdsEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryAdsEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Malware & Phishing Sinkhole",
+                                subtitle = "Drops known malicious and command-and-control domains",
+                                checked = prefs.categoryMalwareEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryMalwareEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Crypto-Miners Blocker",
+                                subtitle = "Blocks hidden browser/SDK coin-mining pools",
+                                checked = prefs.categoryCryptoEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryCryptoEnabled = it) } }
+                            )
+                        }
+                    }
+
+                    item {
+                        ShieldSectionCard(
+                            title = "ENCRYPTED DNS-OVER-HTTPS (DoH)",
+                            icon = Icons.Filled.Dns,
+                            accent = MaterialTheme.colorScheme.primary
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Enable Encrypted DoH Forwarding",
+                                subtitle = "Prevents ISP DNS hijacking and eavesdropping without Google dependencies",
+                                checked = prefs.dohEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(dohEnabled = it) } }
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                DohProvider.entries.forEach { provider ->
+                                    val selected = prefs.dohProvider == provider
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) MaterialTheme.colorScheme.primary else tactical.cardBorder
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onSetDohProvider(provider, customDohInput) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(provider.displayName, style = MaterialTheme.typography.titleSmall)
+                                                if (provider.url.isNotBlank()) {
+                                                    Text(provider.url, style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                            if (selected) {
+                                                Icon(
+                                                    Icons.Filled.CheckCircle,
+                                                    contentDescription = "Selected DoH provider",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (prefs.dohProvider == DohProvider.CUSTOM) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = customDohInput,
+                                    onValueChange = { customDohInput = it },
+                                    label = { Text("Custom DoH HTTPS URL") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Button(
+                                    onClick = { onSetDohProvider(DohProvider.CUSTOM, customDohInput) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Save Custom DoH URL")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        ShieldSectionCard(
+                            title = "CUSTOM DOMAIN SINKHOLE & ALLOWLIST",
+                            icon = Icons.Filled.Security,
+                            accent = tactical.safe
+                        ) {
+                            OutlinedTextField(
+                                value = customDomain,
+                                onValueChange = { customDomain = it },
+                                label = { Text("Add domain (e.g. tracker.example.com)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("custom_dns_domain_input")
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (customDomain.isNotBlank()) {
+                                            onAddDnsRule(customDomain, false)
+                                            customDomain = ""
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("add_block_domain_button")
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Block Domain")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (customDomain.isNotBlank()) {
+                                            onAddDnsRule(customDomain, true)
+                                            customDomain = ""
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Allow Exception")
+                                }
+                            }
+                        }
+                    }
+
+                    items(dnsRules.take(25), key = { it.domain }) { rule ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, tactical.cardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(rule.domain, style = MonoTelemetryStyle)
+                                    Text(
+                                        text = if (rule.isAllowException) "ALLOW EXCEPTION" else rule.category,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (rule.isAllowException) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = rule.isEnabled,
+                                    onCheckedChange = { onToggleDnsRule(rule, it) }
+                                )
+                                if (rule.isUserCustom) {
+                                    IconButton(onClick = { onDeleteDnsRule(rule.domain) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "Delete custom domain")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ShieldTab.NEARBY_LAN -> {
+                    item {
+                        ShieldSectionCard(
+                            title = "NEARBY SERVICES & LOCAL LAN ISOLATION",
+                            icon = Icons.Filled.Radar,
+                            accent = tactical.nearbyAccent
+                        ) {
+                            Text(
+                                text = "Nearby discovery drops logged: $nearbyBlocked",
+                                style = MonoTelemetryStyle,
+                                color = tactical.nearbyAccent
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            ShieldSwitchRow(
+                                title = "Master Nearby / LAN Guard",
+                                subtitle = "Intercepts local multicast & peer discovery probes inside the VPN TUN engine",
+                                checked = prefs.blockNearbyLanGlobal,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockNearbyLanGlobal = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block mDNS / Bonjour (UDP 5353)",
+                                subtitle = "Stops local device name broadcasting & service discovery",
+                                checked = prefs.blockMdns,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockMdns = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block SSDP / UPnP (UDP 1900)",
+                                subtitle = "Prevents router & smart-home device enumeration",
+                                checked = prefs.blockSsdpUpnp,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockSsdpUpnp = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block NetBIOS & LLMNR (137-139, 5355)",
+                                subtitle = "Mitigates local network credential spoofing & peer scans",
+                                checked = prefs.blockNetbiosLlmnr,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockNetbiosLlmnr = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block Cast / AirPlay Discovery (8008-8009)",
+                                subtitle = "Prevents apps from scanning nearby TVs & speakers",
+                                checked = prefs.blockCastDiscovery,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockCastDiscovery = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Strict Private LAN Subnet Isolation",
+                                subtitle = "Drops direct RFC1918 (192.168.x, 10.x, 172.16.x) peer traffic",
+                                checked = prefs.blockPrivateLanSubnets,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockPrivateLanSubnets = it) } }
+                            )
+                        }
+                    }
+
+                    item {
+                        Text(
+                            text = "NEARBY HARDWARE PERMISSION AUDIT (${nearbyAuditApps.size} APPS)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tactical.nearbyAccent
+                        )
+                    }
+
+                    if (nearbyAuditApps.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No installed apps currently hold active Nearby/Bluetooth/Multicast permissions.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        items(nearbyAuditApps, key = { it.packageName }) { auditApp ->
+                            val matchingRule = appRules.firstOrNull { it.packageName == auditApp.packageName }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, tactical.cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AppIconBadge(auditApp.packageName, auditApp.isSystemApp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            auditApp.appName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            auditApp.grantedPermissions.joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tactical.warning,
+                                            maxLines = 2
+                                        )
+                                    }
+                                    if (matchingRule != null) {
+                                        Switch(
+                                            checked = !matchingRule.allowLanNearby,
+                                            onCheckedChange = { block ->
+                                                onUpdateAppRule(matchingRule.copy(allowLanNearby = !block))
+                                            }
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", auditApp.packageName, null)
+                                            }
+                                            runCatching { context.startActivity(intent) }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.OpenInNew,
+                                            contentDescription = "Open Android permission settings for ${auditApp.appName}"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ShieldTab.DDOS_THREATS -> {
+                    item {
+                        ShieldSectionCard(
+                            title = "DDoS FLOOD & INTRUSION PREVENTION",
+                            icon = Icons.Filled.Warning,
+                            accent = tactical.threat
+                        ) {
+                            ShieldSwitchRow(
+                                title = "DDoS & Packet-Flood Rate Limiter",
+                                subtitle = "Automatically quarantines offending UIDs/hosts exceeding PPS burst threshold",
+                                checked = prefs.ddosProtectionEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(ddosProtectionEnabled = it) } }
+                            )
+                            Text(
+                                text = "Flood Threshold: ${prefs.ddosPpsThreshold} packets / sec",
+                                style = MonoTelemetryStyle,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Slider(
+                                value = prefs.ddosPpsThreshold.toFloat(),
+                                onValueChange = { value ->
+                                    onUpdatePrefs { p -> p.copy(ddosPpsThreshold = value.toInt()) }
+                                },
+                                valueRange = 40f..500f,
+                                steps = 22
+                            )
+                            ShieldSwitchRow(
+                                title = "Port-Scan & SYN Burst Detector",
+                                subtitle = "Flags and drops sequential multi-port SYN sweeps",
+                                checked = prefs.portScanDetectionEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(portScanDetectionEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Unsecured Wi-Fi & Evil-Twin Monitor",
+                                subtitle = "Alerts on open hotspots and unexpected BSSID spoofing changes",
+                                checked = prefs.wifiEvilTwinMonitorEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(wifiEvilTwinMonitorEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "IPv6 Leak Protection",
+                                subtitle = "Routes IPv6 through local TUN guard to stop dual-stack firewall bypasses",
+                                checked = prefs.ipv6LeakProtection,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(ipv6LeakProtection = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Captive Portal Login Bypass",
+                                subtitle = "Permits hotel/airport Wi-Fi sign-in portals without disabling shield",
+                                checked = prefs.captivePortalBypass,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(captivePortalBypass = it) } }
+                            )
+                        }
+                    }
+
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "THREAT & INTRUSION EVENTS (${threats.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tactical.threat
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = onAcknowledgeAllThreats,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Ack All", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = onClearThreats,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Clear", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    if (threats.isEmpty()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = tactical.safe.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, tactical.safe.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = tactical.safe)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = "Perimeter Clean · No DDoS floods, port scans, or Evil-Twin anomalies detected.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(threats, key = { it.id }) { event ->
+                            val sevColor = when (event.severity) {
+                                ThreatSeverity.CRITICAL.name -> tactical.threat
+                                ThreatSeverity.HIGH.name -> tactical.warning
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, sevColor.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            event.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = sevColor,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TagBadge(event.severity, sevColor)
+                                    }
+                                    Text(event.description, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        text = "${timeFormatter.format(Date(event.timestampMs))} · Action: ${event.actionTaken}",
+                                        style = MonoTelemetryStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ShieldSectionCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accent: androidx.compose.ui.graphics.Color,
+    content: @Composable () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, LocalTacticalColors.current.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(title, style = MaterialTheme.typography.labelMedium, color = accent)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ShieldSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

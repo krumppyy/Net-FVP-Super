@@ -1,0 +1,146 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AppRuleDao {
+    @Query("SELECT * FROM app_rules ORDER BY isSystemApp ASC, appName COLLATE NOCASE ASC")
+    fun observeAllRules(): Flow<List<AppRuleEntity>>
+
+    @Query("SELECT * FROM app_rules")
+    suspend fun getAllRulesSnapshot(): List<AppRuleEntity>
+
+    @Query("SELECT * FROM app_rules WHERE packageName = :packageName LIMIT 1")
+    fun observeRule(packageName: String): Flow<AppRuleEntity?>
+
+    @Query("SELECT * FROM app_rules WHERE packageName = :packageName LIMIT 1")
+    suspend fun getRule(packageName: String): AppRuleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRule(rule: AppRuleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMissingRules(rules: List<AppRuleEntity>)
+
+    @Update
+    suspend fun updateRule(rule: AppRuleEntity)
+
+    @Query("UPDATE app_rules SET blockedHits = blockedHits + 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun incrementBlockedHits(packageName: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET bytesRx = :rx, bytesTx = :tx WHERE packageName = :packageName")
+    suspend fun updateTrafficStats(packageName: String, rx: Long, tx: Long)
+
+    @Query("UPDATE app_rules SET allowWifi = :allow WHERE isSystemApp = :isSystem")
+    suspend fun setWifiForGroup(isSystem: Boolean, allow: Boolean)
+
+    @Query("UPDATE app_rules SET allowBackground = 0, allowScreenOff = 0, blockBackgroundTrackers = 1 WHERE isSystemApp = 0")
+    suspend fun enforceForegroundOnlyForUserApps()
+
+    @Query("UPDATE app_rules SET allowWifi = 0, allowSim1 = 0, allowSim2 = 0, allowOtherNetwork = 0, allowBackground = 0, allowLanNearby = 0 WHERE isSystemApp = 1")
+    suspend fun blockAllSystemApps()
+
+    @Query("UPDATE app_rules SET allowWifi = 1, allowSim1 = 1, allowSim2 = 1, allowOtherNetwork = 1, allow2G = 1, allow3G = 1, allow4G = 1, allow5G = 1, allowForeground = 1, allowBackground = 1, allowScreenOff = 1, allowLanNearby = 1")
+    suspend fun resetAllToAllow()
+}
+
+@Dao
+interface EndpointRuleDao {
+    @Query("SELECT * FROM endpoint_rules ORDER BY createdAtMs DESC")
+    fun observeAllEndpoints(): Flow<List<EndpointRuleEntity>>
+
+    @Query("SELECT * FROM endpoint_rules WHERE packageName = :packageName ORDER BY createdAtMs DESC")
+    fun observeEndpointsForApp(packageName: String): Flow<List<EndpointRuleEntity>>
+
+    @Query("SELECT * FROM endpoint_rules")
+    suspend fun getAllSnapshot(): List<EndpointRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEndpoint(rule: EndpointRuleEntity)
+
+    @Query("DELETE FROM endpoint_rules WHERE id = :id")
+    suspend fun deleteEndpoint(id: Long)
+
+    @Query("DELETE FROM endpoint_rules")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ConnectionLogDao {
+    @Query("SELECT * FROM connection_logs ORDER BY timestampMs DESC LIMIT 400")
+    fun observeRecentLogs(): Flow<List<ConnectionLogEntity>>
+
+    @Query("SELECT * FROM connection_logs WHERE packageName = :packageName ORDER BY timestampMs DESC LIMIT 120")
+    fun observeLogsForApp(packageName: String): Flow<List<ConnectionLogEntity>>
+
+    @Query("SELECT * FROM connection_logs ORDER BY timestampMs DESC LIMIT 1000")
+    suspend fun getExportSnapshot(): List<ConnectionLogEntity>
+
+    @Query("SELECT COUNT(*) FROM connection_logs WHERE decision != 'ALLOWED'")
+    fun observeBlockedTotal(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM connection_logs WHERE decision = 'BG_TRACKER_BLOCKED'")
+    fun observeBgTrackersBlocked(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM connection_logs WHERE decision = 'FG_TRACKER_BLOCKED'")
+    fun observeFgTrackersBlocked(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM connection_logs WHERE decision = 'NEARBY_BLOCKED'")
+    fun observeNearbyBlocked(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLog(log: ConnectionLogEntity)
+
+    @Query("DELETE FROM connection_logs WHERE id NOT IN (SELECT id FROM connection_logs ORDER BY timestampMs DESC LIMIT 1200)")
+    suspend fun pruneOldLogs()
+
+    @Query("DELETE FROM connection_logs")
+    suspend fun clearLogs()
+}
+
+@Dao
+interface ThreatEventDao {
+    @Query("SELECT * FROM threat_events ORDER BY timestampMs DESC LIMIT 200")
+    fun observeThreats(): Flow<List<ThreatEventEntity>>
+
+    @Query("SELECT COUNT(*) FROM threat_events WHERE acknowledged = 0")
+    fun observeActiveThreatCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertThreat(event: ThreatEventEntity)
+
+    @Query("UPDATE threat_events SET acknowledged = 1 WHERE id = :id")
+    suspend fun acknowledgeThreat(id: Long)
+
+    @Query("UPDATE threat_events SET acknowledged = 1")
+    suspend fun acknowledgeAll()
+
+    @Query("DELETE FROM threat_events")
+    suspend fun clearThreats()
+}
+
+@Dao
+interface DnsBlocklistDao {
+    @Query("SELECT * FROM dns_blocklist ORDER BY isUserCustom DESC, domain ASC")
+    fun observeAll(): Flow<List<DnsBlocklistEntity>>
+
+    @Query("SELECT * FROM dns_blocklist WHERE isEnabled = 1")
+    suspend fun getEnabledSnapshot(): List<DnsBlocklistEntity>
+
+    @Query("SELECT COUNT(*) FROM dns_blocklist WHERE isEnabled = 1 AND isAllowException = 0")
+    fun observeActiveBlockedDomainCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: DnsBlocklistEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(entries: List<DnsBlocklistEntity>)
+
+    @Query("DELETE FROM dns_blocklist WHERE domain = :domain")
+    suspend fun deleteDomain(domain: String)
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Net FVP Super",
+  "description": "Pro rootless Android firewall and local VPN with per-app Wi-Fi, Dual-SIM, 2G-5G, Nearby/LAN, Foreground/Background tracker blocking, DDoS defense, DNS sinkhole, and 6 tactical themes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

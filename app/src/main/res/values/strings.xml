@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Net FVP Super</string>
+    <string name="vpn_service_name">Net FVP Super Firewall</string>
+    <string name="tile_label">Net FVP Shield</string>
+    <string name="notif_channel_vpn_name">Firewall Active Status</string>
+    <string name="notif_channel_vpn_desc">Persistent status for the active local VPN firewall engine</string>
+    <string name="notif_channel_alerts_name">Security &amp; App Alerts</string>
+    <string name="notif_channel_alerts_desc">Interactive new-app connection prompts, DDoS warnings, and Wi-Fi security alerts</string>
+    <string name="action_lockdown">Lockdown</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_allow">Allow</string>
+    <string name="action_block">Block</string>
+</resources>

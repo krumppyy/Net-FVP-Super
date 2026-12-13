@@ -1,0 +1,445 @@
+package com.example
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ui.FirewallViewModel
+import com.example.ui.components.PinVaultGate
+import com.example.ui.screens.AppsFirewallScreen
+import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.SettingsAndThemesScreen
+import com.example.ui.screens.ShieldDefenseScreen
+import com.example.ui.screens.TrafficMonitorScreen
+import com.example.ui.theme.NetFvpSuperTheme
+
+const val ROUTE_DASHBOARD = "dashboard"
+const val ROUTE_APPS = "apps"
+const val ROUTE_TRAFFIC = "traffic"
+const val ROUTE_SHIELD = "shield"
+const val ROUTE_SETTINGS = "settings"
+
+private data class NavDestination(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+)
+
+private val TopDestinations = listOf(
+    NavDestination(ROUTE_DASHBOARD, "Command", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    NavDestination(ROUTE_APPS, "Apps", Icons.Filled.Apps, Icons.Outlined.Apps),
+    NavDestination(ROUTE_TRAFFIC, "Traffic", Icons.Filled.Timeline, Icons.Outlined.Timeline),
+    NavDestination(ROUTE_SHIELD, "Shield", Icons.Filled.Security, Icons.Outlined.Security),
+    NavDestination(ROUTE_SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            NetFvpSuperAppRoot()
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
+    val context = LocalContext.current
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val isVpnRunning by viewModel.isVpnRunning.collectAsStateWithLifecycle()
+    val activeNetwork by viewModel.activeNetwork.collectAsStateWithLifecycle()
+    val currentPps by viewModel.currentPps.collectAsStateWithLifecycle()
+    val throughputHistory by viewModel.throughputHistory.collectAsStateWithLifecycle()
+    val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+    val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
+    val threats by viewModel.threats.collectAsStateWithLifecycle()
+    val dnsBlocklist by viewModel.dnsBlocklist.collectAsStateWithLifecycle()
+    val nearbyAuditApps by viewModel.nearbyAuditApps.collectAsStateWithLifecycle()
+    val blockedTotal by viewModel.blockedTotal.collectAsStateWithLifecycle()
+    val bgTrackersBlocked by viewModel.bgTrackersBlocked.collectAsStateWithLifecycle()
+    val fgTrackersBlocked by viewModel.fgTrackersBlocked.collectAsStateWithLifecycle()
+    val nearbyBlocked by viewModel.nearbyBlocked.collectAsStateWithLifecycle()
+    val activeThreatCount by viewModel.activeThreatCount.collectAsStateWithLifecycle()
+    val isSyncingApps by viewModel.isSyncingApps.collectAsStateWithLifecycle()
+    val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        viewModel.snackbarMessages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Native Android Activity Result Launchers (VpnService, Runtime Permissions, SAF Exports)
+    val vpnConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            viewModel.startFirewall()
+        } else {
+            viewModel.emitMessage("VPN permission is required to activate the local firewall")
+        }
+    }
+
+    val phonePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshAppsAndAudit()
+        viewModel.emitMessage(
+            if (granted) "Dual-SIM & 2G/3G/4G/5G radio detection enabled"
+            else "Using generic mobile data mode (SIM/2G-5G permission denied)"
+        )
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.emitMessage(
+            if (granted) "Firewall status & security alerts enabled"
+            else "Notifications disabled; alerts will only appear in-app"
+        )
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> uri?.let { viewModel.exportBackup(it) } }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let { viewModel.importBackup(it) } }
+
+    val exportLogsJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> uri?.let { viewModel.exportLogsJson(it) } }
+
+    val exportPcapLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.tcpdump.pcap")
+    ) { uri -> uri?.let { viewModel.exportPcap(it) } }
+
+    val requestStartOrStopVpn: () -> Unit = {
+        if (isVpnRunning) {
+            viewModel.stopFirewall()
+        } else {
+            val prepareIntent = VpnService.prepare(context)
+            if (prepareIntent != null) {
+                vpnConsentLauncher.launch(prepareIntent)
+            } else {
+                viewModel.startFirewall()
+            }
+        }
+    }
+
+    val openAlwaysOnVpnSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+        }.onFailure {
+            viewModel.emitMessage("Open Android Settings > Network > VPN to enable Always-On VPN")
+        }
+    }
+
+    val openUsageAccessSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        }.onFailure {
+            viewModel.emitMessage("Open Android Settings > Special App Access > Usage Access")
+        }
+    }
+
+    NetFvpSuperTheme(
+        themeOption = prefs.theme,
+        dynamicMaterialYou = prefs.dynamicMaterialYou
+    ) {
+        if (prefs.pinVaultEnabled && !isVaultUnlocked) {
+            PinVaultGate(onVerifyPin = { viewModel.unlockVault(it) })
+            return@NetFvpSuperTheme
+        }
+
+        val navController = rememberNavController()
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentRoute = backStackEntry?.destination?.route ?: ROUTE_DASHBOARD
+
+        val navigateTopLevel: (String) -> Unit = { route ->
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavigationRail = maxWidth >= 700.dp
+
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    CenterAlignedTopAppBar(
+                        title = {
+                            Text(
+                                text = when (currentRoute) {
+                                    ROUTE_APPS -> "App Network Matrix"
+                                    ROUTE_TRAFFIC -> "Live Packet Inspector"
+                                    ROUTE_SHIELD -> "Defense & Nearby Shield"
+                                    ROUTE_SETTINGS -> "System & Themes"
+                                    else -> "NET FVP SUPER"
+                                },
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground
+                        )
+                    )
+                },
+                bottomBar = {
+                    if (!useNavigationRail) {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            TopDestinations.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = dest.label
+                                        )
+                                    },
+                                    label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("nav_${dest.route}")
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useNavigationRail) {
+                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                            TopDestinations.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = dest.label
+                                        )
+                                    },
+                                    label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = ROUTE_DASHBOARD,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .widthIn(max = 760.dp)
+                        ) {
+                            composable(ROUTE_DASHBOARD) {
+                                DashboardScreen(
+                                    isVpnRunning = isVpnRunning,
+                                    prefs = prefs,
+                                    activeNetwork = activeNetwork,
+                                    currentPps = currentPps,
+                                    throughputHistory = throughputHistory,
+                                    blockedTotal = blockedTotal,
+                                    bgTrackersBlocked = bgTrackersBlocked,
+                                    fgTrackersBlocked = fgTrackersBlocked,
+                                    nearbyBlocked = nearbyBlocked,
+                                    activeThreats = activeThreatCount,
+                                    blockedAppsCount = appRules.count { it.isAnyNetworkBlocked },
+                                    totalAppsCount = appRules.size,
+                                    hasUsageAccess = viewModel.hasUsageAccessPermission(),
+                                    onToggleShield = requestStartOrStopVpn,
+                                    onToggleLockdown = { viewModel.toggleLockdownMode() },
+                                    onToggleNearbyGlobal = {
+                                        viewModel.updatePreferences {
+                                            it.copy(blockNearbyLanGlobal = !it.blockNearbyLanGlobal)
+                                        }
+                                    },
+                                    onToggleBgTrackersGlobal = {
+                                        viewModel.updatePreferences {
+                                            it.copy(blockBackgroundTrackersGlobal = !it.blockBackgroundTrackersGlobal)
+                                        }
+                                    },
+                                    onRequestPhonePermission = {
+                                        phonePermLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                                    },
+                                    onRequestNotificationPermission = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            viewModel.emitMessage("Notifications are active")
+                                        }
+                                    },
+                                    onOpenAlwaysOnVpn = openAlwaysOnVpnSettings,
+                                    onOpenUsageAccess = openUsageAccessSettings,
+                                    onNavigateToShield = { navigateTopLevel(ROUTE_SHIELD) },
+                                    onNavigateToApps = { navigateTopLevel(ROUTE_APPS) }
+                                )
+                            }
+
+                            composable(ROUTE_APPS) {
+                                AppsFirewallScreen(
+                                    rules = appRules,
+                                    isSyncing = isSyncingApps,
+                                    foregroundPackage = activeNetwork.foregroundPackage,
+                                    onUpdateRule = { viewModel.updateAppRule(it) },
+                                    onBulkBlockSystem = { viewModel.bulkBlockSystemApps() },
+                                    onBulkForegroundOnly = { viewModel.bulkForegroundOnlyUserApps() },
+                                    onBulkResetAll = { viewModel.bulkResetAllAllow() },
+                                    onRescanApps = { viewModel.refreshAppsAndAudit() },
+                                    observeEndpointsForApp = { viewModel.observeEndpointsForApp(it) },
+                                    observeLogsForApp = { viewModel.observeLogsForApp(it) },
+                                    onAddEndpointRule = { pkg, host, port, act ->
+                                        viewModel.upsertEndpointRule(pkg, host, port, act)
+                                    },
+                                    onDeleteEndpointRule = { viewModel.deleteEndpointRule(it) }
+                                )
+                            }
+
+                            composable(ROUTE_TRAFFIC) {
+                                TrafficMonitorScreen(
+                                    logs = recentLogs,
+                                    isVpnRunning = isVpnRunning,
+                                    onExportPcap = {
+                                        exportPcapLauncher.launch("net_fvp_capture_${System.currentTimeMillis()}.pcap")
+                                    },
+                                    onExportJson = {
+                                        exportLogsJsonLauncher.launch("net_fvp_traffic_${System.currentTimeMillis()}.json")
+                                    },
+                                    onClearLogs = { viewModel.clearConnectionLogs() },
+                                    onBlockDomainGlobally = { domain ->
+                                        viewModel.addCustomDnsRule(domain, false)
+                                    },
+                                    onAddAppEndpointRule = { pkg, host, port, act ->
+                                        viewModel.upsertEndpointRule(pkg, host, port, act)
+                                    },
+                                    onCopiedNotice = { viewModel.emitMessage(it) }
+                                )
+                            }
+
+                            composable(ROUTE_SHIELD) {
+                                ShieldDefenseScreen(
+                                    prefs = prefs,
+                                    dnsRules = dnsBlocklist,
+                                    threats = threats,
+                                    nearbyAuditApps = nearbyAuditApps,
+                                    appRules = appRules,
+                                    bgTrackersBlocked = bgTrackersBlocked,
+                                    fgTrackersBlocked = fgTrackersBlocked,
+                                    nearbyBlocked = nearbyBlocked,
+                                    onUpdatePrefs = { viewModel.updatePreferences(it) },
+                                    onSetDohProvider = { prov, custom -> viewModel.setDohProvider(prov, custom) },
+                                    onAddDnsRule = { dom, allow -> viewModel.addCustomDnsRule(dom, allow) },
+                                    onToggleDnsRule = { entry, enabled -> viewModel.toggleDnsRule(entry, enabled) },
+                                    onDeleteDnsRule = { viewModel.deleteDnsRule(it) },
+                                    onUpdateAppRule = { viewModel.updateAppRule(it) },
+                                    onAcknowledgeAllThreats = { viewModel.acknowledgeAllThreats() },
+                                    onClearThreats = { viewModel.clearThreats() }
+                                )
+                            }
+
+                            composable(ROUTE_SETTINGS) {
+                                SettingsAndThemesScreen(
+                                    prefs = prefs,
+                                    onSetEngineMode = { viewModel.setEngineMode(it) },
+                                    onSetPosture = { viewModel.setPosture(it) },
+                                    onSetTheme = { viewModel.setTheme(it) },
+                                    onUpdatePrefs = { viewModel.updatePreferences(it) },
+                                    onEnablePin = { viewModel.enablePinVault(it) },
+                                    onDisablePin = { viewModel.disablePinVault() },
+                                    onLockVaultNow = { viewModel.lockVaultNow() },
+                                    onExportBackup = {
+                                        exportBackupLauncher.launch("net_fvp_backup_${System.currentTimeMillis()}.json")
+                                    },
+                                    onImportBackup = {
+                                        importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
+                                    },
+                                    onOpenAlwaysOnVpn = openAlwaysOnVpnSettings
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

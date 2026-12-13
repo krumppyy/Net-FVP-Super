@@ -1,0 +1,135 @@
+package com.example.vpn
+
+import android.content.Context
+import android.content.Intent
+import android.net.TrafficStats
+import android.net.VpnService
+import android.os.Build
+import com.example.data.model.ActiveNetworkState
+import com.example.data.model.ThroughputPoint
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.ArrayDeque
+
+object FirewallRuntimeHub {
+
+    private var appContext: Context? = null
+
+    private val _isVpnRunning = MutableStateFlow(false)
+    val isVpnRunning: StateFlow<Boolean> = _isVpnRunning.asStateFlow()
+
+    private val _activeNetwork = MutableStateFlow(ActiveNetworkState())
+    val activeNetwork: StateFlow<ActiveNetworkState> = _activeNetwork.asStateFlow()
+
+    private val _sessionPacketsInspected = MutableStateFlow(0L)
+    val sessionPacketsInspected: StateFlow<Long> = _sessionPacketsInspected.asStateFlow()
+
+    private val _sessionPacketsBlocked = MutableStateFlow(0L)
+    val sessionPacketsBlocked: StateFlow<Long> = _sessionPacketsBlocked.asStateFlow()
+
+    private val _currentPps = MutableStateFlow(0)
+    val currentPps: StateFlow<Int> = _currentPps.asStateFlow()
+
+    private val _throughputHistory = MutableStateFlow<List<ThroughputPoint>>(emptyList())
+    val throughputHistory: StateFlow<List<ThroughputPoint>> = _throughputHistory.asStateFlow()
+
+    private val rawPcapBuffer = ArrayDeque<Pair<Long, ByteArray>>(600)
+    private var lastTotalBytes: Long = -1L
+
+    fun attachContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    fun setVpnRunning(running: Boolean) {
+        _isVpnRunning.value = running
+        appContext?.let { NetFvpTileService.requestTileSync(it) }
+    }
+
+    fun updateActiveNetwork(state: ActiveNetworkState) {
+        _activeNetwork.value = state
+    }
+
+    fun incrementInspected(blocked: Boolean) {
+        _sessionPacketsInspected.value = _sessionPacketsInspected.value + 1
+        if (blocked) {
+            _sessionPacketsBlocked.value = _sessionPacketsBlocked.value + 1
+        }
+    }
+
+    fun updatePps(pps: Int) {
+        _currentPps.value = pps
+    }
+
+    fun appendThroughputSample(blockedDelta: Int) {
+        val nowBytes = (TrafficStats.getTotalRxBytes().coerceAtLeast(0L) +
+            TrafficStats.getTotalTxBytes().coerceAtLeast(0L))
+        val kbps = if (lastTotalBytes < 0L) {
+            0f
+        } else {
+            ((nowBytes - lastTotalBytes).coerceAtLeast(0L) / 1024f)
+        }
+        lastTotalBytes = nowBytes
+
+        val current = _throughputHistory.value.toMutableList()
+        current.add(
+            ThroughputPoint(
+                timestampMs = System.currentTimeMillis(),
+                allowedKbps = kbps,
+                blockedCount = blockedDelta
+            )
+        )
+        if (current.size > 30) {
+            current.removeAt(0)
+        }
+        _throughputHistory.value = current
+    }
+
+    fun captureRawPacket(packet: ByteArray, length: Int) {
+        synchronized(rawPcapBuffer) {
+            if (rawPcapBuffer.size >= 500) {
+                rawPcapBuffer.removeFirst()
+            }
+            rawPcapBuffer.addLast(System.currentTimeMillis() to packet.copyOf(length))
+        }
+    }
+
+    fun getCapturedPacketsSnapshot(): List<Pair<Long, ByteArray>> {
+        synchronized(rawPcapBuffer) {
+            return rawPcapBuffer.toList()
+        }
+    }
+
+    fun clearCapturedPackets() {
+        synchronized(rawPcapBuffer) {
+            rawPcapBuffer.clear()
+        }
+    }
+
+    fun startVpnService(context: Context) {
+        if (VpnService.prepare(context) != null) return
+        val intent = Intent(context, NetFvpVpnService::class.java).apply {
+            action = NetFvpVpnService.ACTION_START
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    }
+
+    fun stopVpnService(context: Context) {
+        val intent = Intent(context, NetFvpVpnService::class.java).apply {
+            action = NetFvpVpnService.ACTION_STOP
+        }
+        context.startService(intent)
+    }
+
+    fun reloadVpnRules(context: Context) {
+        if (!_isVpnRunning.value) return
+        val intent = Intent(context, NetFvpVpnService::class.java).apply {
+            action = NetFvpVpnService.ACTION_RELOAD
+        }
+        context.startService(intent)
+    }
+}
