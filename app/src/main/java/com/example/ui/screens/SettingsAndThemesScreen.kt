@@ -43,7 +43,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +61,7 @@ import com.example.data.model.AppThemeOption
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.ui.components.TacticalSwitchRow
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
 import com.example.ui.theme.themePreviewSwatches
@@ -116,7 +116,6 @@ fun SettingsAndThemesScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable {
-                                    onUpdatePrefs { it.copy(theme = option, dynamicMaterialYou = false) }
                                     onSetTheme(option)
                                 }
                                 .testTag("theme_option_${option.name.lowercase()}")
@@ -167,23 +166,18 @@ fun SettingsAndThemesScreen(
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Dynamic Material You", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "Adapt colors automatically from your Android wallpaper",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = prefs.dynamicMaterialYou,
-                                onCheckedChange = { onUpdatePrefs { p -> p.copy(dynamicMaterialYou = it) } }
-                            )
-                        }
+                        TacticalSwitchRow(
+                            title = "Dynamic Material You",
+                            subtitle = "Adapt colors automatically from your Android wallpaper",
+                            isRightSelected = prefs.dynamicMaterialYou,
+                            leftLabel = "OFF",
+                            rightLabel = "ON",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = MaterialTheme.colorScheme.primary,
+                            leftStatusHint = "Using selected Pro Theme · Click to enable Material You",
+                            rightStatusHint = "Material You Active · Click to return to Pro Theme",
+                            onToggle = { onUpdatePrefs { p -> p.copy(dynamicMaterialYou = it) } }
+                        )
                     }
                 }
             }
@@ -274,23 +268,18 @@ fun SettingsAndThemesScreen(
                 }
 
                 Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Start on Boot & Reboot", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Automatically arms Net FVP Super after device boot, direct-boot unlock, or app update",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = prefs.autoStartOnBoot,
-                        onCheckedChange = { onUpdatePrefs { p -> p.copy(autoStartOnBoot = it) } }
-                    )
-                }
+                TacticalSwitchRow(
+                    title = "Auto-Start on Boot & Reboot",
+                    subtitle = "Automatically arms Net FVP Super after device boot, direct-boot unlock, or app update",
+                    isRightSelected = prefs.autoStartOnBoot,
+                    leftLabel = "OFF",
+                    rightLabel = "ARMED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Boot Auto-Start OFF (Unprotected on reboot) · Click to arm",
+                    rightStatusHint = "Boot Auto-Start ARMED (Secured) · Click to turn off",
+                    onToggle = { onUpdatePrefs { p -> p.copy(autoStartOnBoot = it) } }
+                )
 
                 FilledTonalButton(
                     onClick = onOpenAlwaysOnVpn,
@@ -331,28 +320,20 @@ fun SettingsAndThemesScreen(
                 title = "PIN VAULT LOCK & TAMPER PROTECTION",
                 icon = Icons.Filled.Lock
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (prefs.pinVaultEnabled) "PIN Vault Lock Active" else "PIN Vault Lock Disabled",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = "Stored locally using salted SHA-256 hash. Prevents unauthorized changes to firewall rules.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                TacticalSwitchRow(
+                    title = if (prefs.pinVaultEnabled) "PIN Vault Lock Active" else "PIN Vault Lock",
+                    subtitle = "Stored locally using salted SHA-256 hash. Prevents unauthorized changes to firewall rules.",
+                    isRightSelected = prefs.pinVaultEnabled,
+                    leftLabel = "OPEN",
+                    rightLabel = "LOCKED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "App is OPEN without PIN · Click LOCKED to set PIN",
+                    rightStatusHint = "PIN Vault LOCKED (Secured) · Click OPEN to disable",
+                    onToggle = { enable ->
+                        if (enable) showPinDialog = true else onDisablePin()
                     }
-                    Switch(
-                        checked = prefs.pinVaultEnabled,
-                        onCheckedChange = { enable ->
-                            if (enable) showPinDialog = true else onDisablePin()
-                        }
-                    )
-                }
+                )
                 if (prefs.pinVaultEnabled) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

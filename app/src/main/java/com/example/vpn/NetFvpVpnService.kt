@@ -36,6 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,15 +74,22 @@ class NetFvpVpnService : VpnService() {
     private var userRequestedStop: Boolean = false
     private var packetLoopJob: Job? = null
     private var telemetryJob: Job? = null
+    private var logFlusherJob: Job? = null
     private var pendingReloadJob: Job? = null
     private val tunnelMutex = Mutex()
+    private val logChannel = Channel<ConnectionLogEntity>(
+        capacity = 512,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    @Volatile
+    private var lastNotifSignature: String = ""
 
     @Volatile
     private var cachedPrefs: FirewallPreferences = FirewallPreferences()
     @Volatile
     private var cachedRulesByPkg: Map<String, AppRuleEntity> = emptyMap()
     @Volatile
-    private var cachedRulesByUid: Map<Int, AppRuleEntity> = emptyMap()
+    private var cachedRulesByUidList: Map<Int, List<AppRuleEntity>> = emptyMap()
     @Volatile
     private var cachedEndpoints: List<EndpointRuleEntity> = emptyList()
     @Volatile
@@ -93,9 +102,11 @@ class NetFvpVpnService : VpnService() {
     private val alertedPackages = ConcurrentHashMap.newKeySet<String>()
     private val writeLock = Any()
 
-    // High-speed local DNS cache (512 entries, up to 120s TTL) + Reverse IP -> Domain map
+    // High-speed local DNS cache (512 entries, up to 90s TTL) + Reverse IP -> Domain & PTR rDNS caches
     private val dnsCache = object : LruCache<String, CachedDnsAnswer>(512) {}
     private val ipToDomainMap = ConcurrentHashMap<String, String>()
+    private val reverseDnsCache = object : LruCache<String, String>(512) {}
+    private val inFlightPtrLookups = ConcurrentHashMap.newKeySet<String>()
 
     // Every DoH socket is unconditionally protected via VpnService.protect() to prevent routing loops
     private val protectedSocketFactory = object : SocketFactory() {
@@ -178,6 +189,7 @@ class NetFvpVpnService : VpnService() {
                 FirewallWatchdogJobService.schedulePeriodicWatchdog(applicationContext)
                 serviceScope.launch {
                     repository.preferences.update { it.copy(isFirewallEnabled = true) }
+                    startLogBatchFlusher()
                     reconfigureTunnelAtomic()
                     startTelemetryLoop()
                 }
@@ -223,6 +235,8 @@ class NetFvpVpnService : VpnService() {
 
     override fun onDestroy() {
         pendingReloadJob?.cancel()
+        logFlusherJob?.cancel()
+        flushRemainingLogsAsync()
         networkMonitor?.stop()
         closeTunnel()
         FirewallRuntimeHub.setVpnRunning(false)
@@ -300,23 +314,68 @@ class NetFvpVpnService : VpnService() {
         pendingReloadJob?.cancel()
         packetLoopJob?.cancel()
         telemetryJob?.cancel()
+        logFlusherJob?.cancel()
+        flushRemainingLogsAsync()
         closeTunnel()
         FirewallRuntimeHub.setVpnRunning(false)
         if (intentional) {
+            userRequestedStop = true
+            cachedPrefs = cachedPrefs.copy(isFirewallEnabled = false)
             FirewallWatchdogJobService.cancelWatchdog(applicationContext)
-            serviceScope.launch {
-                repository.preferences.update { it.copy(isFirewallEnabled = false) }
+            // Detached scope prevents onDestroy() cancelling serviceScope from aborting the state write
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { repository.preferences.update { it.copy(isFirewallEnabled = false) } }
             }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
+    private fun startLogBatchFlusher() {
+        if (logFlusherJob?.isActive == true) return
+        logFlusherJob = serviceScope.launch(Dispatchers.IO) {
+            val batch = ArrayList<ConnectionLogEntity>(32)
+            while (isActive) {
+                val first = logChannel.receiveCatching().getOrNull() ?: break
+                batch.add(first)
+                val deadlineMs = SystemClock.elapsedRealtime() + 350L
+                while (batch.size < 32) {
+                    val next = logChannel.tryReceive().getOrNull()
+                    if (next != null) {
+                        batch.add(next)
+                    } else {
+                        val remaining = deadlineMs - SystemClock.elapsedRealtime()
+                        if (remaining <= 0L) break
+                        delay(remaining.coerceAtMost(50L))
+                    }
+                }
+                if (batch.isNotEmpty()) {
+                    val toFlush = batch.toList()
+                    batch.clear()
+                    runCatching { repository.recordConnectionLogsBatch(toFlush) }
+                }
+            }
+        }
+    }
+
+    private fun flushRemainingLogsAsync() {
+        val drained = ArrayList<ConnectionLogEntity>()
+        while (true) {
+            val item = logChannel.tryReceive().getOrNull() ?: break
+            drained.add(item)
+        }
+        if (drained.isNotEmpty()) {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { repository.recordConnectionLogsBatch(drained) }
+            }
+        }
+    }
+
     private suspend fun refreshRuleSnapshots() {
         cachedPrefs = repository.preferences.getSnapshot()
         val rules = repository.getAllRulesSnapshot()
         cachedRulesByPkg = rules.associateBy { it.packageName }
-        cachedRulesByUid = rules.associateBy { it.uid }
+        cachedRulesByUidList = rules.groupBy { it.uid }
         cachedEndpoints = repository.getAllEndpointsSnapshot()
         cachedBlocklist = repository.getEnabledBlocklistSnapshot()
     }
@@ -355,24 +414,38 @@ class NetFvpVpnService : VpnService() {
 
         if (useStrictSinkholeRouting) {
             // Hard Layer-3 blackhole strictly for blocked apps (zero latency for allowed apps)
-            builder.addRoute("0.0.0.0", 0)
-            if (prefs.ipv6LeakProtection) {
-                runCatching {
-                    builder.addAddress(LOCAL_TUN_IPV6, 128)
-                    builder.addRoute("::", 0)
-                }
-            }
             if (blockedPackages.isEmpty()) {
+                // Keep VPN alive via local DNS route only; NEVER add 0.0.0.0/0 for our own package
                 builder.addDnsServer(LOCAL_DNS_IPV4)
-                runCatching { builder.addAllowedApplication(packageName) }
+                builder.addRoute(LOCAL_DNS_IPV4, 32)
+                if (prefs.ipv6LeakProtection) {
+                    runCatching {
+                        builder.addAddress(LOCAL_TUN_IPV6, 128)
+                        builder.addDnsServer(LOCAL_DNS_IPV6)
+                        builder.addRoute(LOCAL_DNS_IPV6, 128)
+                    }
+                }
+                runCatching { builder.addDisallowedApplication(packageName) }
             } else {
+                builder.addRoute("0.0.0.0", 0)
+                builder.addDnsServer(LOCAL_DNS_IPV4)
+                if (prefs.ipv6LeakProtection) {
+                    runCatching {
+                        builder.addAddress(LOCAL_TUN_IPV6, 128)
+                        builder.addDnsServer(LOCAL_DNS_IPV6)
+                        builder.addRoute("::", 0)
+                    }
+                }
                 for (pkg in blockedPackages) {
-                    runCatching { builder.addAllowedApplication(pkg) }
+                    if (pkg != packageName) {
+                        runCatching { builder.addAllowedApplication(pkg) }
+                    }
                 }
             }
         } else {
             // HYBRID_TUN or FULL_PCAP:
             // Intercept 100% of IPv4 & IPv6 DNS queries + Nearby Multicast + optional Private LAN
+            // + targeted routes for concrete blocked IPv4/IPv6/CIDR per-app endpoints
             builder.addDnsServer(LOCAL_DNS_IPV4)
             builder.addRoute(LOCAL_DNS_IPV4, 32)
             if (prefs.blockNearbyLanGlobal) {
@@ -395,7 +468,29 @@ class NetFvpVpnService : VpnService() {
                     }
                 }
             }
+            // Route explicitly blocked concrete IPv4/IPv6/CIDR endpoints through TUN so direct-IP locks fire
+            cachedEndpoints
+                .asSequence()
+                .filter { it.action != com.example.data.model.EndpointAction.ALLOW.name }
+                .mapNotNull { PacketInspector.parseIpRoute(it.hostOrIp) }
+                .filter { (ip, prefix) -> prefix > 0 && !isLocalTunAddress(ip) }
+                .distinct()
+                .take(128)
+                .forEach { (ip, prefix) ->
+                    val isIpv6Route = ip.contains(':')
+                    if (!isIpv6Route || prefs.ipv6LeakProtection) {
+                        runCatching { builder.addRoute(ip, prefix) }
+                    }
+                }
             runCatching { builder.addDisallowedApplication(packageName) }
+            // NetGuard-style Apply Rules OFF -> natively exclude app from TUN unless Lockdown is engaged
+            if (!prefs.isLockdownMode) {
+                cachedRulesByPkg.values
+                    .filter { !it.applyRules }
+                    .forEach { bypassed ->
+                        runCatching { builder.addDisallowedApplication(bypassed.packageName) }
+                    }
+            }
         }
 
         // Make-Before-Break atomic kernel handoff: establish replacement TUN BEFORE closing
@@ -447,7 +542,8 @@ class NetFvpVpnService : VpnService() {
             val parsed = PacketInspector.parse(buffer, length) ?: continue
             val uid = resolveConnectionOwnerUid(parsed)
             val rule = resolveRuleForUid(uid)
-            val reverseDomain = ipToDomainMap[parsed.destIp].orEmpty()
+            val forwardMappedDomain = ipToDomainMap[parsed.destIp].orEmpty()
+            val cachedPtrHost = synchronized(reverseDnsCache) { reverseDnsCache.get(parsed.destIp) }.orEmpty()
 
             val eval = ruleEvaluator.evaluatePacket(
                 uid = uid,
@@ -457,7 +553,8 @@ class NetFvpVpnService : VpnService() {
                 net = cachedNetState,
                 endpoints = cachedEndpoints,
                 dnsBlocklist = cachedBlocklist,
-                reverseMappedDomain = reverseDomain
+                reverseMappedDomain = forwardMappedDomain,
+                reversePtrHost = cachedPtrHost
             )
 
             val isBlocked = eval.decision != PacketDecision.ALLOWED
@@ -501,55 +598,91 @@ class NetFvpVpnService : VpnService() {
 
             val appName = rule?.appName ?: if (uid == Process.INVALID_UID) "System DNS / Kernel" else "UID $uid"
             val pkgName = rule?.packageName ?: "uid.$uid"
-            val displayDomain = parsed.resolvedDomain.ifBlank { reverseDomain }
+            val displayDomain = parsed.resolvedDomain.ifBlank { forwardMappedDomain }
+            val resSource = when {
+                parsed.dnsQueryDomain.isNotBlank() -> "DNS"
+                parsed.tlsSniDomain.isNotBlank() -> "TLS SNI"
+                forwardMappedDomain.isNotBlank() -> "DNS CACHE"
+                cachedPtrHost.isNotBlank() -> "PTR rDNS"
+                else -> "IP"
+            }
 
-            serviceScope.launch(Dispatchers.IO) {
-                repository.recordConnectionLog(
-                    ConnectionLogEntity(
-                        uid = uid,
-                        packageName = pkgName,
-                        appName = appName,
-                        executionState = eval.executionState.name,
-                        transportLabel = cachedNetState.badgeLabel,
-                        protocol = parsed.protocolName,
-                        sourceIp = parsed.sourceIp,
-                        destIp = parsed.destIp,
-                        destPort = parsed.destPort,
-                        resolvedDomain = displayDomain,
-                        decision = eval.decision.name,
-                        reason = eval.reason,
-                        bytesUp = length.toLong(),
-                        bytesDown = 0L
-                    )
-                )
-
-                if (eval.threatCategory != null) {
-                    repository.recordThreat(
-                        ThreatEventEntity(
-                            title = when (eval.threatCategory) {
-                                "DDOS_FLOOD" -> "DDoS / High-Rate Packet Flood Mitigated"
-                                "PORT_SCAN" -> "Port-Scan Probe Detected"
-                                "NEARBY_PROBE" -> "Blocked Local Nearby Discovery Probe"
-                                "MALWARE_DNS" -> "Malicious Domain Sinkholed"
-                                "PLAINTEXT_HTTP" -> "Insecure Plaintext HTTP Blocked"
-                                "DANGEROUS_PORT" -> "High-Risk Port Attempt Blocked"
-                                else -> "Firewall Threat Mitigated"
-                            },
-                            description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
-                            sourceInfo = pkgName,
-                            category = eval.threatCategory,
-                            severity = when (eval.threatCategory) {
-                                "DDOS_FLOOD", "MALWARE_DNS", "DANGEROUS_PORT" -> ThreatSeverity.CRITICAL.name
-                                "PORT_SCAN", "PLAINTEXT_HTTP" -> ThreatSeverity.HIGH.name
-                                else -> ThreatSeverity.MEDIUM.name
-                            },
-                            actionTaken = eval.decision.label
-                        )
-                    )
+            // Queue async non-blocking PTR reverse DNS lookup for non-local IPs
+            if (cachedPtrHost.isBlank() && !isLocalTunAddress(parsed.destIp) && inFlightPtrLookups.add(parsed.destIp)) {
+                val ipToLookup = parsed.destIp
+                serviceScope.launch(Dispatchers.IO) {
+                    try {
+                        val ptr = runCatching {
+                            val addr = InetAddress.getByName(ipToLookup)
+                            val host = addr.canonicalHostName
+                            if (host.isNotBlank() && host != ipToLookup) host.lowercase() else ""
+                        }.getOrDefault("")
+                        if (ptr.isNotBlank()) {
+                            synchronized(reverseDnsCache) { reverseDnsCache.put(ipToLookup, ptr) }
+                            repository.updateReverseHostForIp(ipToLookup, ptr)
+                        }
+                    } finally {
+                        inFlightPtrLookups.remove(ipToLookup)
+                    }
                 }
+            }
 
-                if (eval.triggerInteractiveAlert && rule != null && alertedPackages.add(rule.packageName)) {
-                    postInteractiveAppNotification(rule)
+            // Non-blocking enqueue into bounded batch flusher (eliminates per-packet SQLite write locks)
+            logChannel.trySend(
+                ConnectionLogEntity(
+                    uid = uid,
+                    packageName = pkgName,
+                    appName = appName,
+                    executionState = eval.executionState.name,
+                    transportLabel = cachedNetState.badgeLabel,
+                    protocol = parsed.protocolName,
+                    sourceIp = parsed.sourceIp,
+                    destIp = parsed.destIp,
+                    destPort = parsed.destPort,
+                    resolvedDomain = displayDomain,
+                    reverseResolvedHost = cachedPtrHost,
+                    resolutionSource = resSource,
+                    decision = eval.decision.name,
+                    reason = eval.reason,
+                    bytesUp = length.toLong(),
+                    bytesDown = 0L
+                )
+            )
+
+            if (eval.threatCategory != null || (eval.triggerInteractiveAlert && rule != null)) {
+                if (eval.threatCategory == "DNS_TUNNEL") {
+                    FirewallRuntimeHub.recordDnsTunnelFlagged()
+                }
+                serviceScope.launch(Dispatchers.IO) {
+                    if (eval.threatCategory != null) {
+                        repository.recordThreat(
+                            ThreatEventEntity(
+                                title = when (eval.threatCategory) {
+                                    "DDOS_FLOOD" -> "DDoS / High-Rate Packet Flood Mitigated"
+                                    "PORT_SCAN" -> "Port-Scan Probe Detected"
+                                    "NEARBY_PROBE" -> "Blocked Local Nearby Discovery Probe"
+                                    "MALWARE_DNS" -> "Malicious Domain Sinkholed"
+                                    "DNS_TUNNEL" -> "DNS Tunneling / Data Exfiltration Blocked"
+                                    "PLAINTEXT_HTTP" -> "Insecure Plaintext HTTP Blocked"
+                                    "DANGEROUS_PORT" -> "High-Risk Port Attempt Blocked"
+                                    else -> "Firewall Threat Mitigated"
+                                },
+                                description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
+                                sourceInfo = pkgName,
+                                category = eval.threatCategory,
+                                severity = when (eval.threatCategory) {
+                                    "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "DANGEROUS_PORT" -> ThreatSeverity.CRITICAL.name
+                                    "PORT_SCAN", "PLAINTEXT_HTTP" -> ThreatSeverity.HIGH.name
+                                    else -> ThreatSeverity.MEDIUM.name
+                                },
+                                actionTaken = eval.decision.label
+                            )
+                        )
+                    }
+
+                    if (eval.triggerInteractiveAlert && rule != null && alertedPackages.add(rule.packageName)) {
+                        postInteractiveAppNotification(rule)
+                    }
                 }
             }
         }
@@ -557,7 +690,8 @@ class NetFvpVpnService : VpnService() {
 
     private fun resolveUpstreamDnsWithCache(requestPacket: ByteArray, parsed: ParsedPacket): ByteArray? {
         val dnsPayload = requestPacket.copyOfRange(parsed.payloadOffset, parsed.totalLength)
-        val cacheKey = "${parsed.ipVersion}:${parsed.dnsQueryDomain}:${dnsPayload.size}"
+        val qtype = PacketInspector.extractDnsQtype(dnsPayload)
+        val cacheKey = "${parsed.ipVersion}:${parsed.dnsQueryDomain}:$qtype"
         val now = System.currentTimeMillis()
 
         if (parsed.dnsQueryDomain.isNotBlank()) {
@@ -567,47 +701,80 @@ class NetFvpVpnService : VpnService() {
                 val patched = cached.payload.copyOf()
                 patched[0] = dnsPayload[0]
                 patched[1] = dnsPayload[1]
+                FirewallRuntimeHub.recordDnsResolution(fromCache = true, latencyMs = 0L)
                 return patched
             }
         }
 
-        val answer = resolveUpstreamDnsNetwork(dnsPayload)
-        if (answer != null && answer.size >= 12 && parsed.dnsQueryDomain.isNotBlank()) {
-            synchronized(dnsCache) {
-                dnsCache.put(cacheKey, CachedDnsAnswer(answer.copyOf(), now + 90_000L))
-            }
-            val ips = PacketInspector.extractDnsAnswerIpv4s(answer)
-            for (ip in ips) {
-                if (ipToDomainMap.size > 1500) ipToDomainMap.clear()
-                ipToDomainMap[ip] = parsed.dnsQueryDomain
+        val startMs = SystemClock.elapsedRealtime()
+        val (answer, usedFailover) = resolveUpstreamDnsNetwork(dnsPayload)
+        val rttMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+        if (answer != null && answer.size >= 12) {
+            FirewallRuntimeHub.recordDnsResolution(
+                fromCache = false,
+                latencyMs = rttMs,
+                usedFailover = usedFailover
+            )
+            if (parsed.dnsQueryDomain.isNotBlank()) {
+                synchronized(dnsCache) {
+                    dnsCache.put(cacheKey, CachedDnsAnswer(answer.copyOf(), now + 90_000L))
+                }
+                val ips = PacketInspector.extractDnsAnswerIps(answer)
+                for (ip in ips) {
+                    if (ipToDomainMap.size > 1800) ipToDomainMap.clear()
+                    ipToDomainMap[ip] = parsed.dnsQueryDomain
+                }
             }
         }
         return answer
     }
 
-    private fun resolveUpstreamDnsNetwork(dnsPayload: ByteArray): ByteArray? {
+    private fun isLocalTunAddress(ip: String): Boolean {
+        return ip == LOCAL_TUN_IPV4 || ip == LOCAL_DNS_IPV4 ||
+            ip == LOCAL_TUN_IPV6 || ip == LOCAL_DNS_IPV6 ||
+            ip.startsWith("127.") || ip == "::1" || ip == "0.0.0.0"
+    }
+
+    private fun executeDohPost(url: String, dnsPayload: ByteArray): ByteArray? = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/dns-message")
+            .post(dnsPayload.toRequestBody("application/dns-message".toMediaType()))
+            .build()
+        dohClient.newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) resp.body?.bytes() else null
+        }
+    }.getOrNull()
+
+    private fun resolveUpstreamDnsNetwork(dnsPayload: ByteArray): Pair<ByteArray?, Boolean> {
         val prefs = cachedPrefs
 
         if (prefs.dohEnabled) {
-            val dohUrl = if (prefs.dohProvider == DohProvider.CUSTOM) {
+            val primaryUrl = if (prefs.dohProvider == DohProvider.CUSTOM) {
                 prefs.customDohUrl.ifBlank { DohProvider.CLOUDFLARE.url }
             } else {
                 prefs.dohProvider.url
             }
-            val dohResult = runCatching {
-                val req = Request.Builder()
-                    .url(dohUrl)
-                    .header("Accept", "application/dns-message")
-                    .post(dnsPayload.toRequestBody("application/dns-message".toMediaType()))
-                    .build()
-                dohClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.bytes() else null
+            val primaryResult = executeDohPost(primaryUrl, dnsPayload)
+            if (primaryResult != null && primaryResult.size >= 12) {
+                return primaryResult to false
+            }
+
+            // Secondary encrypted DoH failover prevents plaintext ISP downgrade when primary DoH blips
+            val failoverUrl = if (prefs.dohProvider == DohProvider.QUAD9) {
+                DohProvider.CLOUDFLARE.url
+            } else {
+                DohProvider.QUAD9.url
+            }
+            if (failoverUrl != primaryUrl) {
+                val failoverResult = executeDohPost(failoverUrl, dnsPayload)
+                if (failoverResult != null && failoverResult.size >= 12) {
+                    return failoverResult to true
                 }
-            }.getOrNull()
-            if (dohResult != null && dohResult.size >= 12) return dohResult
+            }
         }
 
-        return runCatching {
+        val udpFallback = runCatching {
             val upstreamIp = prefs.dohProvider.bootstrapIp.ifBlank { "1.1.1.1" }
             val socket = DatagramSocket()
             protect(socket)
@@ -626,6 +793,7 @@ class NetFvpVpnService : VpnService() {
                 recvBuf.copyOf(inPacket.length)
             }
         }.getOrNull()
+        return udpFallback to false
     }
 
     private fun resolveConnectionOwnerUid(parsed: ParsedPacket): Int {
@@ -649,9 +817,23 @@ class NetFvpVpnService : VpnService() {
 
     private fun resolveRuleForUid(uid: Int): AppRuleEntity? {
         if (uid == Process.INVALID_UID) return null
-        cachedRulesByUid[uid]?.let { return it }
-        val pkgName = runCatching { packageManager.getPackagesForUid(uid)?.firstOrNull() }.getOrNull()
-        return pkgName?.let { cachedRulesByPkg[it] }
+        val candidates = cachedRulesByUidList[uid]
+        if (!candidates.isNullOrEmpty()) {
+            if (candidates.size == 1) return candidates.first()
+            val fgPkg = cachedNetState.foregroundPackage
+            if (fgPkg != null) {
+                candidates.firstOrNull { it.packageName == fgPkg }?.let { return it }
+            }
+            if (cachedPrefs.isLockdownMode) {
+                candidates.firstOrNull { it.bypassLockdown }?.let { return it }
+            }
+            return candidates.firstOrNull { it.isCustomConfigured } ?: candidates.first()
+        }
+        val pkgs = runCatching { packageManager.getPackagesForUid(uid) }.getOrNull().orEmpty()
+        for (pkg in pkgs) {
+            cachedRulesByPkg[pkg]?.let { return it }
+        }
+        return null
     }
 
     private fun startTelemetryLoop() {
@@ -742,6 +924,9 @@ class NetFvpVpnService : VpnService() {
     }
 
     private fun updateStatusNotification() {
+        val sig = "${cachedPrefs.isLockdownMode}|${cachedNetState.badgeLabel}|${FirewallRuntimeHub.sessionPacketsBlocked.value}|${cachedPrefs.engineMode.name}"
+        if (sig == lastNotifSignature) return
+        lastNotifSignature = sig
         val nm = getSystemService(NotificationManager::class.java)
         runCatching { nm.notify(NOTIF_ID_VPN, buildStatusNotification()) }
     }
@@ -827,8 +1012,8 @@ class NetFvpVpnService : VpnService() {
 
         private const val LOCAL_TUN_IPV4 = "10.215.173.1"
         private const val LOCAL_DNS_IPV4 = "10.215.173.2"
-        private const val LOCAL_TUN_IPV6 = "fd00:fvp::1"
-        private const val LOCAL_DNS_IPV6 = "fd00:fvp::2"
+        private const val LOCAL_TUN_IPV6 = "fd00:10:215:173::1"
+        private const val LOCAL_DNS_IPV6 = "fd00:10:215:173::2"
 
         private const val CHANNEL_VPN = "net_fvp_vpn_status"
         private const val CHANNEL_ALERTS = "net_fvp_security_alerts"

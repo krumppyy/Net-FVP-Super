@@ -22,6 +22,7 @@ import com.example.data.model.DohProvider
 import com.example.data.model.EndpointAction
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
+import com.example.data.model.HostResolutionReport
 import com.example.data.model.NearbyAuditApp
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThreatSeverity
@@ -35,6 +36,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
@@ -49,6 +51,7 @@ class FirewallRepository(
     private val connectionLogDao = database.connectionLogDao()
     private val threatEventDao = database.threatEventDao()
     private val dnsBlocklistDao = database.dnsBlocklistDao()
+    private val logsSinceLastPrune = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val selfTestHttpClient by lazy {
         OkHttpClient.Builder()
@@ -197,6 +200,17 @@ class FirewallRepository(
             appRuleDao.upsertRules(rulesToUpsert)
         }
 
+        // Remove stale rules for packages that were uninstalled while the app was closed
+        if (packages.isNotEmpty()) {
+            val installedSet = packages.mapTo(HashSet(packages.size)) { it.packageName }
+            for (pkg in existingMap.keys) {
+                if (pkg !in installedSet) {
+                    appRuleDao.deleteByPackage(pkg)
+                    endpointRuleDao.deleteForPackage(pkg)
+                }
+            }
+        }
+
         nearbyAuditList.sortedWith(compareBy<NearbyAuditApp> { it.isSystemApp }.thenBy { it.appName.lowercase() })
     }
 
@@ -279,6 +293,11 @@ class FirewallRepository(
             )
         }
         entity
+    }
+
+    suspend fun handleUninstalledPackage(packageName: String) = withContext(Dispatchers.IO) {
+        appRuleDao.deleteByPackage(packageName)
+        endpointRuleDao.deleteForPackage(packageName)
     }
 
     suspend fun applyTacticalProfile(profile: TacticalProfile) = withContext(Dispatchers.IO) {
@@ -469,16 +488,56 @@ class FirewallRepository(
     suspend fun bulkForegroundOnlyUserApps() = appRuleDao.enforceForegroundOnlyForUserApps()
     suspend fun bulkResetAllAllow() = appRuleDao.resetAllToAllow()
 
+    suspend fun setLockdownBypass(packageName: String, allowInLockdown: Boolean) {
+        appRuleDao.setLockdownBypass(packageName, allowInLockdown)
+    }
+
+    suspend fun clearAllLockdownWhitelist() = appRuleDao.clearAllLockdownWhitelist()
+
+    suspend fun setApplyRules(packageName: String, apply: Boolean) {
+        appRuleDao.setApplyRules(packageName, apply)
+    }
+
+    suspend fun resetSingleAppRules(packageName: String) {
+        val current = appRuleDao.getRule(packageName) ?: return
+        appRuleDao.upsertRule(
+            current.copy(
+                allowWifi = true,
+                allowSim1 = true,
+                allowSim2 = true,
+                allowOtherNetwork = true,
+                allowRoaming = false,
+                allow2G = true,
+                allow3G = true,
+                allow4G = true,
+                allow5G = true,
+                allowForeground = true,
+                allowBackground = true,
+                allowScreenOff = true,
+                blockForegroundTrackers = false,
+                blockBackgroundTrackers = true,
+                allowLanNearby = true,
+                applyRules = true,
+                bypassLockdown = false,
+                isCustomConfigured = false,
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+        )
+    }
+
     suspend fun upsertEndpointRule(
         packageName: String,
         hostOrIp: String,
         port: Int = 0,
         action: EndpointAction
     ) {
+        val normalizedHost = hostOrIp.trim().lowercase()
+        if (normalizedHost.isEmpty()) return
+        endpointRuleDao.deleteMatching(packageName, normalizedHost, port)
         endpointRuleDao.upsertEndpoint(
             EndpointRuleEntity(
                 packageName = packageName,
-                hostOrIp = hostOrIp.trim().lowercase(),
+                hostOrIp = normalizedHost,
                 port = port,
                 action = action.name
             )
@@ -488,14 +547,86 @@ class FirewallRepository(
     suspend fun deleteEndpointRule(id: Long) = endpointRuleDao.deleteEndpoint(id)
 
     suspend fun recordConnectionLog(log: ConnectionLogEntity) {
-        connectionLogDao.insertLog(log)
-        if (log.decision != com.example.data.model.PacketDecision.ALLOWED.name) {
-            appRuleDao.incrementBlockedHits(log.packageName)
-        }
-        connectionLogDao.pruneOldLogs()
+        recordConnectionLogsBatch(listOf(log))
     }
 
+    suspend fun recordConnectionLogsBatch(logs: List<ConnectionLogEntity>) = withContext(Dispatchers.IO) {
+        if (logs.isEmpty()) return@withContext
+        connectionLogDao.insertLogs(logs)
+        val now = System.currentTimeMillis()
+        val blockedByPkg = HashMap<String, Int>()
+        for (log in logs) {
+            if (log.decision != com.example.data.model.PacketDecision.ALLOWED.name) {
+                blockedByPkg[log.packageName] = (blockedByPkg[log.packageName] ?: 0) + 1
+            }
+        }
+        for ((pkg, delta) in blockedByPkg) {
+            appRuleDao.incrementBlockedHitsBy(pkg, delta, now)
+        }
+        if (logsSinceLastPrune.addAndGet(logs.size) >= 100) {
+            logsSinceLastPrune.set(0)
+            connectionLogDao.pruneOldLogs()
+        }
+    }
+
+    suspend fun updateReverseHostForIp(destIp: String, reverseHost: String) {
+        connectionLogDao.updateReverseHostForIp(destIp, reverseHost)
+    }
+
+    suspend fun clearLogsForApp(packageName: String) = connectionLogDao.clearLogsForApp(packageName)
+
     suspend fun clearConnectionLogs() = connectionLogDao.clearLogs()
+
+    /**
+     * Performs a live Forward DNS (A/AAAA) AND Reverse DNS (PTR) re-resolution for any
+     * domain or IP observed in an app's connection log, updating stored PTR hostnames in Room.
+     */
+    suspend fun reResolveHostOrIp(domain: String, destIp: String): HostResolutionReport = withContext(Dispatchers.IO) {
+        val query = domain.ifBlank { destIp }.trim().lowercase()
+        val startMs = System.currentTimeMillis()
+
+        val allIps = if (domain.isNotBlank()) {
+            runCatching {
+                InetAddress.getAllByName(domain).mapNotNull { it.hostAddress }.distinct()
+            }.getOrElse { emptyList() }
+        } else {
+            listOfNotNull(destIp.takeIf { it.isNotBlank() })
+        }
+        val ipv4s = allIps.filter { !it.contains(":") }
+        val ipv6s = allIps.filter { it.contains(":") }
+
+        val ipForPtr = destIp.ifBlank { ipv4s.firstOrNull() ?: ipv6s.firstOrNull().orEmpty() }
+        val ptrHost = if (ipForPtr.isNotBlank()) {
+            runCatching {
+                val host = InetAddress.getByName(ipForPtr).canonicalHostName
+                if (host.isNotBlank() && host != ipForPtr) host.lowercase() else ""
+            }.getOrDefault("")
+        } else ""
+
+        if (ptrHost.isNotBlank() && ipForPtr.isNotBlank()) {
+            connectionLogDao.updateReverseHostForIp(ipForPtr, ptrHost, "PTR Re-Resolved")
+        }
+
+        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val summary = buildString {
+            append("IPv4: ")
+            append(if (ipv4s.isNotEmpty()) ipv4s.take(2).joinToString(", ") else "none")
+            if (ipv6s.isNotEmpty()) {
+                append(" · IPv6: ${ipv6s.first()}")
+            }
+            append(" · ")
+            append(if (ptrHost.isNotBlank()) "rDNS: $ptrHost" else "No PTR")
+        }
+
+        HostResolutionReport(
+            query = query,
+            resolvedIpv4s = ipv4s,
+            resolvedIpv6s = ipv6s,
+            reversePtrHost = ptrHost,
+            latencyMs = latency,
+            summary = summary
+        )
+    }
 
     suspend fun recordThreat(event: ThreatEventEntity) = threatEventDao.insertThreat(event)
     suspend fun acknowledgeThreat(id: Long) = threatEventDao.acknowledgeThreat(id)
@@ -507,10 +638,12 @@ class FirewallRepository(
         category: BlocklistCategory = BlocklistCategory.CUSTOM,
         isAllowException: Boolean = false
     ) {
-        val normalized = domain.trim().lowercase()
+        val cleaned = domain.trim().lowercase()
             .removePrefix("https://")
             .removePrefix("http://")
-            .substringBefore("/")
+        // Preserve both IPv4 (/0..32) and IPv6 (/0..128) CIDR suffixes while stripping URL paths like example.com/ads
+        val isCidr = com.example.vpn.PacketInspector.isValidIpCidr(cleaned)
+        val normalized = if (isCidr) cleaned else cleaned.substringBefore("/")
         if (normalized.isBlank()) return
         dnsBlocklistDao.upsert(
             DnsBlocklistEntity(
@@ -587,6 +720,7 @@ class FirewallRepository(
                             put("blockForegroundTrackers", r.blockForegroundTrackers)
                             put("blockBackgroundTrackers", r.blockBackgroundTrackers)
                             put("allowLanNearby", r.allowLanNearby)
+                            put("applyRules", r.applyRules)
                             put("bypassLockdown", r.bypassLockdown)
                             put("isCustomConfigured", r.isCustomConfigured)
                         })
@@ -694,6 +828,7 @@ class FirewallRepository(
                             blockForegroundTrackers = obj.optBoolean("blockForegroundTrackers", base.blockForegroundTrackers),
                             blockBackgroundTrackers = obj.optBoolean("blockBackgroundTrackers", base.blockBackgroundTrackers),
                             allowLanNearby = obj.optBoolean("allowLanNearby", base.allowLanNearby),
+                            applyRules = obj.optBoolean("applyRules", base.applyRules),
                             bypassLockdown = obj.optBoolean("bypassLockdown", base.bypassLockdown),
                             isCustomConfigured = obj.optBoolean("isCustomConfigured", true)
                         )
@@ -707,12 +842,19 @@ class FirewallRepository(
             if (endpointsArr != null) {
                 for (i in 0 until endpointsArr.length()) {
                     val obj = endpointsArr.getJSONObject(i)
+                    val pkg = obj.optString("packageName").trim()
+                    val host = obj.optString("hostOrIp").trim().lowercase()
+                    if (pkg.isBlank() || host.isBlank()) continue
+                    val port = obj.optInt("port", 0).coerceIn(0, 65535)
+                    val action = runCatching { EndpointAction.valueOf(obj.optString("action")) }
+                        .getOrDefault(EndpointAction.BLOCK)
+                    endpointRuleDao.deleteMatching(pkg, host, port)
                     endpointRuleDao.upsertEndpoint(
                         EndpointRuleEntity(
-                            packageName = obj.optString("packageName"),
-                            hostOrIp = obj.optString("hostOrIp"),
-                            port = obj.optInt("port", 0),
-                            action = obj.optString("action", EndpointAction.BLOCK.name)
+                            packageName = pkg,
+                            hostOrIp = host,
+                            port = port,
+                            action = action.name
                         )
                     )
                     importedCount++
@@ -723,9 +865,11 @@ class FirewallRepository(
             if (dnsArr != null) {
                 for (i in 0 until dnsArr.length()) {
                     val obj = dnsArr.getJSONObject(i)
+                    val dom = obj.optString("domain").trim().lowercase()
+                    if (dom.isBlank()) continue
                     dnsBlocklistDao.upsert(
                         DnsBlocklistEntity(
-                            domain = obj.optString("domain"),
+                            domain = dom,
                             category = obj.optString("category", BlocklistCategory.CUSTOM.name),
                             isEnabled = true,
                             isUserCustom = true,
@@ -756,6 +900,8 @@ class FirewallRepository(
                     put("destIp", l.destIp)
                     put("destPort", l.destPort)
                     put("domain", l.resolvedDomain)
+                    put("reverseResolvedHost", l.reverseResolvedHost)
+                    put("resolutionSource", l.resolutionSource)
                     put("decision", l.decision)
                     put("reason", l.reason)
                     put("bytesUp", l.bytesUp)

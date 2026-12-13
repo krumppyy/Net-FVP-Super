@@ -12,6 +12,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,28 +51,38 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
+import android.graphics.BitmapFactory
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,6 +98,14 @@ import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoMetricLargeStyle
 import com.example.ui.theme.MonoTelemetryStyle
 import com.example.vpn.AntiKillRuntimeState
+import com.example.vpn.DnsEngineTelemetry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private object BackdropBitmapCache {
+    @Volatile
+    var shieldBackdrop: ImageBitmap? = null
+}
 
 @Composable
 fun DashboardScreen(
@@ -91,6 +113,7 @@ fun DashboardScreen(
     prefs: FirewallPreferences,
     activeNetwork: ActiveNetworkState,
     antiKillState: AntiKillRuntimeState,
+    dnsTelemetry: DnsEngineTelemetry,
     currentPps: Int,
     throughputHistory: List<ThroughputPoint>,
     blockedTotal: Int,
@@ -100,10 +123,12 @@ fun DashboardScreen(
     activeThreats: Int,
     blockedAppsCount: Int,
     totalAppsCount: Int,
+    lockdownAllowedCount: Int,
     topDataApps: List<AppRuleEntity>,
     permissionReadiness: PermissionReadinessState,
     onToggleShield: () -> Unit,
     onToggleLockdown: () -> Unit,
+    onOpenLockdownManager: () -> Unit,
     onToggleNearbyGlobal: () -> Unit,
     onToggleBgTrackersGlobal: () -> Unit,
     onApplyProfile: (TacticalProfile) -> Unit,
@@ -116,7 +141,9 @@ fun DashboardScreen(
     onNavigateToApps: () -> Unit
 ) {
     val tactical = LocalTacticalColors.current
-    val securityScore = prefs.computeSecurityScore(isVpnRunning, activeNetwork.isWifiUnsecured)
+    val securityScore = remember(prefs, isVpnRunning, activeNetwork.isWifiUnsecured) {
+        prefs.computeSecurityScore(isVpnRunning, activeNetwork.isWifiUnsecured)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -184,11 +211,12 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 QuickDefensePill(
-                    title = if (prefs.isLockdownMode) "LOCKDOWN ON" else "Kill-Switch",
-                    subtitle = if (prefs.isLockdownMode) "Blocking all" else "Emergency",
+                    title = "Kill-Switch",
+                    stateBadge = if (prefs.isLockdownMode) "BLOCKED" else "OPEN",
+                    actionHint = if (prefs.isLockdownMode) "Click to open" else "Click to lock all",
                     icon = Icons.Filled.Lock,
-                    isActive = prefs.isLockdownMode,
-                    activeColor = tactical.threat,
+                    isSecured = prefs.isLockdownMode,
+                    securedColor = tactical.threat,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("dashboard_lockdown_toggle"),
@@ -196,10 +224,11 @@ fun DashboardScreen(
                 )
                 QuickDefensePill(
                     title = "Nearby/LAN",
-                    subtitle = if (prefs.blockNearbyLanGlobal) "Isolated" else "Open",
+                    stateBadge = if (prefs.blockNearbyLanGlobal) "BLOCKED" else "OPEN",
+                    actionHint = if (prefs.blockNearbyLanGlobal) "Click to open" else "Click to block",
                     icon = Icons.Filled.Radar,
-                    isActive = prefs.blockNearbyLanGlobal,
-                    activeColor = tactical.nearbyAccent,
+                    isSecured = prefs.blockNearbyLanGlobal,
+                    securedColor = tactical.nearbyAccent,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("dashboard_nearby_toggle"),
@@ -207,10 +236,11 @@ fun DashboardScreen(
                 )
                 QuickDefensePill(
                     title = "BG Trackers",
-                    subtitle = if (prefs.blockBackgroundTrackersGlobal) "Blocked" else "Off",
+                    stateBadge = if (prefs.blockBackgroundTrackersGlobal) "BLOCKED" else "OPEN",
+                    actionHint = if (prefs.blockBackgroundTrackersGlobal) "Click to open" else "Click to block",
                     icon = Icons.Filled.Shield,
-                    isActive = prefs.blockBackgroundTrackersGlobal,
-                    activeColor = tactical.trackerAccent,
+                    isSecured = prefs.blockBackgroundTrackersGlobal,
+                    securedColor = tactical.trackerAccent,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("dashboard_bg_tracker_toggle"),
@@ -220,10 +250,58 @@ fun DashboardScreen(
         }
 
         item {
+            val accent = if (prefs.isLockdownMode) tactical.threat else MaterialTheme.colorScheme.primary
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = accent.copy(alpha = if (prefs.isLockdownMode) 0.14f else 0.08f),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenLockdownManager)
+                    .testTag("dashboard_lockdown_whitelist_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Manage apps in Lockdown Mode",
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Lockdown Mode App Whitelist",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "$lockdownAllowedCount apps allowed when Lockdown is active",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = onOpenLockdownManager,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text("Add Apps", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        item {
             LiveTelemetryWaveformCard(
                 isVpnRunning = isVpnRunning,
                 points = throughputHistory,
                 currentPps = currentPps,
+                dnsTelemetry = dnsTelemetry,
                 engineTitle = prefs.engineMode.title,
                 postureTitle = prefs.posture.title
             )
@@ -316,22 +394,35 @@ private fun ShieldCoreHeroCard(
     onToggleShield: () -> Unit
 ) {
     val tactical = LocalTacticalColors.current
+    val context = LocalContext.current
     val coreAccent = when {
         prefs.isLockdownMode && isVpnRunning -> tactical.threat
         isVpnRunning -> tactical.safe
         else -> MaterialTheme.colorScheme.primary
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "shieldPulse")
-    val pulseScale by pulseTransition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseScale"
-    )
+    // Decode hero backdrop off the Main Thread (downsampled & cached) to eliminate Frame 1 Davey jank
+    val backdropBitmap by produceState<ImageBitmap?>(
+        initialValue = BackdropBitmapCache.shieldBackdrop,
+        key1 = tactical.isDark
+    ) {
+        if (tactical.isDark && value == null) {
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeResource(
+                        context.resources,
+                        R.drawable.img_shield_backdrop_1797174586721,
+                        opts
+                    )?.asImageBitmap()
+                }.getOrNull()
+            }
+            if (decoded != null) {
+                BackdropBitmapCache.shieldBackdrop = decoded
+                value = decoded
+            }
+        }
+    }
 
     Card(
         shape = RoundedCornerShape(24.dp),
@@ -340,9 +431,10 @@ private fun ShieldCoreHeroCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            if (tactical.isDark) {
+            val loadedBackdrop = backdropBitmap
+            if (tactical.isDark && loadedBackdrop != null) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_shield_backdrop_1797174586721),
+                    bitmap = loadedBackdrop,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alpha = 0.30f,
@@ -428,48 +520,11 @@ private fun ShieldCoreHeroCard(
                         .clickable(onClick = onToggleShield)
                         .testTag("shield_power_button")
                 ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val baseR = size.minDimension * 0.38f
-                        if (isVpnRunning) {
-                            drawCircle(
-                                color = coreAccent.copy(alpha = 0.14f),
-                                radius = baseR * pulseScale * 1.18f,
-                                center = center
-                            )
-                            drawCircle(
-                                color = coreAccent.copy(alpha = 0.35f),
-                                radius = baseR * pulseScale,
-                                center = center,
-                                style = Stroke(width = 3f)
-                            )
-                        } else {
-                            drawCircle(
-                                color = coreAccent.copy(alpha = 0.22f),
-                                radius = baseR * 1.1f,
-                                center = center,
-                                style = Stroke(width = 2.5f)
-                            )
-                        }
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    coreAccent.copy(alpha = 0.34f),
-                                    coreAccent.copy(alpha = 0.12f)
-                                ),
-                                center = center,
-                                radius = baseR
-                            ),
-                            radius = baseR,
-                            center = center
-                        )
-                        drawCircle(
-                            color = coreAccent,
-                            radius = baseR,
-                            center = center,
-                            style = Stroke(width = 4f)
-                        )
-                    }
+                    ShieldCoreRingsCanvas(
+                        isVpnRunning = isVpnRunning,
+                        coreAccent = coreAccent,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
                             imageVector = when {
@@ -484,13 +539,18 @@ private fun ShieldCoreHeroCard(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = when {
-                                prefs.isLockdownMode && isVpnRunning -> "LOCKDOWN"
-                                isVpnRunning -> "ARMED"
-                                else -> "TAP TO ARM"
+                                prefs.isLockdownMode && isVpnRunning -> "LOCKED"
+                                isVpnRunning -> "SECURED"
+                                else -> "OFF (OPEN)"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = coreAccent,
                             fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isVpnRunning) "Click to pause" else "Click to secure",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -556,6 +616,72 @@ private fun ShieldCoreHeroCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ShieldCoreRingsCanvas(
+    isVpnRunning: Boolean,
+    coreAccent: Color,
+    modifier: Modifier = Modifier
+) {
+    val pulseScale = if (isVpnRunning) {
+        val pulseTransition = rememberInfiniteTransition(label = "shieldPulse")
+        val animated by pulseTransition.animateFloat(
+            initialValue = 0.88f,
+            targetValue = 1.12f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1600, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulseScale"
+        )
+        animated
+    } else {
+        1f
+    }
+
+    Canvas(modifier = modifier) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val baseR = size.minDimension * 0.38f
+        if (isVpnRunning) {
+            drawCircle(
+                color = coreAccent.copy(alpha = 0.14f),
+                radius = baseR * pulseScale * 1.18f,
+                center = center
+            )
+            drawCircle(
+                color = coreAccent.copy(alpha = 0.35f),
+                radius = baseR * pulseScale,
+                center = center,
+                style = Stroke(width = 3f)
+            )
+        } else {
+            drawCircle(
+                color = coreAccent.copy(alpha = 0.22f),
+                radius = baseR * 1.1f,
+                center = center,
+                style = Stroke(width = 2.5f)
+            )
+        }
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    coreAccent.copy(alpha = 0.34f),
+                    coreAccent.copy(alpha = 0.12f)
+                ),
+                center = center,
+                radius = baseR
+            ),
+            radius = baseR,
+            center = center
+        )
+        drawCircle(
+            color = coreAccent,
+            radius = baseR,
+            center = center,
+            style = Stroke(width = 4f)
+        )
     }
 }
 
@@ -700,55 +826,93 @@ private fun StatusMiniChip(text: String, accent: Color) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QuickDefensePill(
     title: String,
-    subtitle: String,
+    stateBadge: String,
+    actionHint: String,
     icon: ImageVector,
-    isActive: Boolean,
-    activeColor: Color,
+    isSecured: Boolean,
+    securedColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val bg = if (isActive) activeColor.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface
-    val border = if (isActive) activeColor.copy(alpha = 0.65f) else LocalTacticalColors.current.cardBorder
-    val tint = if (isActive) activeColor else MaterialTheme.colorScheme.onSurfaceVariant
+    val tactical = LocalTacticalColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val tooltipState = rememberTooltipState()
+    val accent = if (isSecured) securedColor else tactical.warning
+    val bg = if (isSecured) securedColor.copy(alpha = if (isHovered) 0.26f else 0.16f)
+    else MaterialTheme.colorScheme.surface
+    val border = if (isHovered) accent else if (isSecured) securedColor.copy(alpha = 0.65f) else tactical.cardBorder
+    val fullHint = "$title is $stateBadge — $actionHint"
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border),
-        modifier = modifier
-            .height(82.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = {
+            PlainTooltip(
+                containerColor = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface
+            ) {
+                Text(fullHint, style = MaterialTheme.typography.labelSmall)
+            }
+        },
+        state = tooltipState
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = bg,
+            border = BorderStroke(if (isHovered) 1.5.dp else 1.dp, border),
+            modifier = modifier
+                .heightIn(min = 96.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .hoverable(interactionSource)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.material3.ripple(),
+                    onClick = onClick
+                )
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (isActive) activeColor else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = fullHint,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    TagBadge(
+                        text = stateBadge,
+                        color = accent
+                    )
+                }
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = actionHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isHovered) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (isHovered) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -759,6 +923,7 @@ private fun LiveTelemetryWaveformCard(
     isVpnRunning: Boolean,
     points: List<ThroughputPoint>,
     currentPps: Int,
+    dnsTelemetry: DnsEngineTelemetry,
     engineTitle: String,
     postureTitle: String
 ) {
@@ -856,6 +1021,37 @@ private fun LiveTelemetryWaveformCard(
                         start = Offset(0f, midY),
                         end = Offset(size.width, midY),
                         strokeWidth = 2.5f
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StatusMiniChip(
+                    text = "DNS Cache ${dnsTelemetry.cacheHitPercent}% (${dnsTelemetry.cacheHits}/${dnsTelemetry.totalQueries})",
+                    accent = tactical.safe
+                )
+                StatusMiniChip(
+                    text = if (dnsTelemetry.lastLatencyMs > 0L) "DoH RTT ${dnsTelemetry.lastLatencyMs}ms" else "DoH RTT --",
+                    accent = MaterialTheme.colorScheme.primary
+                )
+                if (dnsTelemetry.dohFailovers > 0) {
+                    StatusMiniChip(
+                        text = "DoH Failover ${dnsTelemetry.dohFailovers}",
+                        accent = tactical.warning
+                    )
+                }
+                if (dnsTelemetry.dnsTunnelsFlagged > 0) {
+                    StatusMiniChip(
+                        text = "DNS Tunnels ${dnsTelemetry.dnsTunnelsFlagged}",
+                        accent = tactical.threat
                     )
                 }
             }

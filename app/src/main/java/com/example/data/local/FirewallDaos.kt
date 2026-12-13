@@ -36,6 +36,12 @@ interface AppRuleDao {
     @Query("UPDATE app_rules SET blockedHits = blockedHits + 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun incrementBlockedHits(packageName: String, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE app_rules SET blockedHits = blockedHits + :delta, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun incrementBlockedHitsBy(packageName: String, delta: Int, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM app_rules WHERE packageName = :packageName")
+    suspend fun deleteByPackage(packageName: String)
+
     @Query("UPDATE app_rules SET bytesRx = :rx, bytesTx = :tx WHERE packageName = :packageName")
     suspend fun updateTrafficStats(packageName: String, rx: Long, tx: Long)
 
@@ -48,8 +54,17 @@ interface AppRuleDao {
     @Query("UPDATE app_rules SET allowWifi = 0, allowSim1 = 0, allowSim2 = 0, allowOtherNetwork = 0, allowBackground = 0, allowLanNearby = 0 WHERE isSystemApp = 1")
     suspend fun blockAllSystemApps()
 
-    @Query("UPDATE app_rules SET allowWifi = 1, allowSim1 = 1, allowSim2 = 1, allowOtherNetwork = 1, allow2G = 1, allow3G = 1, allow4G = 1, allow5G = 1, allowForeground = 1, allowBackground = 1, allowScreenOff = 1, allowLanNearby = 1")
+    @Query("UPDATE app_rules SET allowWifi = 1, allowSim1 = 1, allowSim2 = 1, allowOtherNetwork = 1, allow2G = 1, allow3G = 1, allow4G = 1, allow5G = 1, allowForeground = 1, allowBackground = 1, allowScreenOff = 1, allowLanNearby = 1, applyRules = 1")
     suspend fun resetAllToAllow()
+
+    @Query("UPDATE app_rules SET bypassLockdown = :allow, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setLockdownBypass(packageName: String, allow: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET bypassLockdown = 0")
+    suspend fun clearAllLockdownWhitelist()
+
+    @Query("UPDATE app_rules SET applyRules = :apply, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setApplyRules(packageName: String, apply: Boolean, now: Long = System.currentTimeMillis())
 }
 
 @Dao
@@ -69,6 +84,12 @@ interface EndpointRuleDao {
     @Query("DELETE FROM endpoint_rules WHERE id = :id")
     suspend fun deleteEndpoint(id: Long)
 
+    @Query("DELETE FROM endpoint_rules WHERE packageName = :packageName AND hostOrIp = :hostOrIp AND port = :port")
+    suspend fun deleteMatching(packageName: String, hostOrIp: String, port: Int)
+
+    @Query("DELETE FROM endpoint_rules WHERE packageName = :packageName")
+    suspend fun deleteForPackage(packageName: String)
+
     @Query("DELETE FROM endpoint_rules")
     suspend fun clearAll()
 }
@@ -78,8 +99,14 @@ interface ConnectionLogDao {
     @Query("SELECT * FROM connection_logs ORDER BY timestampMs DESC LIMIT 400")
     fun observeRecentLogs(): Flow<List<ConnectionLogEntity>>
 
-    @Query("SELECT * FROM connection_logs WHERE packageName = :packageName ORDER BY timestampMs DESC LIMIT 120")
+    @Query("SELECT * FROM connection_logs WHERE packageName = :packageName ORDER BY timestampMs DESC LIMIT 250")
     fun observeLogsForApp(packageName: String): Flow<List<ConnectionLogEntity>>
+
+    @Query("UPDATE connection_logs SET reverseResolvedHost = :reverseHost, resolutionSource = CASE WHEN resolutionSource = '' THEN :source ELSE resolutionSource END WHERE destIp = :destIp")
+    suspend fun updateReverseHostForIp(destIp: String, reverseHost: String, source: String = "PTR rDNS")
+
+    @Query("DELETE FROM connection_logs WHERE packageName = :packageName")
+    suspend fun clearLogsForApp(packageName: String)
 
     @Query("SELECT * FROM connection_logs ORDER BY timestampMs DESC LIMIT 1000")
     suspend fun getExportSnapshot(): List<ConnectionLogEntity>
@@ -99,7 +126,10 @@ interface ConnectionLogDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLog(log: ConnectionLogEntity)
 
-    @Query("DELETE FROM connection_logs WHERE id NOT IN (SELECT id FROM connection_logs ORDER BY timestampMs DESC LIMIT 1200)")
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLogs(logs: List<ConnectionLogEntity>)
+
+    @Query("DELETE FROM connection_logs WHERE id NOT IN (SELECT id FROM connection_logs ORDER BY timestampMs DESC LIMIT 1500)")
     suspend fun pruneOldLogs()
 
     @Query("DELETE FROM connection_logs")

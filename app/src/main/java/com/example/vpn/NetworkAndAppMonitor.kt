@@ -46,7 +46,9 @@ class NetworkAndAppMonitor(
     private var registered = false
     private var lastKnownSsid: String = ""
     private var lastKnownBssid: String = ""
-    private var currentState = ActiveNetworkState(isScreenOn = powerManager.isInteractive)
+    private var lastAlertedUnsecuredKey: String = ""
+    @Volatile
+    private var currentState = ActiveNetworkState(isScreenOn = true)
     private var foregroundPollJob: Job? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -69,29 +71,32 @@ class NetworkAndAppMonitor(
     fun start(scope: CoroutineScope) {
         if (registered) return
         registered = true
-        runCatching {
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            connectivityManager.registerNetworkCallback(req, networkCallback)
-        }
-        runCatching {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_SCREEN_OFF)
-                addAction(Intent.ACTION_SCREEN_ON)
-                addAction(Intent.ACTION_USER_PRESENT)
+        scope.launch(Dispatchers.IO) {
+            currentState = currentState.copy(isScreenOn = runCatching { powerManager.isInteractive }.getOrDefault(true))
+            runCatching {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                connectivityManager.registerNetworkCallback(req, networkCallback)
             }
-            ContextCompat.registerReceiver(
-                context,
-                screenReceiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
+            runCatching {
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                }
+                ContextCompat.registerReceiver(
+                    context,
+                    screenReceiver,
+                    filter,
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            }
+            refreshNetworkState()
         }
-        refreshNetworkState()
 
         foregroundPollJob?.cancel()
-        foregroundPollJob = scope.launch(Dispatchers.Default) {
+        foregroundPollJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 if (currentState.isScreenOn) {
                     val fgPkg = queryForegroundPackageIfPermitted()
@@ -151,11 +156,17 @@ class NetworkAndAppMonitor(
                     lastKnownSsid = ssid
                     lastKnownBssid = bssid
                 }
+                val unsecuredKey = "${ssid.ifBlank { "wifi" }}|${bssid.ifBlank { "none" }}"
                 if (unsecured) {
-                    onWifiAnomalyDetected(
-                        "Unsecured / Open Wi-Fi Detected",
-                        "Connected to an open or weak Wi-Fi hotspot. Enable Lockdown or strict DoH."
-                    )
+                    if (lastAlertedUnsecuredKey != unsecuredKey) {
+                        lastAlertedUnsecuredKey = unsecuredKey
+                        onWifiAnomalyDetected(
+                            "Unsecured / Open Wi-Fi Detected",
+                            "Connected to an open or weak Wi-Fi hotspot. Enable Lockdown or strict DoH."
+                        )
+                    }
+                } else {
+                    lastAlertedUnsecuredKey = ""
                 }
                 updateState {
                     it.copy(
@@ -174,6 +185,7 @@ class NetworkAndAppMonitor(
             }
 
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                lastAlertedUnsecuredKey = ""
                 val (simSlot, carrier, gen) = inspectCellularAndSim()
                 updateState {
                     it.copy(

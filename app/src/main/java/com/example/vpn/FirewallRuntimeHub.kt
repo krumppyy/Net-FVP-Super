@@ -10,6 +10,7 @@ import com.example.data.model.ThroughputPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.ArrayDeque
 
 data class AntiKillRuntimeState(
@@ -18,6 +19,17 @@ data class AntiKillRuntimeState(
     val watchdogRecoveries: Int = 0,
     val lastRevokeAlertMs: Long = 0L
 )
+
+data class DnsEngineTelemetry(
+    val totalQueries: Long = 0L,
+    val cacheHits: Long = 0L,
+    val lastLatencyMs: Long = 0L,
+    val dohFailovers: Int = 0,
+    val dnsTunnelsFlagged: Int = 0
+) {
+    val cacheHitPercent: Int
+        get() = if (totalQueries <= 0L) 0 else ((cacheHits * 100L) / totalQueries).toInt().coerceIn(0, 100)
+}
 
 object FirewallRuntimeHub {
 
@@ -28,6 +40,9 @@ object FirewallRuntimeHub {
 
     private val _antiKillState = MutableStateFlow(AntiKillRuntimeState())
     val antiKillState: StateFlow<AntiKillRuntimeState> = _antiKillState.asStateFlow()
+
+    private val _dnsTelemetry = MutableStateFlow(DnsEngineTelemetry())
+    val dnsTelemetry: StateFlow<DnsEngineTelemetry> = _dnsTelemetry.asStateFlow()
 
     private val _activeNetwork = MutableStateFlow(ActiveNetworkState())
     val activeNetwork: StateFlow<ActiveNetworkState> = _activeNetwork.asStateFlow()
@@ -45,6 +60,7 @@ object FirewallRuntimeHub {
     val throughputHistory: StateFlow<List<ThroughputPoint>> = _throughputHistory.asStateFlow()
 
     private val rawPcapBuffer = ArrayDeque<Pair<Long, ByteArray>>(600)
+    @Volatile
     private var lastTotalBytes: Long = -1L
 
     fun attachContext(context: Context) {
@@ -57,22 +73,35 @@ object FirewallRuntimeHub {
     }
 
     fun updateAntiKillKernelStatus(isAlwaysOn: Boolean, isKernelLockdown: Boolean) {
-        _antiKillState.value = _antiKillState.value.copy(
-            isAlwaysOnActive = isAlwaysOn,
-            isKernelLockdownActive = isKernelLockdown
-        )
+        _antiKillState.update {
+            it.copy(
+                isAlwaysOnActive = isAlwaysOn,
+                isKernelLockdownActive = isKernelLockdown
+            )
+        }
     }
 
     fun recordWatchdogRecovery() {
-        _antiKillState.value = _antiKillState.value.copy(
-            watchdogRecoveries = _antiKillState.value.watchdogRecoveries + 1
-        )
+        _antiKillState.update { it.copy(watchdogRecoveries = it.watchdogRecoveries + 1) }
     }
 
     fun recordRevokeAlert() {
-        _antiKillState.value = _antiKillState.value.copy(
-            lastRevokeAlertMs = System.currentTimeMillis()
-        )
+        _antiKillState.update { it.copy(lastRevokeAlertMs = System.currentTimeMillis()) }
+    }
+
+    fun recordDnsResolution(fromCache: Boolean, latencyMs: Long, usedFailover: Boolean = false) {
+        _dnsTelemetry.update {
+            it.copy(
+                totalQueries = it.totalQueries + 1L,
+                cacheHits = if (fromCache) it.cacheHits + 1L else it.cacheHits,
+                lastLatencyMs = if (fromCache) it.lastLatencyMs else latencyMs,
+                dohFailovers = if (usedFailover) it.dohFailovers + 1 else it.dohFailovers
+            )
+        }
+    }
+
+    fun recordDnsTunnelFlagged() {
+        _dnsTelemetry.update { it.copy(dnsTunnelsFlagged = it.dnsTunnelsFlagged + 1) }
     }
 
     fun updateActiveNetwork(state: ActiveNetworkState) {
@@ -80,9 +109,9 @@ object FirewallRuntimeHub {
     }
 
     fun incrementInspected(blocked: Boolean) {
-        _sessionPacketsInspected.value = _sessionPacketsInspected.value + 1
+        _sessionPacketsInspected.update { it + 1L }
         if (blocked) {
-            _sessionPacketsBlocked.value = _sessionPacketsBlocked.value + 1
+            _sessionPacketsBlocked.update { it + 1L }
         }
     }
 
@@ -93,25 +122,30 @@ object FirewallRuntimeHub {
     fun appendThroughputSample(blockedDelta: Int) {
         val nowBytes = (TrafficStats.getTotalRxBytes().coerceAtLeast(0L) +
             TrafficStats.getTotalTxBytes().coerceAtLeast(0L))
-        val kbps = if (lastTotalBytes < 0L) {
+        val prev = lastTotalBytes
+        val kbps = if (prev < 0L) {
             0f
         } else {
-            ((nowBytes - lastTotalBytes).coerceAtLeast(0L) / 1024f)
+            ((nowBytes - prev).coerceAtLeast(0L) / 1024f)
         }
         lastTotalBytes = nowBytes
 
-        val current = _throughputHistory.value.toMutableList()
-        current.add(
-            ThroughputPoint(
-                timestampMs = System.currentTimeMillis(),
-                allowedKbps = kbps,
-                blockedCount = blockedDelta
+        _throughputHistory.update { existing ->
+            val next = ArrayList<ThroughputPoint>(31)
+            if (existing.size >= 30) {
+                next.addAll(existing.subList(existing.size - 29, existing.size))
+            } else {
+                next.addAll(existing)
+            }
+            next.add(
+                ThroughputPoint(
+                    timestampMs = System.currentTimeMillis(),
+                    allowedKbps = kbps,
+                    blockedCount = blockedDelta
+                )
             )
-        )
-        if (current.size > 30) {
-            current.removeAt(0)
+            next
         }
-        _throughputHistory.value = current
     }
 
     fun captureRawPacket(packet: ByteArray, length: Int) {

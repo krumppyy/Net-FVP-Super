@@ -14,9 +14,25 @@ import kotlinx.coroutines.launch
 
 class PackageInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_PACKAGE_ADDED) return
-        if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+        val receivedAction = intent?.action ?: return
         val pkgName = intent.data?.schemeSpecificPart ?: return
+
+        if (receivedAction == Intent.ACTION_PACKAGE_FULLY_REMOVED) {
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val app = context.applicationContext as? NetFvpApp ?: return@launch
+                    app.firewallRepository.handleUninstalledPackage(pkgName)
+                    FirewallRuntimeHub.reloadVpnRules(context)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
+        if (receivedAction != Intent.ACTION_PACKAGE_ADDED) return
+        if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {

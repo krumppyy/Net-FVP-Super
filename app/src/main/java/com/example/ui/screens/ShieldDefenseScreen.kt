@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.GppGood
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Security
@@ -44,10 +46,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +67,8 @@ import com.example.data.model.DohProvider
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.NearbyAuditApp
 import com.example.data.model.ThreatSeverity
+import com.example.ui.components.DualStatePillToggle
+import com.example.ui.components.TacticalSwitchRow
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
 import java.text.SimpleDateFormat
@@ -223,6 +227,10 @@ fun ShieldDefenseScreen(
                                 title = "Enable Encrypted DoH Forwarding",
                                 subtitle = "Prevents ISP DNS hijacking and eavesdropping without Google dependencies",
                                 checked = prefs.dohEnabled,
+                                leftLabel = "PLAIN",
+                                rightLabel = "SECURED",
+                                leftHint = "Plain ISP DNS (Open) · Click to encrypt via DoH",
+                                rightHint = "DoH Encrypted (Secured) · Click for plain DNS",
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(dohEnabled = it) } }
                             )
                             Spacer(Modifier.height(6.dp))
@@ -390,14 +398,31 @@ fun ShieldDefenseScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(rule.domain, style = MonoTelemetryStyle)
                                     Text(
-                                        text = if (rule.isAllowException) "ALLOW EXCEPTION" else rule.category,
+                                        text = when {
+                                            rule.isAllowException && rule.isEnabled -> "ALLOW RULE ACTIVE · Click OFF to pause"
+                                            rule.isAllowException -> "ALLOW RULE PAUSED · Click OPEN to enable"
+                                            rule.isEnabled -> "${rule.category} · BLOCKED (Secured)"
+                                            else -> "${rule.category} · PAUSED (Open)"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (rule.isAllowException) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = when {
+                                            rule.isAllowException && rule.isEnabled -> tactical.safe
+                                            rule.isEnabled -> tactical.threat
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
                                 }
-                                Switch(
-                                    checked = rule.isEnabled,
-                                    onCheckedChange = { onToggleDnsRule(rule, it) }
+                                Spacer(Modifier.width(8.dp))
+                                DualStatePillToggle(
+                                    isRightSelected = rule.isEnabled,
+                                    leftLabel = "OFF",
+                                    rightLabel = if (rule.isAllowException) "OPEN" else "BLOCKED",
+                                    leftColor = tactical.warning,
+                                    rightColor = if (rule.isAllowException) tactical.safe else tactical.threat,
+                                    leftIcon = Icons.Filled.LockOpen,
+                                    rightIcon = Icons.Filled.Lock,
+                                    hoverActionText = if (rule.isEnabled) "${rule.domain} rule active — Click to turn OFF" else "${rule.domain} rule OFF — Click to activate",
+                                    onToggle = { onToggleDnsRule(rule, it) }
                                 )
                                 if (rule.isUserCustom) {
                                     IconButton(onClick = { onDeleteDnsRule(rule.domain) }) {
@@ -507,9 +532,17 @@ fun ShieldDefenseScreen(
                                         )
                                     }
                                     if (matchingRule != null) {
-                                        Switch(
-                                            checked = !matchingRule.allowLanNearby,
-                                            onCheckedChange = { block ->
+                                        Spacer(Modifier.width(6.dp))
+                                        DualStatePillToggle(
+                                            isRightSelected = !matchingRule.allowLanNearby,
+                                            leftLabel = "OPEN",
+                                            rightLabel = "BLOCKED",
+                                            leftColor = tactical.warning,
+                                            rightColor = tactical.safe,
+                                            leftIcon = Icons.Filled.LockOpen,
+                                            rightIcon = Icons.Filled.Lock,
+                                            hoverActionText = if (matchingRule.allowLanNearby) "Nearby is OPEN for ${auditApp.appName} — Click to block" else "Nearby is BLOCKED (Secured) for ${auditApp.appName} — Click to open",
+                                            onToggle = { block ->
                                                 onUpdateAppRule(matchingRule.copy(allowLanNearby = !block))
                                             }
                                         )
@@ -546,15 +579,22 @@ fun ShieldDefenseScreen(
                                 checked = prefs.ddosProtectionEnabled,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(ddosProtectionEnabled = it) } }
                             )
+                            var sliderPps by remember(prefs.ddosPpsThreshold) {
+                                mutableFloatStateOf(prefs.ddosPpsThreshold.toFloat())
+                            }
                             Text(
-                                text = "Flood Threshold: ${prefs.ddosPpsThreshold} packets / sec",
+                                text = "Flood Threshold: ${sliderPps.toInt()} packets / sec",
                                 style = MonoTelemetryStyle,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Slider(
-                                value = prefs.ddosPpsThreshold.toFloat(),
-                                onValueChange = { value ->
-                                    onUpdatePrefs { p -> p.copy(ddosPpsThreshold = value.toInt()) }
+                                value = sliderPps,
+                                onValueChange = { value -> sliderPps = value },
+                                onValueChangeFinished = {
+                                    val committed = sliderPps.toInt()
+                                    if (committed != prefs.ddosPpsThreshold) {
+                                        onUpdatePrefs { p -> p.copy(ddosPpsThreshold = committed) }
+                                    }
                                 },
                                 valueRange = 40f..500f,
                                 steps = 22
@@ -581,6 +621,10 @@ fun ShieldDefenseScreen(
                                 title = "Captive Portal Login Bypass",
                                 subtitle = "Permits hotel/airport Wi-Fi sign-in portals without disabling shield",
                                 checked = prefs.captivePortalBypass,
+                                leftLabel = "BLOCKED",
+                                rightLabel = "OPEN",
+                                leftHint = "Portals BLOCKED (Strict) · Click to allow login",
+                                rightHint = "Portals OPEN for sign-in · Click to block",
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(captivePortalBypass = it) } }
                             )
                         }
@@ -792,19 +836,23 @@ private fun ShieldSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    leftLabel: String = "OPEN",
+    rightLabel: String = "BLOCKED",
+    leftHint: String = "Currently OPEN (Unprotected) · Click to block",
+    rightHint: String = "Currently BLOCKED (Secured) · Click to open",
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.width(10.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+    val tactical = LocalTacticalColors.current
+    TacticalSwitchRow(
+        title = title,
+        subtitle = subtitle,
+        isRightSelected = checked,
+        leftLabel = leftLabel,
+        rightLabel = rightLabel,
+        leftColor = tactical.warning,
+        rightColor = tactical.safe,
+        leftStatusHint = leftHint,
+        rightStatusHint = rightHint,
+        onToggle = onCheckedChange
+    )
 }

@@ -52,12 +52,17 @@ class RuleEvaluator {
         net: ActiveNetworkState,
         hourOfDay: Int = currentHour()
     ): Pair<Boolean, String> {
-        // 1. Lockdown Kill-Switch
+        // 1. Lockdown Kill-Switch (overrides even Apply Rules OFF unless explicitly whitelisted)
         if (prefs.isLockdownMode && !rule.bypassLockdown) {
             return true to "Lockdown Kill-Switch active"
         }
 
-        // 2. Scheduled Night Lockdown (blocks background & screen-off unless whitelisted)
+        // 2. NetGuard-style "Apply rules and conditions" master toggle
+        if (!rule.applyRules) {
+            return false to "Apply Rules OFF (bypassing firewall)"
+        }
+
+        // 3. Scheduled Night Lockdown (blocks background & screen-off unless whitelisted)
         val execState = resolveExecutionState(rule.packageName, net)
         if (isNightScheduleActive(prefs, hourOfDay) &&
             !rule.bypassLockdown &&
@@ -66,7 +71,7 @@ class RuleEvaluator {
             return true to "Night Schedule Guard (${prefs.nightStartHour}:00-${prefs.nightEndHour}:00)"
         }
 
-        // 3. Posture Zero-Trust for unconfigured apps
+        // 4. Posture Zero-Trust for unconfigured apps
         if (prefs.posture == FirewallPosture.ZERO_TRUST && !rule.isCustomConfigured) {
             return true to "Zero-Trust default block"
         }
@@ -139,6 +144,7 @@ class RuleEvaluator {
         endpoints: List<EndpointRuleEntity>,
         dnsBlocklist: List<DnsBlocklistEntity>,
         reverseMappedDomain: String = "",
+        reversePtrHost: String = "",
         nowMs: Long = System.currentTimeMillis(),
         hourOfDay: Int = currentHour()
     ): EvaluationResult {
@@ -150,6 +156,15 @@ class RuleEvaluator {
             return EvaluationResult(
                 decision = PacketDecision.LOCKDOWN_BLOCKED,
                 reason = "Lockdown Kill-Switch active",
+                executionState = execState
+            )
+        }
+
+        // 1b. NetGuard-style Apply Rules OFF -> bypass all firewall conditions
+        if (rule != null && !rule.applyRules) {
+            return EvaluationResult(
+                decision = PacketDecision.ALLOWED,
+                reason = "Apply Rules OFF (bypassing firewall)",
                 executionState = execState
             )
         }
@@ -208,7 +223,11 @@ class RuleEvaluator {
         }
 
         // 4. Protocol Hardening Guards (Cleartext HTTP, DNS Bypass DoT/53, Dangerous Ports)
-        if (prefs.blockPlaintextHttp && packet.protocolNumber == 6 && packet.destPort == 80) {
+        if (prefs.blockPlaintextHttp &&
+            packet.protocolNumber == 6 &&
+            packet.destPort == 80 &&
+            !(net.isCaptivePortal && prefs.captivePortalBypass)
+        ) {
             return EvaluationResult(
                 decision = PacketDecision.PORT_HARDENING_BLOCKED,
                 reason = "Cleartext HTTP (port 80) blocked",
@@ -254,14 +273,23 @@ class RuleEvaluator {
             }
         }
 
-        // 6. Per-App Endpoint Overrides (Domain, exact IP, or CIDR range)
+        // 6. Per-App Endpoint Overrides (Solved Domain, Reverse PTR Host, exact IP, or CIDR range)
+        // Prioritize exact-port matches over wildcard (port == 0), then most recently created rule
         val domain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
-        val matchingEndpoint = endpoints.firstOrNull { ep ->
-            ep.packageName == pkgName &&
-                (ep.port == 0 || ep.port == packet.destPort) &&
-                (PacketInspector.matchesIpOrCidr(packet.destIp, ep.hostOrIp) ||
-                    (domain.isNotBlank() && (domain == ep.hostOrIp || domain.endsWith(".${ep.hostOrIp}"))))
-        }
+        val matchingEndpoint = endpoints
+            .filter { ep ->
+                ep.packageName == pkgName &&
+                    (ep.port == 0 || ep.port == packet.destPort) &&
+                    (PacketInspector.matchesIpOrCidr(packet.destIp, ep.hostOrIp) ||
+                        (domain.isNotBlank() && (domain == ep.hostOrIp || domain.endsWith(".${ep.hostOrIp}"))) ||
+                        (reversePtrHost.isNotBlank() && (reversePtrHost == ep.hostOrIp || reversePtrHost.endsWith(".${ep.hostOrIp}"))))
+            }
+            .sortedWith(
+                compareByDescending<EndpointRuleEntity> { it.port == packet.destPort && it.port > 0 }
+                    .thenByDescending { it.createdAtMs }
+                    .thenByDescending { it.id }
+            )
+            .firstOrNull()
         if (matchingEndpoint != null) {
             when (runCatching { EndpointAction.valueOf(matchingEndpoint.action) }.getOrNull()) {
                 EndpointAction.ALLOW -> return EvaluationResult(
@@ -286,7 +314,12 @@ class RuleEvaluator {
         }
 
         // 7. Foreground vs. Background Tracker & DNS/CIDR Sinkhole Filter
-        val match = findMatchingBlocklistRule(domain, packet.destIp, dnsBlocklist, prefs)
+        val match = findMatchingBlocklistRule(
+            domain = domain.ifBlank { reversePtrHost },
+            destIp = packet.destIp,
+            blocklist = dnsBlocklist,
+            prefs = prefs
+        )
         if (match != null && !match.isAllowException) {
             val isTrackerCategory = match.category == BlocklistCategory.TRACKERS.name ||
                 match.category == BlocklistCategory.TELEMETRY.name ||
@@ -317,6 +350,20 @@ class RuleEvaluator {
                     threatCategory = if (match.category == BlocklistCategory.MALWARE.name) "MALWARE_DNS" else null
                 )
             }
+        }
+
+        // 7b. Shannon-Entropy DNS Tunneling / DGA Exfiltration Detector
+        if (match?.isAllowException != true &&
+            packet.dnsQueryDomain.isNotBlank() &&
+            (prefs.ddosProtectionEnabled || prefs.posture == FirewallPosture.ZERO_TRUST) &&
+            PacketInspector.isSuspiciousDnsTunnel(packet.dnsQueryDomain)
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.SINKHOLED,
+                reason = "High-entropy DNS tunnel / exfiltration blocked: ${packet.dnsQueryDomain}",
+                executionState = execState,
+                threatCategory = "DNS_TUNNEL"
+            )
         }
 
         // 8. Per-App Multi-SIM / 2G-5G / Wi-Fi / Other / Screen-Off / BG Matrix

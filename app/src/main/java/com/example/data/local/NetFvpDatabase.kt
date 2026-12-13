@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.BlocklistCategory
 
 @Database(
@@ -14,7 +16,7 @@ import com.example.data.model.BlocklistCategory
         ThreatEventEntity::class,
         DnsBlocklistEntity::class
     ],
-    version = 1,
+    version = 3,
     exportSchema = false
 )
 abstract class NetFvpDatabase : RoomDatabase() {
@@ -28,6 +30,13 @@ abstract class NetFvpDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: NetFvpDatabase? = null
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_connection_logs_destIp` ON `connection_logs` (`destIp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_connection_logs_decision` ON `connection_logs` (`decision`)")
+            }
+        }
+
         fun getInstance(context: Context): NetFvpDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -35,6 +44,7 @@ abstract class NetFvpDatabase : RoomDatabase() {
                     NetFvpDatabase::class.java,
                     "net_fvp_super.db"
                 )
+                    .addMigrations(MIGRATION_2_3)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

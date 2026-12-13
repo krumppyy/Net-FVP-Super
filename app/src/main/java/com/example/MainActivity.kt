@@ -42,13 +42,16 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -66,6 +69,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.FirewallViewModel
+import com.example.ui.components.LockdownWhitelistSheet
 import com.example.ui.components.PinVaultGate
 import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.DashboardScreen
@@ -110,32 +114,9 @@ class MainActivity : ComponentActivity() {
 fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
     val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val isVpnRunning by viewModel.isVpnRunning.collectAsStateWithLifecycle()
-    val activeNetwork by viewModel.activeNetwork.collectAsStateWithLifecycle()
-    val currentPps by viewModel.currentPps.collectAsStateWithLifecycle()
-    val throughputHistory by viewModel.throughputHistory.collectAsStateWithLifecycle()
-    val appRules by viewModel.appRules.collectAsStateWithLifecycle()
-    val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
-    val threats by viewModel.threats.collectAsStateWithLifecycle()
-    val dnsBlocklist by viewModel.dnsBlocklist.collectAsStateWithLifecycle()
-    val nearbyAuditApps by viewModel.nearbyAuditApps.collectAsStateWithLifecycle()
-    val blockedTotal by viewModel.blockedTotal.collectAsStateWithLifecycle()
-    val bgTrackersBlocked by viewModel.bgTrackersBlocked.collectAsStateWithLifecycle()
-    val fgTrackersBlocked by viewModel.fgTrackersBlocked.collectAsStateWithLifecycle()
-    val nearbyBlocked by viewModel.nearbyBlocked.collectAsStateWithLifecycle()
-    val activeThreatCount by viewModel.activeThreatCount.collectAsStateWithLifecycle()
-    val isSyncingApps by viewModel.isSyncingApps.collectAsStateWithLifecycle()
+    val isPreferencesLoaded by viewModel.isPreferencesLoaded.collectAsStateWithLifecycle()
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
-    val antiKillState by viewModel.antiKillState.collectAsStateWithLifecycle()
-    val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
-    val dnsSelfTestResult by viewModel.dnsSelfTestResult.collectAsStateWithLifecycle()
-    val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
-
-    val topDataApps = remember(appRules) {
-        appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
-            .sortedByDescending { it.bytesRx + it.bytesTx }
-            .take(4)
-    }
+    var showLockdownSheet by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -203,7 +184,7 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
     ) { uri -> uri?.let { viewModel.exportPcap(it) } }
 
     val requestStartOrStopVpn: () -> Unit = {
-        if (isVpnRunning) {
+        if (viewModel.isVpnRunning.value) {
             viewModel.stopFirewall()
         } else {
             val prepareIntent = VpnService.prepare(context)
@@ -243,6 +224,14 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
         themeOption = prefs.theme,
         dynamicMaterialYou = prefs.dynamicMaterialYou
     ) {
+        if (!isPreferencesLoaded) {
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize()
+            ) {}
+            return@NetFvpSuperTheme
+        }
+
         if (prefs.pinVaultEnabled && !isVaultUnlocked) {
             PinVaultGate(onVerifyPin = { viewModel.unlockVault(it) })
             return@NetFvpSuperTheme
@@ -347,11 +336,38 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                 .widthIn(max = 760.dp)
                         ) {
                             composable(ROUTE_DASHBOARD) {
+                                val isVpnRunning by viewModel.isVpnRunning.collectAsStateWithLifecycle()
+                                val activeNetwork by viewModel.activeNetwork.collectAsStateWithLifecycle()
+                                val antiKillState by viewModel.antiKillState.collectAsStateWithLifecycle()
+                                val dnsTelemetry by viewModel.dnsTelemetry.collectAsStateWithLifecycle()
+                                val currentPps by viewModel.currentPps.collectAsStateWithLifecycle()
+                                val throughputHistory by viewModel.throughputHistory.collectAsStateWithLifecycle()
+                                val blockedTotal by viewModel.blockedTotal.collectAsStateWithLifecycle()
+                                val bgTrackersBlocked by viewModel.bgTrackersBlocked.collectAsStateWithLifecycle()
+                                val fgTrackersBlocked by viewModel.fgTrackersBlocked.collectAsStateWithLifecycle()
+                                val nearbyBlocked by viewModel.nearbyBlocked.collectAsStateWithLifecycle()
+                                val activeThreatCount by viewModel.activeThreatCount.collectAsStateWithLifecycle()
+                                val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+                                val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
+
+                                val topDataApps = remember(appRules) {
+                                    appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
+                                        .sortedByDescending { it.bytesRx + it.bytesTx }
+                                        .take(4)
+                                }
+                                val lockdownAllowedCount = remember(appRules) {
+                                    appRules.count { it.bypassLockdown }
+                                }
+                                val blockedAppsCount = remember(appRules) {
+                                    appRules.count { it.isAnyNetworkBlocked }
+                                }
+
                                 DashboardScreen(
                                     isVpnRunning = isVpnRunning,
                                     prefs = prefs,
                                     activeNetwork = activeNetwork,
                                     antiKillState = antiKillState,
+                                    dnsTelemetry = dnsTelemetry,
                                     currentPps = currentPps,
                                     throughputHistory = throughputHistory,
                                     blockedTotal = blockedTotal,
@@ -359,12 +375,14 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     fgTrackersBlocked = fgTrackersBlocked,
                                     nearbyBlocked = nearbyBlocked,
                                     activeThreats = activeThreatCount,
-                                    blockedAppsCount = appRules.count { it.isAnyNetworkBlocked },
+                                    blockedAppsCount = blockedAppsCount,
                                     totalAppsCount = appRules.size,
+                                    lockdownAllowedCount = lockdownAllowedCount,
                                     topDataApps = topDataApps,
                                     permissionReadiness = permissionReadiness,
                                     onToggleShield = requestStartOrStopVpn,
                                     onToggleLockdown = { viewModel.toggleLockdownMode() },
+                                    onOpenLockdownManager = { showLockdownSheet = true },
                                     onToggleNearbyGlobal = {
                                         viewModel.updatePreferences {
                                             it.copy(blockNearbyLanGlobal = !it.blockNearbyLanGlobal)
@@ -395,13 +413,24 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                             }
 
                             composable(ROUTE_APPS) {
+                                val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+                                val isSyncingApps by viewModel.isSyncingApps.collectAsStateWithLifecycle()
+                                val activeNetwork by viewModel.activeNetwork.collectAsStateWithLifecycle()
+                                val hostResolutionReports by viewModel.hostResolutionReports.collectAsStateWithLifecycle()
+
                                 AppsFirewallScreen(
                                     rules = appRules,
                                     isSyncing = isSyncingApps,
+                                    isLockdownMode = prefs.isLockdownMode,
                                     foregroundPackage = activeNetwork.foregroundPackage,
                                     activeNetworkBadge = activeNetwork.badgeLabel,
+                                    hostResolutionReports = hostResolutionReports,
                                     evaluateLiveAppStatus = { viewModel.evaluateLiveAppStatus(it) },
                                     onUpdateRule = { viewModel.updateAppRule(it) },
+                                    onSetApplyRules = { pkg, apply -> viewModel.setApplyRules(pkg, apply) },
+                                    onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
+                                    onResetAppRules = { pkg -> viewModel.resetSingleAppRules(pkg) },
+                                    onOpenLockdownManager = { showLockdownSheet = true },
                                     onBulkBlockSystem = { viewModel.bulkBlockSystemApps() },
                                     onBulkForegroundOnly = { viewModel.bulkForegroundOnlyUserApps() },
                                     onBulkResetAll = { viewModel.bulkResetAllAllow() },
@@ -411,14 +440,26 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     onAddEndpointRule = { pkg, host, port, act ->
                                         viewModel.upsertEndpointRule(pkg, host, port, act)
                                     },
-                                    onDeleteEndpointRule = { viewModel.deleteEndpointRule(it) }
+                                    onDeleteEndpointRule = { viewModel.deleteEndpointRule(it) },
+                                    onBlockDomainGlobally = { domain ->
+                                        viewModel.addCustomDnsRule(domain, false)
+                                    },
+                                    onReResolveConnection = { domain, ip ->
+                                        viewModel.reResolveConnection(domain, ip)
+                                    },
+                                    onClearAppLogs = { pkg -> viewModel.clearLogsForApp(pkg) }
                                 )
                             }
 
                             composable(ROUTE_TRAFFIC) {
+                                val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
+                                val isVpnRunning by viewModel.isVpnRunning.collectAsStateWithLifecycle()
+                                val hostResolutionReports by viewModel.hostResolutionReports.collectAsStateWithLifecycle()
+
                                 TrafficMonitorScreen(
                                     logs = recentLogs,
                                     isVpnRunning = isVpnRunning,
+                                    hostResolutionReports = hostResolutionReports,
                                     onExportPcap = {
                                         exportPcapLauncher.launch("net_fvp_capture_${System.currentTimeMillis()}.pcap")
                                     },
@@ -432,11 +473,24 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                                     onAddAppEndpointRule = { pkg, host, port, act ->
                                         viewModel.upsertEndpointRule(pkg, host, port, act)
                                     },
+                                    onReResolveConnection = { domain, ip ->
+                                        viewModel.reResolveConnection(domain, ip)
+                                    },
                                     onCopiedNotice = { viewModel.emitMessage(it) }
                                 )
                             }
 
                             composable(ROUTE_SHIELD) {
+                                val dnsBlocklist by viewModel.dnsBlocklist.collectAsStateWithLifecycle()
+                                val threats by viewModel.threats.collectAsStateWithLifecycle()
+                                val nearbyAuditApps by viewModel.nearbyAuditApps.collectAsStateWithLifecycle()
+                                val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+                                val bgTrackersBlocked by viewModel.bgTrackersBlocked.collectAsStateWithLifecycle()
+                                val fgTrackersBlocked by viewModel.fgTrackersBlocked.collectAsStateWithLifecycle()
+                                val nearbyBlocked by viewModel.nearbyBlocked.collectAsStateWithLifecycle()
+                                val dnsSelfTestResult by viewModel.dnsSelfTestResult.collectAsStateWithLifecycle()
+                                val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
+
                                 ShieldDefenseScreen(
                                     prefs = prefs,
                                     dnsRules = dnsBlocklist,
@@ -461,6 +515,9 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                             }
 
                             composable(ROUTE_SETTINGS) {
+                                val antiKillState by viewModel.antiKillState.collectAsStateWithLifecycle()
+                                val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
+
                                 SettingsAndThemesScreen(
                                     prefs = prefs,
                                     antiKillState = antiKillState,
@@ -485,6 +542,18 @@ fun NetFvpSuperAppRoot(viewModel: FirewallViewModel = viewModel()) {
                         }
                     }
                 }
+            }
+
+            if (showLockdownSheet) {
+                val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+                LockdownWhitelistSheet(
+                    isLockdownActive = prefs.isLockdownMode,
+                    rules = appRules,
+                    onToggleLockdownMode = { viewModel.toggleLockdownMode() },
+                    onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
+                    onClearAllLockdownWhitelist = { viewModel.clearAllLockdownWhitelist() },
+                    onDismiss = { showLockdownSheet = false }
+                )
             }
         }
     }

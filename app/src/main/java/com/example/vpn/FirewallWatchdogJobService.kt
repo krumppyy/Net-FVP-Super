@@ -10,6 +10,7 @@ import android.net.VpnService
 import com.example.NetFvpApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -19,14 +20,16 @@ import kotlinx.coroutines.launch
  * If another app, task cleaner, or OOM killer terminates the VPN process while armed,
  * this watchdog resurrects NetFvpVpnService automatically. Combined with Android's
  * Always-On + "Block connections without VPN" kernel lockdown, zero packets leak even
- * for a single nanosecond during recovery.
+ * for a single yoctosecond during recovery.
  */
 class FirewallWatchdogJobService : JobService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeJob: Job? = null
 
     override fun onStartJob(params: JobParameters?): Boolean {
-        scope.launch {
+        activeJob?.cancel()
+        activeJob = scope.launch {
             try {
                 val app = applicationContext as? NetFvpApp
                 if (app != null) {
@@ -46,8 +49,14 @@ class FirewallWatchdogJobService : JobService() {
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
-        scope.cancel()
+        activeJob?.cancel()
+        activeJob = null
         return true
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     companion object {

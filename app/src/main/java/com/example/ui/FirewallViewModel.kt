@@ -24,13 +24,16 @@ import com.example.data.model.EndpointAction
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.HostResolutionReport
 import com.example.data.model.NearbyAuditApp
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
 import com.example.vpn.AntiKillRuntimeState
+import com.example.vpn.DnsEngineTelemetry
 import com.example.vpn.FirewallRuntimeHub
 import com.example.vpn.NetworkAndAppMonitor
 import com.example.vpn.RuleEvaluator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,8 +42,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PermissionReadinessState(
     val hasPhoneState: Boolean = false,
@@ -56,14 +61,20 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val prefsRepo = app.preferencesRepository
     private val ruleEvaluator = RuleEvaluator()
 
-    val preferences: StateFlow<FirewallPreferences> = prefsRepo.preferencesFlow.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        FirewallPreferences()
-    )
+    private val _isPreferencesLoaded = MutableStateFlow(false)
+    val isPreferencesLoaded: StateFlow<Boolean> = _isPreferencesLoaded.asStateFlow()
+
+    val preferences: StateFlow<FirewallPreferences> = prefsRepo.preferencesFlow
+        .onEach { _isPreferencesLoaded.value = true }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            FirewallPreferences()
+        )
 
     val isVpnRunning: StateFlow<Boolean> = FirewallRuntimeHub.isVpnRunning
     val antiKillState: StateFlow<AntiKillRuntimeState> = FirewallRuntimeHub.antiKillState
+    val dnsTelemetry: StateFlow<DnsEngineTelemetry> = FirewallRuntimeHub.dnsTelemetry
     val activeNetwork: StateFlow<ActiveNetworkState> = FirewallRuntimeHub.activeNetwork
     val currentPps: StateFlow<Int> = FirewallRuntimeHub.currentPps
     val throughputHistory: StateFlow<List<ThroughputPoint>> = FirewallRuntimeHub.throughputHistory
@@ -134,6 +145,9 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _isRunningSelfTest = MutableStateFlow(false)
     val isRunningSelfTest: StateFlow<Boolean> = _isRunningSelfTest.asStateFlow()
 
+    private val _hostResolutionReports = MutableStateFlow<Map<String, HostResolutionReport>>(emptyMap())
+    val hostResolutionReports: StateFlow<Map<String, HostResolutionReport>> = _hostResolutionReports.asStateFlow()
+
     private val _isVaultUnlocked = MutableStateFlow(false)
     val isVaultUnlocked: StateFlow<Boolean> = _isVaultUnlocked.asStateFlow()
 
@@ -144,8 +158,11 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
     private var previewMonitor: NetworkAndAppMonitor? = null
+    @Volatile
+    private var lastResumeRefreshMs: Long = 0L
 
     init {
+        lastResumeRefreshMs = System.currentTimeMillis()
         previewMonitor = NetworkAndAppMonitor(
             context = app,
             onStateChanged = { state ->
@@ -156,9 +173,8 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             onWifiAnomalyDetected = { _, _ -> }
         ).also { it.start(viewModelScope) }
 
-        refreshPermissionState()
-
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshPermissionStateOffMain()
             _isSyncingApps.value = true
             _nearbyAuditApps.value = repository.initializeSeedAndSyncApps()
             _isSyncingApps.value = false
@@ -171,14 +187,17 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshOnResume() {
-        refreshPermissionState()
-        previewMonitor?.refreshNetworkState()
-        viewModelScope.launch {
+        val now = System.currentTimeMillis()
+        if (now - lastResumeRefreshMs < 1500L) return
+        lastResumeRefreshMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshPermissionStateOffMain()
+            previewMonitor?.refreshNetworkState()
             repository.refreshTrafficStatsOnly()
         }
     }
 
-    private fun refreshPermissionState() {
+    private fun refreshPermissionStateOffMain() {
         val hasPhone = ContextCompat.checkSelfPermission(
             app,
             Manifest.permission.READ_PHONE_STATE
@@ -214,8 +233,10 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             _isSyncingApps.value = true
             _nearbyAuditApps.value = repository.syncInstalledAppsAndAuditNearby()
-            previewMonitor?.refreshNetworkState()
-            refreshPermissionState()
+            withContext(Dispatchers.IO) {
+                previewMonitor?.refreshNetworkState()
+                refreshPermissionStateOffMain()
+            }
             _isSyncingApps.value = false
             emitMessage("Synced installed apps & Nearby permissions")
         }
@@ -277,7 +298,7 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setTheme(theme: AppThemeOption) {
-        updatePreferences { it.copy(theme = theme) }
+        updatePreferences { it.copy(theme = theme, dynamicMaterialYou = false) }
     }
 
     fun setDohProvider(provider: DohProvider, customUrl: String = preferences.value.customDohUrl) {
@@ -319,6 +340,61 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             repository.deleteEndpointRule(id)
             FirewallRuntimeHub.reloadVpnRules(app)
+        }
+    }
+
+    fun setLockdownBypass(packageName: String, allowInLockdown: Boolean) {
+        viewModelScope.launch {
+            repository.setLockdownBypass(packageName, allowInLockdown)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (allowInLockdown) "Added to Lockdown Whitelist"
+                else "Removed from Lockdown Whitelist"
+            )
+        }
+    }
+
+    fun clearAllLockdownWhitelist() {
+        viewModelScope.launch {
+            repository.clearAllLockdownWhitelist()
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Cleared all Lockdown whitelist exceptions")
+        }
+    }
+
+    fun setApplyRules(packageName: String, apply: Boolean) {
+        viewModelScope.launch {
+            repository.setApplyRules(packageName, apply)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (apply) "Firewall rules & conditions applied"
+                else "Firewall bypassed for app (Apply Rules OFF)"
+            )
+        }
+    }
+
+    fun resetSingleAppRules(packageName: String) {
+        viewModelScope.launch {
+            repository.resetSingleAppRules(packageName)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("App rules reset to default")
+        }
+    }
+
+    fun clearLogsForApp(packageName: String) {
+        viewModelScope.launch {
+            repository.clearLogsForApp(packageName)
+            emitMessage("Cleared connection log for app")
+        }
+    }
+
+    fun reResolveConnection(domain: String, destIp: String) {
+        val key = domain.ifBlank { destIp }
+        if (key.isBlank()) return
+        viewModelScope.launch {
+            val report = repository.reResolveHostOrIp(domain, destIp)
+            _hostResolutionReports.value = _hostResolutionReports.value + (key to report)
+            emitMessage(report.summary)
         }
     }
 

@@ -69,61 +69,62 @@ class PreferencesRepository(private val context: Context) {
         val PIN_HASH = stringPreferencesKey("pin_hash")
     }
 
-    val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data.map { prefs ->
-        FirewallPreferences(
-            isFirewallEnabled = prefs[Keys.FIREWALL_ENABLED] ?: false,
-            isLockdownMode = prefs[Keys.LOCKDOWN_MODE] ?: false,
-            engineMode = prefs[Keys.ENGINE_MODE]?.let { runCatching { EngineMode.valueOf(it) }.getOrNull() }
-                ?: EngineMode.HYBRID_TUN,
-            posture = prefs[Keys.POSTURE]?.let { runCatching { FirewallPosture.valueOf(it) }.getOrNull() }
-                ?: FirewallPosture.SMART_ALLOWLIST,
-            activeProfile = prefs[Keys.ACTIVE_PROFILE]?.let { runCatching { TacticalProfile.valueOf(it) }.getOrNull() }
-                ?: TacticalProfile.BALANCED,
-            autoStartOnBoot = prefs[Keys.AUTO_START_BOOT] ?: true,
-            ipv6LeakProtection = prefs[Keys.IPV6_LEAK_GUARD] ?: true,
-            captivePortalBypass = prefs[Keys.CAPTIVE_PORTAL_BYPASS] ?: true,
-            blockBackgroundTrackersGlobal = prefs[Keys.BLOCK_BG_TRACKERS] ?: true,
-            blockForegroundTrackersGlobal = prefs[Keys.BLOCK_FG_TRACKERS] ?: false,
-            blockNearbyLanGlobal = prefs[Keys.BLOCK_NEARBY_LAN] ?: true,
-            blockMdns = prefs[Keys.BLOCK_MDNS] ?: true,
-            blockSsdpUpnp = prefs[Keys.BLOCK_SSDP] ?: true,
-            blockNetbiosLlmnr = prefs[Keys.BLOCK_NETBIOS] ?: true,
-            blockCastDiscovery = prefs[Keys.BLOCK_CAST] ?: false,
-            blockPrivateLanSubnets = prefs[Keys.BLOCK_PRIVATE_LAN] ?: false,
-            blockPlaintextHttp = prefs[Keys.BLOCK_PLAINTEXT_HTTP] ?: false,
-            blockDnsBypassPorts = prefs[Keys.BLOCK_DNS_BYPASS] ?: true,
-            blockDangerousPorts = prefs[Keys.BLOCK_DANGEROUS_PORTS] ?: true,
-            quarantineNewInstalledApps = prefs[Keys.QUARANTINE_NEW_APPS] ?: true,
-            nightScheduleEnabled = prefs[Keys.NIGHT_SCHEDULE_ENABLED] ?: false,
-            nightStartHour = prefs[Keys.NIGHT_START_HOUR] ?: 23,
-            nightEndHour = prefs[Keys.NIGHT_END_HOUR] ?: 7,
-            ddosProtectionEnabled = prefs[Keys.DDOS_ENABLED] ?: true,
-            ddosPpsThreshold = prefs[Keys.DDOS_PPS] ?: 180,
-            portScanDetectionEnabled = prefs[Keys.PORT_SCAN_ENABLED] ?: true,
-            wifiEvilTwinMonitorEnabled = prefs[Keys.WIFI_EVIL_TWIN] ?: true,
-            dohEnabled = prefs[Keys.DOH_ENABLED] ?: true,
-            dohProvider = prefs[Keys.DOH_PROVIDER]?.let { runCatching { DohProvider.valueOf(it) }.getOrNull() }
-                ?: DohProvider.CLOUDFLARE,
-            customDohUrl = prefs[Keys.CUSTOM_DOH_URL] ?: "",
-            categoryTrackersEnabled = prefs[Keys.CAT_TRACKERS] ?: true,
-            categoryTelemetryEnabled = prefs[Keys.CAT_TELEMETRY] ?: true,
-            categoryAdsEnabled = prefs[Keys.CAT_ADS] ?: true,
-            categoryMalwareEnabled = prefs[Keys.CAT_MALWARE] ?: true,
-            categoryCryptoEnabled = prefs[Keys.CAT_CRYPTO] ?: true,
-            theme = prefs[Keys.THEME]?.let { runCatching { AppThemeOption.valueOf(it) }.getOrNull() }
-                ?: AppThemeOption.OBSIDIAN_CYBER,
-            dynamicMaterialYou = prefs[Keys.DYNAMIC_MATERIAL_YOU] ?: false,
-            pinVaultEnabled = prefs[Keys.PIN_ENABLED] ?: false,
-            pinSalt = prefs[Keys.PIN_SALT] ?: "",
-            pinHash = prefs[Keys.PIN_HASH] ?: ""
-        )
-    }
+    val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data.map(::mapPreferences)
+
+    private fun mapPreferences(prefs: Preferences): FirewallPreferences = FirewallPreferences(
+        isFirewallEnabled = prefs[Keys.FIREWALL_ENABLED] ?: false,
+        isLockdownMode = prefs[Keys.LOCKDOWN_MODE] ?: false,
+        engineMode = prefs[Keys.ENGINE_MODE]?.let { runCatching { EngineMode.valueOf(it) }.getOrNull() }
+            ?: EngineMode.HYBRID_TUN,
+        posture = prefs[Keys.POSTURE]?.let { runCatching { FirewallPosture.valueOf(it) }.getOrNull() }
+            ?: FirewallPosture.SMART_ALLOWLIST,
+        activeProfile = prefs[Keys.ACTIVE_PROFILE]?.let { runCatching { TacticalProfile.valueOf(it) }.getOrNull() }
+            ?: TacticalProfile.BALANCED,
+        autoStartOnBoot = prefs[Keys.AUTO_START_BOOT] ?: true,
+        ipv6LeakProtection = prefs[Keys.IPV6_LEAK_GUARD] ?: true,
+        captivePortalBypass = prefs[Keys.CAPTIVE_PORTAL_BYPASS] ?: true,
+        blockBackgroundTrackersGlobal = prefs[Keys.BLOCK_BG_TRACKERS] ?: true,
+        blockForegroundTrackersGlobal = prefs[Keys.BLOCK_FG_TRACKERS] ?: false,
+        blockNearbyLanGlobal = prefs[Keys.BLOCK_NEARBY_LAN] ?: true,
+        blockMdns = prefs[Keys.BLOCK_MDNS] ?: true,
+        blockSsdpUpnp = prefs[Keys.BLOCK_SSDP] ?: true,
+        blockNetbiosLlmnr = prefs[Keys.BLOCK_NETBIOS] ?: true,
+        blockCastDiscovery = prefs[Keys.BLOCK_CAST] ?: false,
+        blockPrivateLanSubnets = prefs[Keys.BLOCK_PRIVATE_LAN] ?: false,
+        blockPlaintextHttp = prefs[Keys.BLOCK_PLAINTEXT_HTTP] ?: false,
+        blockDnsBypassPorts = prefs[Keys.BLOCK_DNS_BYPASS] ?: true,
+        blockDangerousPorts = prefs[Keys.BLOCK_DANGEROUS_PORTS] ?: true,
+        quarantineNewInstalledApps = prefs[Keys.QUARANTINE_NEW_APPS] ?: true,
+        nightScheduleEnabled = prefs[Keys.NIGHT_SCHEDULE_ENABLED] ?: false,
+        nightStartHour = prefs[Keys.NIGHT_START_HOUR] ?: 23,
+        nightEndHour = prefs[Keys.NIGHT_END_HOUR] ?: 7,
+        ddosProtectionEnabled = prefs[Keys.DDOS_ENABLED] ?: true,
+        ddosPpsThreshold = prefs[Keys.DDOS_PPS] ?: 180,
+        portScanDetectionEnabled = prefs[Keys.PORT_SCAN_ENABLED] ?: true,
+        wifiEvilTwinMonitorEnabled = prefs[Keys.WIFI_EVIL_TWIN] ?: true,
+        dohEnabled = prefs[Keys.DOH_ENABLED] ?: true,
+        dohProvider = prefs[Keys.DOH_PROVIDER]?.let { runCatching { DohProvider.valueOf(it) }.getOrNull() }
+            ?: DohProvider.CLOUDFLARE,
+        customDohUrl = prefs[Keys.CUSTOM_DOH_URL] ?: "",
+        categoryTrackersEnabled = prefs[Keys.CAT_TRACKERS] ?: true,
+        categoryTelemetryEnabled = prefs[Keys.CAT_TELEMETRY] ?: true,
+        categoryAdsEnabled = prefs[Keys.CAT_ADS] ?: true,
+        categoryMalwareEnabled = prefs[Keys.CAT_MALWARE] ?: true,
+        categoryCryptoEnabled = prefs[Keys.CAT_CRYPTO] ?: true,
+        theme = prefs[Keys.THEME]?.let { runCatching { AppThemeOption.valueOf(it) }.getOrNull() }
+            ?: AppThemeOption.OBSIDIAN_CYBER,
+        dynamicMaterialYou = prefs[Keys.DYNAMIC_MATERIAL_YOU] ?: false,
+        pinVaultEnabled = prefs[Keys.PIN_ENABLED] ?: false,
+        pinSalt = prefs[Keys.PIN_SALT] ?: "",
+        pinHash = prefs[Keys.PIN_HASH] ?: ""
+    )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
 
     suspend fun update(transform: (FirewallPreferences) -> FirewallPreferences) {
-        val updated = transform(getSnapshot())
         context.firewallDataStore.edit { prefs ->
+            val current = mapPreferences(prefs)
+            val updated = transform(current)
             prefs[Keys.FIREWALL_ENABLED] = updated.isFirewallEnabled
             prefs[Keys.LOCKDOWN_MODE] = updated.isLockdownMode
             prefs[Keys.ENGINE_MODE] = updated.engineMode.name

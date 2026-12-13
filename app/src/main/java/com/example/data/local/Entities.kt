@@ -34,8 +34,9 @@ data class AppRuleEntity(
     val allowScreenOff: Boolean = true,
     val blockForegroundTrackers: Boolean = false,
     val blockBackgroundTrackers: Boolean = true,
-    // Local Discovery / Nearby & Lockdown Overrides
+    // Local Discovery / Nearby, NetGuard-style Apply Rules & Lockdown Overrides
     val allowLanNearby: Boolean = true,
+    val applyRules: Boolean = true,
     val bypassLockdown: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
@@ -45,9 +46,9 @@ data class AppRuleEntity(
     val lastUpdatedMs: Long = System.currentTimeMillis()
 ) {
     val isAnyNetworkBlocked: Boolean
-        get() = !allowWifi || !allowSim1 || !allowSim2 || !allowOtherNetwork ||
+        get() = applyRules && (!allowWifi || !allowSim1 || !allowSim2 || !allowOtherNetwork ||
             !allow2G || !allow3G || !allow4G || !allow5G ||
-            !allowForeground || !allowBackground || !allowScreenOff || !allowLanNearby
+            !allowForeground || !allowBackground || !allowScreenOff || !allowLanNearby)
 
     val isAllMobileAllowed: Boolean
         get() = allowSim1 && allowSim2 && allow2G && allow3G && allow4G && allow5G
@@ -68,7 +69,12 @@ data class EndpointRuleEntity(
 
 @Entity(
     tableName = "connection_logs",
-    indices = [Index(value = ["timestampMs"]), Index(value = ["packageName"])]
+    indices = [
+        Index(value = ["timestampMs"]),
+        Index(value = ["packageName"]),
+        Index(value = ["destIp"]),
+        Index(value = ["decision"])
+    ]
 )
 data class ConnectionLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -83,6 +89,8 @@ data class ConnectionLogEntity(
     val destIp: String,
     val destPort: Int,
     val resolvedDomain: String = "",
+    val reverseResolvedHost: String = "",
+    val resolutionSource: String = "",
     val decision: String = PacketDecision.ALLOWED.name,
     val reason: String = "",
     val bytesUp: Long = 0L,

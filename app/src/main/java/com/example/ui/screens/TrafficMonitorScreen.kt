@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.AlertDialog
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ConnectionLogEntity
 import com.example.data.model.EndpointAction
+import com.example.data.model.HostResolutionReport
 import com.example.data.model.PacketDecision
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
@@ -64,6 +66,8 @@ import java.util.Locale
 private enum class TrafficFilter(val label: String) {
     ALL("All"),
     BLOCKED("Blocked"),
+    IPV4("IPv4"),
+    IPV6("IPv6"),
     TRACKERS("Trackers"),
     NEARBY("Nearby/LAN"),
     ALLOWED("Allowed")
@@ -73,11 +77,13 @@ private enum class TrafficFilter(val label: String) {
 fun TrafficMonitorScreen(
     logs: List<ConnectionLogEntity>,
     isVpnRunning: Boolean,
+    hostResolutionReports: Map<String, HostResolutionReport>,
     onExportPcap: () -> Unit,
     onExportJson: () -> Unit,
     onClearLogs: () -> Unit,
     onBlockDomainGlobally: (String) -> Unit,
     onAddAppEndpointRule: (String, String, Int, EndpointAction) -> Unit,
+    onReResolveConnection: (String, String) -> Unit,
     onCopiedNotice: (String) -> Unit
 ) {
     var search by remember { mutableStateOf("") }
@@ -91,11 +97,15 @@ fun TrafficMonitorScreen(
             val matchQuery = search.isBlank() ||
                 log.appName.contains(search, ignoreCase = true) ||
                 log.resolvedDomain.contains(search, ignoreCase = true) ||
+                log.reverseResolvedHost.contains(search, ignoreCase = true) ||
                 log.destIp.contains(search, ignoreCase = true) ||
                 log.protocol.contains(search, ignoreCase = true)
+            val isIpv6 = log.destIp.contains(":")
             val matchFilter = when (filter) {
                 TrafficFilter.ALL -> true
                 TrafficFilter.BLOCKED -> log.decision != PacketDecision.ALLOWED.name
+                TrafficFilter.IPV4 -> !isIpv6
+                TrafficFilter.IPV6 -> isIpv6
                 TrafficFilter.TRACKERS -> log.decision == PacketDecision.BG_TRACKER_BLOCKED.name ||
                     log.decision == PacketDecision.FG_TRACKER_BLOCKED.name ||
                     log.decision == PacketDecision.SINKHOLED.name
@@ -235,22 +245,88 @@ fun TrafficMonitorScreen(
 
     val activeLog = inspectingLog
     if (activeLog != null) {
-        val targetHost = activeLog.resolvedDomain.ifBlank { activeLog.destIp }
+        val targetHost = activeLog.resolvedDomain.ifBlank {
+            activeLog.reverseResolvedHost.ifBlank { activeLog.destIp }
+        }
+        val isIpv6 = activeLog.destIp.contains(":")
+        val reportKey = activeLog.resolvedDomain.ifBlank { activeLog.destIp }
+        val resolutionReport = hostResolutionReports[reportKey] ?: hostResolutionReports[activeLog.destIp]
+        val tactical = LocalTacticalColors.current
+
         AlertDialog(
             onDismissRequest = { inspectingLog = null },
             title = { Text("Packet & Endpoint Inspector") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("App: ${activeLog.appName} (${activeLog.packageName})", style = MaterialTheme.typography.bodyMedium)
-                    Text("State: ${activeLog.executionState} · Link: ${activeLog.transportLabel}", style = MonoTelemetryStyle)
+                    Text(
+                        "Stack: ${if (isIpv6) "IPv6" else "IPv4"} · State: ${activeLog.executionState} · ${activeLog.transportLabel}",
+                        style = MonoTelemetryStyle
+                    )
                     Text("Flow: ${activeLog.protocol} ${activeLog.sourceIp} -> ${activeLog.destIp}:${activeLog.destPort}", style = MonoTelemetryStyle)
                     if (activeLog.resolvedDomain.isNotBlank()) {
-                        Text("Domain / SNI: ${activeLog.resolvedDomain}", style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.primary)
+                        val srcLabel = activeLog.resolutionSource.ifBlank { "DNS/SNI" }
+                        Text(
+                            "Solved ($srcLabel): ${activeLog.resolvedDomain}",
+                            style = MonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (activeLog.reverseResolvedHost.isNotBlank()) {
+                        Text(
+                            "Reverse PTR (rDNS): ${activeLog.reverseResolvedHost}",
+                            style = MonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    if (resolutionReport != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    "LIVE RE-RESOLVE (${resolutionReport.latencyMs}ms)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tactical.safe
+                                )
+                                if (resolutionReport.resolvedIpv4s.isNotEmpty()) {
+                                    Text(
+                                        "IPv4 A: ${resolutionReport.resolvedIpv4s.joinToString(", ")}",
+                                        style = MonoTelemetryStyle
+                                    )
+                                }
+                                if (resolutionReport.resolvedIpv6s.isNotEmpty()) {
+                                    Text(
+                                        "IPv6 AAAA: ${resolutionReport.resolvedIpv6s.joinToString(", ")}",
+                                        style = MonoTelemetryStyle
+                                    )
+                                }
+                                if (resolutionReport.reversePtrHost.isNotBlank()) {
+                                    Text(
+                                        "PTR: ${resolutionReport.reversePtrHost}",
+                                        style = MonoTelemetryStyle
+                                    )
+                                }
+                            }
+                        }
                     }
                     Text("Decision: ${activeLog.decision}", style = MaterialTheme.typography.labelLarge)
                     Text("Reason: ${activeLog.reason}", style = MaterialTheme.typography.bodySmall)
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
+                    FilledTonalButton(
+                        onClick = { onReResolveConnection(activeLog.resolvedDomain, activeLog.destIp) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Re-Resolve IPv4 / IPv6 & PTR")
+                    }
                     Button(
                         onClick = {
                             onAddAppEndpointRule(activeLog.packageName, targetHost, 0, EndpointAction.BLOCK)
@@ -260,7 +336,7 @@ fun TrafficMonitorScreen(
                     ) {
                         Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Block for ${activeLog.appName}")
+                        Text("Lock Connection for ${activeLog.appName}")
                     }
                     FilledTonalButton(
                         onClick = {
@@ -274,7 +350,7 @@ fun TrafficMonitorScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Block in Background Only")
+                        Text("Lock in Background Only")
                     }
                     if (activeLog.resolvedDomain.isNotBlank()) {
                         OutlinedButton(
@@ -323,6 +399,7 @@ private fun TrafficLogCard(
         PacketDecision.RATE_LIMITED, PacketDecision.PORT_HARDENING_BLOCKED, PacketDecision.SCHEDULE_LOCKED -> tactical.warning
         else -> tactical.threat
     }
+    val isIpv6 = log.destIp.contains(":")
     val destination = log.resolvedDomain.ifBlank { "${log.destIp}:${log.destPort}" }
 
     Card(
@@ -352,7 +429,12 @@ private fun TrafficLogCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(5.dp))
+                    TagBadge(
+                        text = if (isIpv6) "IPv6" else "IPv4",
+                        color = if (isIpv6) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
+                    )
+                    Spacer(Modifier.width(5.dp))
                     TagBadge(
                         text = when (log.executionState) {
                             "BACKGROUND" -> "BG"
@@ -367,12 +449,29 @@ private fun TrafficLogCard(
             }
 
             Text(
-                text = "${log.protocol} · $destination",
+                text = buildString {
+                    append(log.protocol)
+                    if (log.resolutionSource.isNotBlank()) append(" [").append(log.resolutionSource).append("]")
+                    append(" · ").append(destination)
+                    if (log.resolvedDomain.isNotBlank()) append(" (${log.destIp}:${log.destPort})")
+                },
                 style = MonoTelemetryStyle,
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+
+            if (log.reverseResolvedHost.isNotBlank() &&
+                !log.reverseResolvedHost.equals(log.resolvedDomain, ignoreCase = true)
+            ) {
+                Text(
+                    text = "rDNS PTR: ${log.reverseResolvedHost}",
+                    style = MonoTelemetryStyle,
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -23,7 +23,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val app = context.applicationContext as? NetFvpApp ?: return@launch
-                val prefs = app.preferencesRepository.getSnapshot()
+                val prefs = runCatching { app.preferencesRepository.getSnapshot() }.getOrNull() ?: return@launch
                 if (prefs.autoStartOnBoot && VpnService.prepare(context) == null) {
                     FirewallWatchdogJobService.schedulePeriodicWatchdog(context.applicationContext)
                     FirewallRuntimeHub.startVpnService(context)

@@ -151,10 +151,13 @@ object PacketInspector {
         val payloadLen = (length - payloadOffset).coerceAtLeast(0)
         var dnsDomain = ""
         var dnsTxId = 0
+        var tlsSni = ""
         if (nextHeader == 17 && (dstPort == 53 || dstPort == 5353) && payloadLen >= 12) {
             dnsTxId = ((packet[payloadOffset].toInt() and 0xFF) shl 8) or
                 (packet[payloadOffset + 1].toInt() and 0xFF)
             dnsDomain = extractDnsQueryName(packet, payloadOffset, length)
+        } else if (nextHeader == 6 && dstPort == 443 && payloadLen > 40) {
+            tlsSni = extractTlsSni(packet, payloadOffset, length)
         }
 
         val nearby = classifyNearbyIpv6(dstBytes, dstPort)
@@ -172,6 +175,7 @@ object PacketInspector {
             totalLength = length,
             dnsQueryDomain = dnsDomain,
             dnsTransactionId = dnsTxId,
+            tlsSniDomain = tlsSni,
             isTcpSynOnly = isSynOnly,
             nearbyType = nearby
         )
@@ -206,8 +210,8 @@ object PacketInspector {
         }
         val first = dstBytes[0].toInt() and 0xFF
         val second = dstBytes[1].toInt() and 0xFF
-        // Exclude our local TUN IPv6 DNS fd00:fvp::2 (fd00:0fvp -> fd00:0000:...)
-        if (first == 0xFD && second == 0x00 && dstBytes[15].toInt() == 2) return NearbyProtocolType.NONE
+        // Exclude our local TUN IPv6 DNS fd00:10:215:173::2 (and loopback test fd00::2)
+        if (first == 0xFD && second == 0x00 && (dstBytes[15].toInt() and 0xFF) == 2) return NearbyProtocolType.NONE
         if (first == 0xFF) return NearbyProtocolType.MULTICAST
         if (first == 0xFE && (second and 0xC0) == 0x80) return NearbyProtocolType.PRIVATE_LAN
         return NearbyProtocolType.NONE
@@ -234,10 +238,35 @@ object PacketInspector {
     }
 
     /**
-     * Extracts IPv4 A-record answer addresses from a raw DNS response payload
-     * so TCP/UDP flows can be reverse-mapped to their queried domain names.
+     * Extracts the 16-bit DNS QTYPE (e.g. 1 = A/IPv4, 28 = AAAA/IPv6, 65 = HTTPS) from the first
+     * question entry in a raw DNS query payload so dual-stack A vs AAAA cache entries never collide.
      */
-    fun extractDnsAnswerIpv4s(dnsResponse: ByteArray): List<String> {
+    fun extractDnsQtype(dnsPayload: ByteArray): Int {
+        if (dnsPayload.size < 16) return 0
+        var pos = 12
+        var safety = 0
+        while (pos < dnsPayload.size && safety < 64) {
+            val labelLen = dnsPayload[pos].toInt() and 0xFF
+            if (labelLen == 0) {
+                pos++
+                break
+            }
+            if ((labelLen and 0xC0) == 0xC0) {
+                pos += 2
+                break
+            }
+            pos += 1 + labelLen
+            safety++
+        }
+        if (pos + 2 > dnsPayload.size) return 0
+        return ((dnsPayload[pos].toInt() and 0xFF) shl 8) or (dnsPayload[pos + 1].toInt() and 0xFF)
+    }
+
+    /**
+     * Extracts IPv4 A-record AND IPv6 AAAA-record answer addresses from a raw DNS response payload
+     * so TCP/UDP flows on both IPv4 and IPv6 can be reverse-mapped to their queried domain names.
+     */
+    fun extractDnsAnswerIps(dnsResponse: ByteArray): List<String> {
         if (dnsResponse.size < 12) return emptyList()
         val qdCount = ((dnsResponse[4].toInt() and 0xFF) shl 8) or (dnsResponse[5].toInt() and 0xFF)
         val anCount = ((dnsResponse[6].toInt() and 0xFF) shl 8) or (dnsResponse[7].toInt() and 0xFF)
@@ -263,7 +292,6 @@ object PacketInspector {
         val ips = mutableListOf<String>()
         repeat(anCount) {
             if (pos >= dnsResponse.size) return ips
-            // Skip NAME
             while (pos < dnsResponse.size) {
                 val len = dnsResponse[pos].toInt() and 0xFF
                 if (len == 0) {
@@ -283,11 +311,19 @@ object PacketInspector {
             if (type == 1 && rdLength == 4 && pos + 4 <= dnsResponse.size) {
                 val ip = "${dnsResponse[pos].toInt() and 0xFF}.${dnsResponse[pos + 1].toInt() and 0xFF}.${dnsResponse[pos + 2].toInt() and 0xFF}.${dnsResponse[pos + 3].toInt() and 0xFF}"
                 ips.add(ip)
+            } else if (type == 28 && rdLength == 16 && pos + 16 <= dnsResponse.size) {
+                val bytes = dnsResponse.copyOfRange(pos, pos + 16)
+                runCatching { InetAddress.getByAddress(bytes).hostAddress }
+                    .getOrNull()
+                    ?.let { ips.add(it) }
             }
             pos += rdLength
         }
         return ips
     }
+
+    fun extractDnsAnswerIpv4s(dnsResponse: ByteArray): List<String> =
+        extractDnsAnswerIps(dnsResponse).filter { !it.contains(":") }
 
     fun extractTlsSni(packet: ByteArray, offset: Int, packetLen: Int): String {
         if (offset + 43 >= packetLen) return ""
@@ -326,29 +362,149 @@ object PacketInspector {
     }
 
     /**
-     * Checks whether an IPv4 address matches either an exact IP or CIDR block (e.g. 185.220.101.0/24).
+     * Checks whether an IPv4 or IPv6 address matches either an exact IP (including normalized IPv6)
+     * or a CIDR block (e.g. 185.220.101.0/24 or 2606:4700::/32) without ever performing DNS I/O.
      */
     fun matchesIpOrCidr(targetIp: String, rule: String): Boolean {
-        if (!rule.contains("/")) return targetIp == rule
-        val parts = rule.split("/")
-        if (parts.size != 2) return false
-        val prefix = parts[1].toIntOrNull()?.coerceIn(0, 32) ?: return false
-        val targetInt = ipv4ToInt(targetIp) ?: return false
-        val ruleInt = ipv4ToInt(parts[0]) ?: return false
-        val mask = if (prefix == 0) 0 else (-1 shl (32 - prefix))
-        return (targetInt and mask) == (ruleInt and mask)
+        val trimmedRule = rule.trim()
+        if (trimmedRule.isEmpty()) return false
+        val slashIdx = trimmedRule.indexOf('/')
+        if (slashIdx < 0) {
+            if (targetIp == trimmedRule) return true
+            val targetBytes = parseLiteralIpBytes(targetIp) ?: return false
+            val ruleBytes = parseLiteralIpBytes(trimmedRule) ?: return false
+            return targetBytes.contentEquals(ruleBytes)
+        }
+
+        val ruleIpPart = trimmedRule.substring(0, slashIdx)
+        val prefix = trimmedRule.substring(slashIdx + 1).toIntOrNull() ?: return false
+        val targetBytes = parseLiteralIpBytes(targetIp) ?: return false
+        val ruleBytes = parseLiteralIpBytes(ruleIpPart) ?: return false
+        if (targetBytes.size != ruleBytes.size) return false
+
+        val maxPrefix = targetBytes.size * 8
+        if (prefix !in 0..maxPrefix) return false
+
+        val fullBytes = prefix / 8
+        val remainingBits = prefix % 8
+        for (i in 0 until fullBytes) {
+            if (targetBytes[i] != ruleBytes[i]) return false
+        }
+        if (remainingBits > 0) {
+            val mask = (0xFF shl (8 - remainingBits)) and 0xFF
+            if ((targetBytes[fullBytes].toInt() and mask) != (ruleBytes[fullBytes].toInt() and mask)) {
+                return false
+            }
+        }
+        return true
     }
 
-    private fun ipv4ToInt(ip: String): Int? {
-        val segs = ip.split(".")
-        if (segs.size != 4) return null
-        var acc = 0
-        for (s in segs) {
-            val v = s.toIntOrNull() ?: return null
-            if (v !in 0..255) return null
-            acc = (acc shl 8) or v
+    /**
+     * Parses a concrete IPv4, IPv6, or CIDR string into a normalized (ip, prefixLen) pair
+     * suitable for VpnService.Builder.addRoute(), or null if the input is a domain or invalid.
+     */
+    fun parseIpRoute(rule: String): Pair<String, Int>? {
+        val trimmed = rule.trim()
+        if (trimmed.isEmpty()) return null
+        val slashIdx = trimmed.indexOf('/')
+        val ipPart = if (slashIdx >= 0) trimmed.substring(0, slashIdx) else trimmed
+        val bytes = parseLiteralIpBytes(ipPart) ?: return null
+        val maxPrefix = bytes.size * 8
+        val prefix = if (slashIdx >= 0) {
+            trimmed.substring(slashIdx + 1).toIntOrNull() ?: return null
+        } else {
+            maxPrefix
         }
-        return acc
+        if (prefix !in 0..maxPrefix) return null
+        val normalizedIp = runCatching { InetAddress.getByAddress(bytes).hostAddress }.getOrNull() ?: return null
+        return normalizedIp to prefix
+    }
+
+    fun isValidIpCidr(value: String): Boolean {
+        if (!value.contains('/')) return false
+        return parseIpRoute(value) != null
+    }
+
+    /**
+     * Heuristic Shannon-entropy detector for DNS tunneling (iodine, dnscat2, base32/hex exfil)
+     * and high-entropy DGA subdomains while skipping benign CDN/reverse-DNS infrastructure.
+     */
+    fun isSuspiciousDnsTunnel(domain: String): Boolean {
+        val clean = domain.trim().lowercase().trimEnd('.')
+        if (clean.length < 44) return false
+        if (BENIGN_TUNNEL_SUFFIXES.any { clean == it || clean.endsWith(".$it") }) return false
+
+        val labels = clean.split('.')
+        if (labels.size < 3) return false
+        val leftmost = labels.first()
+        val subdomainBody = labels.dropLast(2).joinToString("")
+        if (leftmost.length < 30 && clean.length < 56) return false
+
+        val entropy = shannonEntropy(if (leftmost.length >= 24) leftmost else subdomainBody)
+        return (leftmost.length >= 34 && entropy >= 3.85) ||
+            (clean.length >= 64 && subdomainBody.length >= 36 && entropy >= 3.95)
+    }
+
+    internal fun shannonEntropy(input: String): Double {
+        if (input.isEmpty()) return 0.0
+        val counts = IntArray(128)
+        var total = 0
+        for (ch in input) {
+            val code = ch.code
+            if (code in 0..127) {
+                counts[code]++
+                total++
+            }
+        }
+        if (total == 0) return 0.0
+        var entropy = 0.0
+        val invTotal = 1.0 / total.toDouble()
+        for (c in counts) {
+            if (c > 0) {
+                val p = c * invTotal
+                entropy -= p * (kotlin.math.ln(p) / LN_2)
+            }
+        }
+        return entropy
+    }
+
+    private const val LN_2 = 0.6931471805599453
+
+    private val BENIGN_TUNNEL_SUFFIXES = listOf(
+        "cloudfront.net",
+        "akamaiedge.net",
+        "akamaihd.net",
+        "googleapis.com",
+        "1e100.net",
+        "amazonaws.com",
+        "azureedge.net",
+        "fastly.net",
+        "cloudflare.net",
+        "in-addr.arpa",
+        "ip6.arpa",
+        "local"
+    )
+
+    private fun parseLiteralIpBytes(ip: String): ByteArray? {
+        val s = ip.trim()
+        if (s.isEmpty()) return null
+        if (!s.contains(':')) {
+            val segs = s.split('.')
+            if (segs.size != 4) return null
+            val out = ByteArray(4)
+            for (i in 0 until 4) {
+                val v = segs[i].toIntOrNull() ?: return null
+                if (v !in 0..255) return null
+                out[i] = v.toByte()
+            }
+            return out
+        }
+        // Strict IPv6 literal character check guarantees InetAddress.getByName never performs DNS lookup
+        for (ch in s) {
+            val valid = ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' || ch == ':' || ch == '.'
+            if (!valid) return null
+        }
+        return runCatching { InetAddress.getByName(s).address }.getOrNull()
     }
 
     /**

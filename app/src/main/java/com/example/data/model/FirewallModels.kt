@@ -257,3 +257,13 @@ data class DnsSelfTestResult(
     val providerName: String,
     val summary: String
 )
+
+data class HostResolutionReport(
+    val query: String,
+    val resolvedIpv4s: List<String> = emptyList(),
+    val resolvedIpv6s: List<String> = emptyList(),
+    val reversePtrHost: String = "",
+    val latencyMs: Long = 0L,
+    val resolvedAtMs: Long = System.currentTimeMillis(),
+    val summary: String = ""
+)

@@ -2,10 +2,12 @@ package com.example
 
 import com.example.data.local.AppRuleEntity
 import com.example.data.local.DnsBlocklistEntity
+import com.example.data.local.EndpointRuleEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.ActiveTransport
 import com.example.data.model.BlocklistCategory
 import com.example.data.model.CellularGen
+import com.example.data.model.EndpointAction
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.PacketDecision
 import com.example.data.model.SimSlot
@@ -257,5 +259,251 @@ class ExampleUnitTest {
         val pausedScore = prefs.computeSecurityScore(isVpnRunning = false, isWifiUnsecured = true)
         assertTrue(armedScore > pausedScore)
         assertTrue(armedScore in 80..100)
+    }
+
+    @Test
+    fun ruleEvaluator_enforcesNetGuardApplyRules_lockdownWhitelist_and_reversePtrEndpointLocking() {
+        val evaluator = RuleEvaluator()
+        val wifiNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = "com.test.messenger"
+        )
+        val httpsPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "142.250.190.14",
+            sourcePort = 51000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 20, totalLength = 60
+        )
+
+        // 1. NetGuard applyRules = false bypasses Wi-Fi block when Lockdown is OFF
+        val bypassedRule = AppRuleEntity(
+            packageName = "com.test.messenger",
+            uid = 10400,
+            appName = "Messenger",
+            isSystemApp = false,
+            applyRules = false,
+            allowWifi = false,
+            bypassLockdown = false
+        )
+        val normalPrefs = FirewallPreferences(isLockdownMode = false)
+        val bypassEval = evaluator.evaluatePacket(
+            uid = 10400,
+            rule = bypassedRule,
+            packet = httpsPacket,
+            prefs = normalPrefs,
+            net = wifiNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, bypassEval.decision)
+
+        // 2. Lockdown Mode STILL blocks applyRules = false unless bypassLockdown = true
+        val lockdownPrefs = FirewallPreferences(isLockdownMode = true)
+        val lockedEval = evaluator.evaluatePacket(
+            uid = 10400,
+            rule = bypassedRule,
+            packet = httpsPacket,
+            prefs = lockdownPrefs,
+            net = wifiNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.LOCKDOWN_BLOCKED, lockedEval.decision)
+
+        // 3. Adding app to Lockdown Mode (bypassLockdown = true) permits traffic during Lockdown
+        val lockdownWhitelisted = bypassedRule.copy(applyRules = true, allowWifi = true, bypassLockdown = true)
+        val allowedInLockdown = evaluator.evaluatePacket(
+            uid = 10400,
+            rule = lockdownWhitelisted,
+            packet = httpsPacket,
+            prefs = lockdownPrefs,
+            net = wifiNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, allowedInLockdown.decision)
+
+        // 4. Per-app connection lock matches reverse-resolved PTR hostname AND port-specific rules
+        val strictRule = AppRuleEntity(
+            packageName = "com.test.messenger",
+            uid = 10400,
+            appName = "Messenger",
+            isSystemApp = false
+        )
+        val ptrBlockRule = EndpointRuleEntity(
+            id = 1L,
+            packageName = "com.test.messenger",
+            hostOrIp = "1e100.net",
+            port = 443,
+            action = EndpointAction.BLOCK.name
+        )
+        val ptrEval = evaluator.evaluatePacket(
+            uid = 10400,
+            rule = strictRule,
+            packet = httpsPacket,
+            prefs = normalPrefs,
+            net = wifiNet,
+            endpoints = listOf(ptrBlockRule),
+            dnsBlocklist = emptyList(),
+            reversePtrHost = "lga34s32-in-f14.1e100.net"
+        )
+        assertEquals(PacketDecision.BLOCKED, ptrEval.decision)
+    }
+
+    @Test
+    fun packetInspector_extractsBothIpv4A_and_Ipv6AAAA_dnsAnswers() {
+        // Construct a minimal DNS response with 1 question ("a.co") and 2 answers:
+        // Answer 1: A record -> 93.184.216.34
+        // Answer 2: AAAA record -> 2606:2800:0220:0001:0248:1893:25c8:1946
+        val dns = mutableListOf<Byte>()
+        // Header (12 bytes): ID=0x1234, Flags=0x8180, QDCOUNT=1, ANCOUNT=2, NSCOUNT=0, ARCOUNT=0
+        dns.addAll(listOf(0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00).map { it.toByte() })
+        // Question: 1 'a' 2 'c' 'o' 0, QTYPE=A(1), QCLASS=IN(1)
+        dns.addAll(listOf(1, 'a'.code, 2, 'c'.code, 'o'.code, 0, 0, 1, 0, 1).map { it.toByte() })
+        // Answer 1 (A): Pointer 0xC00C, TYPE=1, CLASS=1, TTL=60, RDLENGTH=4, IP=93.184.216.34
+        dns.addAll(listOf(0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 93, 184, 216, 34).map { it.toByte() })
+        // Answer 2 (AAAA): Pointer 0xC00C, TYPE=28, CLASS=1, TTL=60, RDLENGTH=16, IP=2606:2800:220:1:248:1893:25c8:1946
+        dns.addAll(
+            listOf(
+                0xC0, 0x0C, 0x00, 0x1C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x10,
+                0x26, 0x06, 0x28, 0x00, 0x02, 0x20, 0x00, 0x01,
+                0x02, 0x48, 0x18, 0x93, 0x25, 0xC8, 0x19, 0x46
+            ).map { it.toByte() }
+        )
+
+        val ips = PacketInspector.extractDnsAnswerIps(dns.toByteArray())
+        assertEquals(2, ips.size)
+        assertTrue(ips.contains("93.184.216.34"))
+        assertTrue(ips.any { it.startsWith("2606:2800:") })
+    }
+
+    @Test
+    fun bugFixRegressions_dnsQtype_ipv6Cidr_captivePortalHttp80_and_exactPortPrecedence() {
+        // 1. DNS QTYPE differentiates A (1) vs AAAA (28) queries of identical length/domain
+        val queryA = byteArrayOf(
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x07, 'e'.code.toByte(), 'x'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte(),
+            'p'.code.toByte(), 'l'.code.toByte(), 'e'.code.toByte(),
+            0x03, 'c'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0x00, 0x00, 0x01, 0x00, 0x01
+        )
+        val queryAAAA = queryA.copyOf().also { it[it.size - 3] = 28 }
+        assertEquals(queryA.size, queryAAAA.size)
+        assertEquals(1, PacketInspector.extractDnsQtype(queryA))
+        assertEquals(28, PacketInspector.extractDnsQtype(queryAAAA))
+
+        // 2. IPv6 CIDR matching, normalized IPv6 equality, and route parsing
+        assertTrue(PacketInspector.matchesIpOrCidr("2606:4700:4700::1111", "2606:4700::/32"))
+        assertTrue(!PacketInspector.matchesIpOrCidr("2606:4701::1", "2606:4700::/32"))
+        assertTrue(PacketInspector.matchesIpOrCidr("2001:0db8:0000:0000:0000:0000:0000:0001", "2001:db8::1"))
+        assertTrue(!PacketInspector.matchesIpOrCidr("93.184.216.34", "analytics.google.com"))
+        assertTrue(PacketInspector.isValidIpCidr("2606:4700::/32"))
+        assertNotNull(PacketInspector.parseIpRoute("fd00:10:215:173::1"))
+        assertNotNull(PacketInspector.parseIpRoute("fd00:10:215:173::2"))
+
+        // 3. Captive portal bypass permits cleartext HTTP port 80 sign-in even when blockPlaintextHttp is enabled
+        val evaluator = RuleEvaluator()
+        val appRule = AppRuleEntity(
+            packageName = "com.example.browser",
+            uid = 10500,
+            appName = "Browser",
+            isSystemApp = false
+        )
+        val captiveNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isCaptivePortal = true,
+            isScreenOn = true,
+            foregroundPackage = "com.example.browser"
+        )
+        val http80Packet = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "93.184.216.34",
+            sourcePort = 52000, destPort = 80,
+            headerLength = 20, payloadOffset = 40, payloadLength = 20, totalLength = 60
+        )
+        val captiveBypassPrefs = FirewallPreferences(
+            blockPlaintextHttp = true,
+            captivePortalBypass = true
+        )
+        val captiveEval = evaluator.evaluatePacket(
+            uid = 10500, rule = appRule, packet = http80Packet,
+            prefs = captiveBypassPrefs, net = captiveNet,
+            endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, captiveEval.decision)
+
+        // 4. Exact-port endpoint rule takes precedence over older wildcard port-0 rule
+        val normalWifi = captiveNet.copy(isCaptivePortal = false)
+        val httpsPacket = http80Packet.copy(destPort = 443)
+        val wildcardBlock = EndpointRuleEntity(
+            id = 1L, packageName = "com.example.browser", hostOrIp = "93.184.216.34",
+            port = 0, action = EndpointAction.BLOCK.name, createdAtMs = 1000L
+        )
+        val exactPortAllow = EndpointRuleEntity(
+            id = 2L, packageName = "com.example.browser", hostOrIp = "93.184.216.34",
+            port = 443, action = EndpointAction.ALLOW.name, createdAtMs = 2000L
+        )
+        val precedenceEval = evaluator.evaluatePacket(
+            uid = 10500, rule = appRule, packet = httpsPacket,
+            prefs = FirewallPreferences(), net = normalWifi,
+            endpoints = listOf(wildcardBlock, exactPortAllow), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, precedenceEval.decision)
+    }
+
+    @Test
+    fun dnsTunnelDetector_flagsHighEntropyExfil_skipsCdns_andHonorsAllowExceptions() {
+        val exfilDomain = "a9f4c82d1b7e630f92a5e8c417b2d6f0a3c9e184b5d7f2a6.exfil.evil.test"
+        val normalDomain = "api.github.com"
+        val longCdnDomain = "d1a2b3c4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0.cloudfront.net"
+
+        assertTrue(PacketInspector.isSuspiciousDnsTunnel(exfilDomain))
+        assertTrue(!PacketInspector.isSuspiciousDnsTunnel(normalDomain))
+        assertTrue(!PacketInspector.isSuspiciousDnsTunnel(longCdnDomain))
+
+        val evaluator = RuleEvaluator()
+        val rule = AppRuleEntity(
+            packageName = "com.test.agent",
+            uid = 10600,
+            appName = "Test Agent",
+            isSystemApp = false
+        )
+        val wifiNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = "com.test.agent"
+        )
+        val tunnelPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 17, protocolName = "DNS",
+            sourceIp = "10.215.173.1", destIp = "10.215.173.2",
+            sourcePort = 54321, destPort = 53,
+            headerLength = 20, payloadOffset = 28, payloadLength = 80, totalLength = 108,
+            dnsQueryDomain = exfilDomain
+        )
+
+        val blockedEval = evaluator.evaluatePacket(
+            uid = 10600, rule = rule, packet = tunnelPacket,
+            prefs = FirewallPreferences(ddosProtectionEnabled = true),
+            net = wifiNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.SINKHOLED, blockedEval.decision)
+        assertEquals("DNS_TUNNEL", blockedEval.threatCategory)
+
+        // Explicit allowlist exception overrides heuristic DNS tunnel detector
+        val allowedEval = evaluator.evaluatePacket(
+            uid = 10600, rule = rule, packet = tunnelPacket,
+            prefs = FirewallPreferences(ddosProtectionEnabled = true),
+            net = wifiNet, endpoints = emptyList(),
+            dnsBlocklist = listOf(
+                DnsBlocklistEntity(
+                    domain = "exfil.evil.test",
+                    category = BlocklistCategory.CUSTOM.name,
+                    isAllowException = true,
+                    isEnabled = true
+                )
+            )
+        )
+        assertEquals(PacketDecision.ALLOWED, allowedEval.decision)
     }
 }

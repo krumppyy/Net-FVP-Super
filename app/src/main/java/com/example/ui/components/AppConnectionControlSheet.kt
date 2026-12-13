@@ -1,0 +1,942 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.AppRuleEntity
+import com.example.data.local.ConnectionLogEntity
+import com.example.data.local.EndpointRuleEntity
+import com.example.data.model.EndpointAction
+import com.example.data.model.HostResolutionReport
+import com.example.data.model.PacketDecision
+import com.example.ui.screens.AppIconBadge
+import com.example.ui.screens.TagBadge
+import com.example.ui.theme.LocalTacticalColors
+import com.example.ui.theme.MonoTelemetryStyle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class InspectorTab(val label: String) {
+    RULES_MATRIX("Rules & NetGuard"),
+    CONNECTIONS("Connections & DNS")
+}
+
+private enum class ConnFilter(val label: String) {
+    ALL("All"),
+    LOCKED("Blocked"),
+    ALLOWED("Allowed"),
+    IPV4("IPv4"),
+    IPV6("IPv6"),
+    DOMAINS("Domains")
+}
+
+private data class AggregatedAppConnection(
+    val key: String,
+    val destIp: String,
+    val destPort: Int,
+    val protocol: String,
+    val solvedDomain: String,
+    val reversePtrHost: String,
+    val resolutionSource: String,
+    val totalHits: Int,
+    val blockedHits: Int,
+    val lastTimestampMs: Long,
+    val lastExecutionState: String,
+    val lastDecision: String,
+    val isIpv6: Boolean
+)
+
+/**
+ * Full-featured Per-App Firewall & Connection Control Center:
+ * - Tab 1: NetGuard-style "Apply rules & conditions" master switch, Lockdown Mode allow toggle,
+ *          quick 1-tap actions (Block All / Allow All / FG Only / Reset), and 13-channel matrix.
+ * - Tab 2: Live per-app connection log showing IPv4 & IPv6 endpoints, Solved Domain (DNS/SNI),
+ *          Reverse-Resolved PTR hostname, live Re-Resolve (IPv4 + IPv6 + PTR), and 1-tap Lock /
+ *          BG-Lock / Allow / Global Sinkhole controls on every single connection!
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AppFirewallInspectorSheet(
+    rule: AppRuleEntity,
+    activeNetworkBadge: String,
+    isBlockedNow: Boolean,
+    liveStatusReason: String,
+    endpoints: List<EndpointRuleEntity>,
+    recentAppLogs: List<ConnectionLogEntity>,
+    hostResolutionReports: Map<String, HostResolutionReport>,
+    initialTabConnections: Boolean = false,
+    onDismiss: () -> Unit,
+    onUpdateRule: (AppRuleEntity) -> Unit,
+    onSetApplyRules: (String, Boolean) -> Unit,
+    onSetLockdownBypass: (String, Boolean) -> Unit,
+    onResetAppRules: (String) -> Unit,
+    onAddEndpointRule: (String, String, Int, EndpointAction) -> Unit,
+    onDeleteEndpointRule: (Long) -> Unit,
+    onBlockDomainGlobally: (String) -> Unit,
+    onReResolveConnection: (String, String) -> Unit,
+    onClearAppLogs: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val tactical = LocalTacticalColors.current
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+    var activeTab by remember {
+        mutableStateOf(if (initialTabConnections) InspectorTab.CONNECTIONS else InspectorTab.RULES_MATRIX)
+    }
+    var connFilter by remember { mutableStateOf(ConnFilter.ALL) }
+    var newEndpointHost by remember { mutableStateOf("") }
+    var newEndpointPort by remember { mutableStateOf("") }
+    var selectedAction by remember { mutableStateOf(EndpointAction.BLOCK) }
+
+    val aggregatedConnections = remember(recentAppLogs) {
+        recentAppLogs
+            .groupBy { log ->
+                val target = log.resolvedDomain.ifBlank { log.destIp }
+                "$target|${log.destIp}|${log.destPort}|${log.protocol}"
+            }
+            .map { (key, list) ->
+                val latest = list.maxBy { it.timestampMs }
+                val solved = list.firstOrNull { it.resolvedDomain.isNotBlank() }?.resolvedDomain.orEmpty()
+                val ptr = list.firstOrNull { it.reverseResolvedHost.isNotBlank() }?.reverseResolvedHost.orEmpty()
+                val src = list.firstOrNull { it.resolutionSource.isNotBlank() }?.resolutionSource.orEmpty()
+                AggregatedAppConnection(
+                    key = key,
+                    destIp = latest.destIp,
+                    destPort = latest.destPort,
+                    protocol = latest.protocol,
+                    solvedDomain = solved,
+                    reversePtrHost = ptr,
+                    resolutionSource = src,
+                    totalHits = list.size,
+                    blockedHits = list.count { it.decision != PacketDecision.ALLOWED.name },
+                    lastTimestampMs = latest.timestampMs,
+                    lastExecutionState = latest.executionState,
+                    lastDecision = latest.decision,
+                    isIpv6 = latest.destIp.contains(":")
+                )
+            }
+            .sortedByDescending { it.lastTimestampMs }
+    }
+
+    val filteredConnections = remember(aggregatedConnections, connFilter) {
+        aggregatedConnections.filter { conn ->
+            when (connFilter) {
+                ConnFilter.ALL -> true
+                ConnFilter.LOCKED -> conn.blockedHits > 0
+                ConnFilter.ALLOWED -> conn.blockedHits == 0
+                ConnFilter.IPV4 -> !conn.isIpv6
+                ConnFilter.IPV6 -> conn.isIpv6
+                ConnFilter.DOMAINS -> conn.solvedDomain.isNotBlank() || conn.reversePtrHost.isNotBlank()
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // App Identity Header
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppIconBadge(packageName = rule.packageName, isSystem = rule.isSystemApp)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = rule.appName,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${rule.packageName} · UID ${rule.uid}",
+                        style = MonoTelemetryStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Live Network Evaluation Banner
+            val statusTint = if (isBlockedNow) tactical.threat else tactical.safe
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = statusTint.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, statusTint.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isBlockedNow) Icons.Filled.Block else Icons.Filled.Check,
+                        contentDescription = "Live app status",
+                        tint = statusTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isBlockedNow) "LIVE STATUS: BLOCKED" else "LIVE STATUS: ALLOWED",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = statusTint,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "$activeNetworkBadge · $liveStatusReason",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            // 2-Tab Selector: Rules Matrix vs Per-App Connections & Domains
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = activeTab == InspectorTab.RULES_MATRIX,
+                    onClick = { activeTab = InspectorTab.RULES_MATRIX },
+                    label = { Text(InspectorTab.RULES_MATRIX.label, style = MaterialTheme.typography.labelLarge) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("inspector_tab_rules")
+                )
+                FilterChip(
+                    selected = activeTab == InspectorTab.CONNECTIONS,
+                    onClick = { activeTab = InspectorTab.CONNECTIONS },
+                    label = {
+                        Text(
+                            text = "Connections (${aggregatedConnections.size})",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("inspector_tab_connections")
+                )
+            }
+
+            HorizontalDivider(color = tactical.cardBorder)
+
+            if (activeTab == InspectorTab.RULES_MATRIX) {
+                // NetGuard-style Master Switches: Apply Rules & Allow in Lockdown Mode
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, tactical.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TacticalSwitchRow(
+                            title = "Apply Firewall Rules & Conditions",
+                            subtitle = "NetGuard-style master switch. Set to BYPASSED to let this app skip rules.",
+                            isRightSelected = rule.applyRules,
+                            leftLabel = "BYPASS",
+                            rightLabel = "SECURED",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "Rules BYPASSED (Open) · Click to apply firewall",
+                            rightStatusHint = "Rules APPLIED (Secured) · Click to bypass",
+                            onToggle = { onSetApplyRules(rule.packageName, it) }
+                        )
+                        HorizontalDivider(color = tactical.cardBorder)
+                        TacticalSwitchRow(
+                            title = "Lockdown Mode Access",
+                            subtitle = "Blocked by default during Lockdown Kill-Switch & Night Guard.",
+                            isRightSelected = !rule.bypassLockdown,
+                            leftLabel = "OPEN",
+                            rightLabel = "BLOCKED",
+                            leftColor = tactical.safe,
+                            rightColor = tactical.threat,
+                            leftStatusHint = "Whitelisted OPEN in Lockdown · Click to block",
+                            rightStatusHint = "BLOCKED in Lockdown (Default) · Click to open",
+                            onToggle = { blockedInLockdown -> onSetLockdownBypass(rule.packageName, !blockedInLockdown) }
+                        )
+                    }
+                }
+
+                // 1-Tap NetGuard Quick Action Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateRule(
+                                rule.copy(
+                                    applyRules = true,
+                                    allowWifi = false,
+                                    allowSim1 = false,
+                                    allowSim2 = false,
+                                    allowOtherNetwork = false,
+                                    allow2G = false,
+                                    allow3G = false,
+                                    allow4G = false,
+                                    allow5G = false,
+                                    allowForeground = false,
+                                    allowBackground = false,
+                                    allowScreenOff = false,
+                                    allowLanNearby = false
+                                )
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Block All", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateRule(
+                                rule.copy(
+                                    applyRules = true,
+                                    allowWifi = true,
+                                    allowSim1 = true,
+                                    allowSim2 = true,
+                                    allowOtherNetwork = true,
+                                    allow2G = true,
+                                    allow3G = true,
+                                    allow4G = true,
+                                    allow5G = true,
+                                    allowForeground = true,
+                                    allowBackground = true,
+                                    allowScreenOff = true,
+                                    allowLanNearby = true
+                                )
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Allow All", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateRule(
+                                rule.copy(
+                                    applyRules = true,
+                                    allowForeground = true,
+                                    allowBackground = false,
+                                    allowScreenOff = false,
+                                    blockBackgroundTrackers = true
+                                )
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("FG Only", style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(onClick = { onResetAppRules(rule.packageName) }) {
+                        Icon(Icons.Filled.RestartAlt, contentDescription = "Reset app rules to defaults")
+                    }
+                }
+
+                // Section 1: Wireless, Multi-SIM & Other Networks
+                Text(
+                    text = "WI-FI, DUAL-SIM & OTHER NETWORKS (OPEN vs BLOCKED)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TacticalChannelChip("Wi-Fi", rule.allowWifi) { onUpdateRule(rule.copy(allowWifi = !rule.allowWifi)) }
+                    TacticalChannelChip("SIM 1", rule.allowSim1) { onUpdateRule(rule.copy(allowSim1 = !rule.allowSim1)) }
+                    TacticalChannelChip("SIM 2 / eSIM", rule.allowSim2) { onUpdateRule(rule.copy(allowSim2 = !rule.allowSim2)) }
+                    TacticalChannelChip("Ethernet / Other", rule.allowOtherNetwork) {
+                        onUpdateRule(rule.copy(allowOtherNetwork = !rule.allowOtherNetwork))
+                    }
+                    TacticalChannelChip("Roaming", rule.allowRoaming) { onUpdateRule(rule.copy(allowRoaming = !rule.allowRoaming)) }
+                }
+
+                // Section 2: Cellular Generation Granularity (2G / 3G / 4G / 5G)
+                Text(
+                    text = "CELLULAR RADIO GENERATIONS (OPEN vs BLOCKED)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TacticalChannelChip("2G", rule.allow2G) { onUpdateRule(rule.copy(allow2G = !rule.allow2G)) }
+                    TacticalChannelChip("3G", rule.allow3G) { onUpdateRule(rule.copy(allow3G = !rule.allow3G)) }
+                    TacticalChannelChip("4G LTE", rule.allow4G) { onUpdateRule(rule.copy(allow4G = !rule.allow4G)) }
+                    TacticalChannelChip("5G NR", rule.allow5G) { onUpdateRule(rule.copy(allow5G = !rule.allow5G)) }
+                }
+
+                // Section 3: Foreground / Background Activity & Tracker Blocking
+                Text(
+                    text = "FOREGROUND, BACKGROUND & TRACKER CONTROL",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tactical.trackerAccent
+                )
+                TacticalSwitchRow(
+                    title = "Foreground Network Access",
+                    subtitle = "While this app is actively open on screen",
+                    isRightSelected = !rule.allowForeground,
+                    leftLabel = "OPEN",
+                    rightLabel = "BLOCKED",
+                    leftColor = tactical.safe,
+                    rightColor = tactical.threat,
+                    leftStatusHint = "Foreground is OPEN · Click to block",
+                    rightStatusHint = "Foreground is BLOCKED (Secured) · Click to open",
+                    onToggle = { blocked -> onUpdateRule(rule.copy(allowForeground = !blocked)) }
+                )
+                TacticalSwitchRow(
+                    title = "Background Network Access",
+                    subtitle = "Block to enforce Foreground-Only mode for this app",
+                    isRightSelected = !rule.allowBackground,
+                    leftLabel = "OPEN",
+                    rightLabel = "BLOCKED",
+                    leftColor = tactical.safe,
+                    rightColor = tactical.threat,
+                    leftStatusHint = "Background is OPEN · Click to block",
+                    rightStatusHint = "Background is BLOCKED (Secured) · Click to open",
+                    onToggle = { blocked -> onUpdateRule(rule.copy(allowBackground = !blocked)) }
+                )
+                TacticalSwitchRow(
+                    title = "Screen-Off Network Access",
+                    subtitle = "Cut this app's internet automatically when screen locks",
+                    isRightSelected = !rule.allowScreenOff,
+                    leftLabel = "OPEN",
+                    rightLabel = "BLOCKED",
+                    leftColor = tactical.safe,
+                    rightColor = tactical.threat,
+                    leftStatusHint = "Screen-Off is OPEN · Click to block",
+                    rightStatusHint = "Screen-Off is BLOCKED (Secured) · Click to open",
+                    onToggle = { blocked -> onUpdateRule(rule.copy(allowScreenOff = !blocked)) }
+                )
+                TacticalSwitchRow(
+                    title = "Background Trackers Guard",
+                    subtitle = "Sinkhole analytics/ads/telemetry when app is in background",
+                    isRightSelected = rule.blockBackgroundTrackers,
+                    leftLabel = "OPEN",
+                    rightLabel = "BLOCKED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "BG Trackers OPEN · Click to block",
+                    rightStatusHint = "BG Trackers BLOCKED (Secured) · Click to open",
+                    onToggle = { block -> onUpdateRule(rule.copy(blockBackgroundTrackers = block)) }
+                )
+                TacticalSwitchRow(
+                    title = "Foreground Trackers Guard",
+                    subtitle = "Block trackers even while actively using this app",
+                    isRightSelected = rule.blockForegroundTrackers,
+                    leftLabel = "OPEN",
+                    rightLabel = "BLOCKED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "FG Trackers OPEN · Click to block",
+                    rightStatusHint = "FG Trackers BLOCKED (Secured) · Click to open",
+                    onToggle = { block -> onUpdateRule(rule.copy(blockForegroundTrackers = block)) }
+                )
+                TacticalSwitchRow(
+                    title = "LAN & Nearby Discovery",
+                    subtitle = "mDNS, SSDP/UPnP, Cast, and local subnet peers",
+                    isRightSelected = !rule.allowLanNearby,
+                    leftLabel = "OPEN",
+                    rightLabel = "BLOCKED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Nearby/LAN is OPEN · Click to block",
+                    rightStatusHint = "Nearby/LAN is BLOCKED (Secured) · Click to open",
+                    onToggle = { blocked -> onUpdateRule(rule.copy(allowLanNearby = !blocked)) }
+                )
+            } else {
+                // TAB 2: PER-APP CONNECTIONS, SOLVED & REVERSE-RESOLVED DOMAINS, AND 1-TAP CONNECTION LOCKING
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "OBSERVED CONNECTIONS (${filteredConnections.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (recentAppLogs.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { onClearAppLogs(rule.packageName) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear Log", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                // Filter strip (All / Blocked / Allowed / IPv4 / IPv6 / Domains)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ConnFilter.entries.forEach { cf ->
+                        FilterChip(
+                            selected = connFilter == cf,
+                            onClick = { connFilter = cf },
+                            label = { Text(cf.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                if (filteredConnections.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "No matching connections recorded yet for ${rule.appName}.",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Arm the firewall and open ${rule.appName} to inspect every IPv4/IPv6 endpoint, solved DNS/SNI domain, and reverse PTR hostname — or add a manual lock rule below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    filteredConnections.forEach { conn ->
+                        val lockTarget = conn.solvedDomain.ifBlank { conn.destIp }
+                        val matchingRules = endpoints.filter { ep ->
+                            (ep.hostOrIp == lockTarget || ep.hostOrIp == conn.destIp ||
+                                (conn.reversePtrHost.isNotBlank() && ep.hostOrIp == conn.reversePtrHost)) &&
+                                (ep.port == 0 || ep.port == conn.destPort)
+                        }
+                        val primaryRule = matchingRules.firstOrNull { it.action == EndpointAction.BLOCK.name }
+                            ?: matchingRules.firstOrNull { it.action == EndpointAction.BLOCK_BACKGROUND_ONLY.name }
+                            ?: matchingRules.firstOrNull()
+                        val liveReport = hostResolutionReports[lockTarget] ?: hostResolutionReports[conn.destIp]
+
+                        AppConnectionLockCard(
+                            conn = conn,
+                            existingRule = primaryRule,
+                            liveReport = liveReport,
+                            timeText = timeFmt.format(Date(conn.lastTimestampMs)),
+                            onLockAlways = {
+                                onAddEndpointRule(rule.packageName, lockTarget, 0, EndpointAction.BLOCK)
+                                if (conn.solvedDomain.isNotBlank() && conn.destIp.isNotBlank() &&
+                                    !conn.destIp.startsWith("10.215.173.") && !conn.destIp.startsWith("fd00:10:215:173:")
+                                ) {
+                                    // Also lock the concrete IPv4/IPv6 if user wants watertight lock
+                                    onAddEndpointRule(rule.packageName, conn.destIp, conn.destPort, EndpointAction.BLOCK)
+                                }
+                            },
+                            onLockBgOnly = {
+                                onAddEndpointRule(rule.packageName, lockTarget, 0, EndpointAction.BLOCK_BACKGROUND_ONLY)
+                            },
+                            onAllowEndpoint = {
+                                // Clear any conflicting block rules on domain/IP first, then allow
+                                matchingRules.filter { it.action != EndpointAction.ALLOW.name }
+                                    .forEach { onDeleteEndpointRule(it.id) }
+                                onAddEndpointRule(rule.packageName, lockTarget, 0, EndpointAction.ALLOW)
+                            },
+                            onUnlockRule = {
+                                matchingRules.forEach { onDeleteEndpointRule(it.id) }
+                            },
+                            onReResolve = { onReResolveConnection(conn.solvedDomain, conn.destIp) },
+                            onGlobalSinkhole = { onBlockDomainGlobally(lockTarget) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = tactical.cardBorder)
+
+                // Manual Per-App Endpoint Rule Editor (Domain, IPv4, IPv6, CIDR + Optional Port)
+                Text(
+                    text = "MANUAL DOMAIN / IPv4 / IPv6 / CIDR LOCK",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newEndpointHost,
+                        onValueChange = { newEndpointHost = it },
+                        label = { Text("Domain, IPv4/v6 or CIDR") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1.7f)
+                    )
+                    OutlinedTextField(
+                        value = newEndpointPort,
+                        onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) newEndpointPort = it },
+                        label = { Text("Port") },
+                        placeholder = { Text("Any") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    EndpointAction.entries.forEach { act ->
+                        FilterChip(
+                            selected = selectedAction == act,
+                            onClick = { selectedAction = act },
+                            label = { Text(act.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (newEndpointHost.isNotBlank()) {
+                            val portInt = newEndpointPort.toIntOrNull()?.coerceIn(0, 65535) ?: 0
+                            onAddEndpointRule(rule.packageName, newEndpointHost, portInt, selectedAction)
+                            newEndpointHost = ""
+                            newEndpointPort = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save Connection Rule for ${rule.appName}")
+                }
+
+                if (endpoints.isNotEmpty()) {
+                    Text(
+                        text = "ACTIVE CONNECTION RULES (${endpoints.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        endpoints.forEach { ep ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (ep.port > 0) "${ep.hostOrIp}:${ep.port}" else ep.hostOrIp,
+                                            style = MonoTelemetryStyle
+                                        )
+                                        Text(
+                                            text = ep.action,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (ep.action == EndpointAction.ALLOW.name) tactical.safe else tactical.threat
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteEndpointRule(ep.id) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "Delete endpoint rule")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+private fun AppConnectionLockCard(
+    conn: AggregatedAppConnection,
+    existingRule: EndpointRuleEntity?,
+    liveReport: HostResolutionReport?,
+    timeText: String,
+    onLockAlways: () -> Unit,
+    onLockBgOnly: () -> Unit,
+    onAllowEndpoint: () -> Unit,
+    onUnlockRule: () -> Unit,
+    onReResolve: () -> Unit,
+    onGlobalSinkhole: () -> Unit
+) {
+    val tactical = LocalTacticalColors.current
+    val isLockedRule = existingRule?.action == EndpointAction.BLOCK.name
+    val isBgLockedRule = existingRule?.action == EndpointAction.BLOCK_BACKGROUND_ONLY.name
+    val isExplicitAllow = existingRule?.action == EndpointAction.ALLOW.name
+    val borderColor = when {
+        isLockedRule -> tactical.threat.copy(alpha = 0.65f)
+        isBgLockedRule -> tactical.warning.copy(alpha = 0.65f)
+        isExplicitAllow -> tactical.safe.copy(alpha = 0.65f)
+        else -> tactical.cardBorder
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Top badges: IPv4/IPv6 + Protocol + Source + Lock status
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    TagBadge(
+                        text = if (conn.isIpv6) "IPv6" else "IPv4",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    TagBadge(text = conn.protocol, color = MaterialTheme.colorScheme.secondary)
+                    if (conn.resolutionSource.isNotBlank()) {
+                        TagBadge(text = conn.resolutionSource, color = tactical.nearbyAccent)
+                    }
+                }
+                TagBadge(
+                    text = when {
+                        isLockedRule -> "LOCKED"
+                        isBgLockedRule -> "BG LOCK"
+                        isExplicitAllow -> "ALLOWED RULE"
+                        conn.blockedHits > 0 -> "${conn.blockedHits}/${conn.totalHits} BLOCKED"
+                        else -> "${conn.totalHits} HITS"
+                    },
+                    color = when {
+                        isLockedRule || conn.blockedHits > 0 -> tactical.threat
+                        isBgLockedRule -> tactical.warning
+                        else -> tactical.safe
+                    }
+                )
+            }
+
+            // Solved Domain (DNS / SNI)
+            if (conn.solvedDomain.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Dns,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Solved: ${conn.solvedDomain}",
+                        style = MonoTelemetryStyle,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Reverse-Resolved PTR Hostname
+            val effectivePtr = liveReport?.reversePtrHost?.ifBlank { conn.reversePtrHost } ?: conn.reversePtrHost
+            if (effectivePtr.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Public,
+                        contentDescription = null,
+                        tint = tactical.trackerAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "rDNS PTR: $effectivePtr",
+                        style = MonoTelemetryStyle,
+                        color = tactical.trackerAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Concrete IPv4 / IPv6 + Port + Timestamp + State
+            Text(
+                text = "${conn.destIp}:${conn.destPort} · ${conn.lastExecutionState} · $timeText",
+                style = MonoTelemetryStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            // Live Re-Resolution Result (IPv4 + IPv6 + PTR)
+            if (liveReport != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Re-Resolved (${liveReport.latencyMs}ms): ${liveReport.summary}",
+                            style = MonoTelemetryStyle,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (liveReport.resolvedIpv4s.isNotEmpty()) {
+                            Text(
+                                text = "IPv4 A: ${liveReport.resolvedIpv4s.joinToString(", ")}",
+                                style = MonoTelemetryStyle,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (liveReport.resolvedIpv6s.isNotEmpty()) {
+                            Text(
+                                text = "IPv6 AAAA: ${liveReport.resolvedIpv6s.take(2).joinToString(", ")}",
+                                style = MonoTelemetryStyle,
+                                color = tactical.nearbyAccent
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Instant 1-Tap Per-Connection Lock / Allow / Re-Resolve Actions
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if ((isLockedRule || isBgLockedRule) && existingRule != null) {
+                    FilledTonalButton(
+                        onClick = onUnlockRule,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text("Unlock", style = MaterialTheme.typography.labelSmall)
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onLockAlways,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Lock", style = MaterialTheme.typography.labelSmall, color = tactical.threat)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onLockBgOnly,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Filled.VisibilityOff, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("BG Lock", style = MaterialTheme.typography.labelSmall)
+                }
+
+                OutlinedButton(
+                    onClick = onAllowEndpoint,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Allow", style = MaterialTheme.typography.labelSmall, color = tactical.safe)
+                }
+
+                OutlinedButton(
+                    onClick = onReResolve,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Re-Resolve", style = MaterialTheme.typography.labelSmall)
+                }
+
+                OutlinedButton(
+                    onClick = onGlobalSinkhole,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text("Global Block", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
