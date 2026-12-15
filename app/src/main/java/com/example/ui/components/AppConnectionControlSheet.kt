@@ -117,6 +117,7 @@ fun AppFirewallInspectorSheet(
     activeNetworkBadge: String,
     isBlockedNow: Boolean,
     liveStatusReason: String,
+    globalAdBlockEnabled: Boolean,
     endpoints: List<EndpointRuleEntity>,
     recentAppLogs: List<ConnectionLogEntity>,
     hostResolutionReports: Map<String, HostResolutionReport>,
@@ -125,7 +126,11 @@ fun AppFirewallInspectorSheet(
     onUpdateRule: (AppRuleEntity) -> Unit,
     onSetApplyRules: (String, Boolean) -> Unit,
     onSetLockdownBypass: (String, Boolean) -> Unit,
+    onSetLockdownFgBg: (String, Boolean, Boolean) -> Unit,
+    onSetAllowAdsOverride: (String, Boolean) -> Unit,
+    onSetAppLocked: (String, Boolean) -> Unit,
     onResetAppRules: (String) -> Unit,
+    onUninstallApp: () -> Unit,
     onAddEndpointRule: (String, String, Int, EndpointAction) -> Unit,
     onDeleteEndpointRule: (Long) -> Unit,
     onBlockDomainGlobally: (String) -> Unit,
@@ -143,6 +148,7 @@ fun AppFirewallInspectorSheet(
     var newEndpointHost by remember { mutableStateOf("") }
     var newEndpointPort by remember { mutableStateOf("") }
     var selectedAction by remember { mutableStateOf(EndpointAction.BLOCK) }
+    var showAdvancedRadios by remember { mutableStateOf(false) }
 
     val aggregatedConnections = remember(recentAppLogs) {
         recentAppLogs
@@ -199,7 +205,7 @@ fun AppFirewallInspectorSheet(
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // App Identity Header
+            // App Identity Header + Quick Uninstall/App Info
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppIconBadge(packageName = rule.packageName, isSystem = rule.isSystemApp)
                 Spacer(Modifier.width(12.dp))
@@ -218,6 +224,14 @@ fun AppFirewallInspectorSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                OutlinedButton(
+                    onClick = onUninstallApp,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (rule.isSystemApp) "App Info" else "Uninstall", style = MaterialTheme.typography.labelSmall)
                 }
             }
 
@@ -287,7 +301,7 @@ fun AppFirewallInspectorSheet(
             HorizontalDivider(color = tactical.cardBorder)
 
             if (activeTab == InspectorTab.RULES_MATRIX) {
-                // NetGuard-style Master Switches: Apply Rules & Allow in Lockdown Mode
+                // NetGuard-style Master Switches + Zero-Compromise Lockdown FG/BG + AdBlocker + App Lock
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -300,28 +314,74 @@ fun AppFirewallInspectorSheet(
                     ) {
                         TacticalSwitchRow(
                             title = "Apply Firewall Rules & Conditions",
-                            subtitle = "NetGuard-style master switch. Set to BYPASSED to let this app skip rules.",
+                            subtitle = "NetGuard master switch. Set to BYPASS to skip firewall rules.",
                             isRightSelected = rule.applyRules,
                             leftLabel = "BYPASS",
                             rightLabel = "SECURED",
                             leftColor = tactical.warning,
                             rightColor = tactical.safe,
-                            leftStatusHint = "Rules BYPASSED (Open) · Click to apply firewall",
+                            leftStatusHint = "Rules BYPASSED (Open) · Click to secure",
                             rightStatusHint = "Rules APPLIED (Secured) · Click to bypass",
                             onToggle = { onSetApplyRules(rule.packageName, it) }
                         )
                         HorizontalDivider(color = tactical.cardBorder)
                         TacticalSwitchRow(
-                            title = "Lockdown Mode Access",
-                            subtitle = "Blocked by default during Lockdown Kill-Switch & Night Guard.",
+                            title = "Lockdown Mode Whitelist (Zero-Compromise)",
+                            subtitle = "Blocked by default in Lockdown. Even when OPEN, AdBlock, Malware, DNS & STUN shields stay enforced.",
                             isRightSelected = !rule.bypassLockdown,
                             leftLabel = "OPEN",
                             rightLabel = "BLOCKED",
                             leftColor = tactical.safe,
                             rightColor = tactical.threat,
                             leftStatusHint = "Whitelisted OPEN in Lockdown · Click to block",
-                            rightStatusHint = "BLOCKED in Lockdown (Default) · Click to open",
+                            rightStatusHint = "BLOCKED in Lockdown (Default) · Click to whitelist",
                             onToggle = { blockedInLockdown -> onSetLockdownBypass(rule.packageName, !blockedInLockdown) }
+                        )
+                        if (rule.bypassLockdown) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TacticalChannelChip(
+                                    label = "Lockdown FG",
+                                    allowed = rule.lockdownAllowForeground
+                                ) {
+                                    onSetLockdownFgBg(rule.packageName, !rule.lockdownAllowForeground, rule.lockdownAllowBackground)
+                                }
+                                TacticalChannelChip(
+                                    label = "Lockdown BG",
+                                    allowed = rule.lockdownAllowBackground
+                                ) {
+                                    onSetLockdownFgBg(rule.packageName, rule.lockdownAllowForeground, !rule.lockdownAllowBackground)
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = tactical.cardBorder)
+                        TacticalSwitchRow(
+                            title = "Per-App AdBlocker Control",
+                            subtitle = if (globalAdBlockEnabled) "Global AdBlocker is ON. Switch to ALLOW ADS only if this app requires ads."
+                            else "Global AdBlocker is currently OFF in Shield.",
+                            isRightSelected = !rule.allowAdsOverride,
+                            leftLabel = "ALLOW ADS",
+                            rightLabel = "BLOCK ADS",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "Ads ALLOWED for this app · Click to block",
+                            rightStatusHint = "Ads BLOCKED (Secured) · Click to allow ads",
+                            onToggle = { blockAds -> onSetAllowAdsOverride(rule.packageName, !blockAds) }
+                        )
+                        HorizontalDivider(color = tactical.cardBorder)
+                        TacticalSwitchRow(
+                            title = "App Lock (Biometric / Pattern / PIN)",
+                            subtitle = "Require Vault verification every time someone opens ${rule.appName}.",
+                            isRightSelected = rule.isAppLocked,
+                            leftLabel = "OPEN",
+                            rightLabel = "LOCKED",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.threat,
+                            leftStatusHint = "App is UNLOCKED · Click to lock with Vault",
+                            rightStatusHint = "App is LOCKED (Secured) · Click to unlock",
+                            onToggle = { locked -> onSetAppLocked(rule.packageName, locked) }
                         )
                     }
                 }
@@ -422,20 +482,27 @@ fun AppFirewallInspectorSheet(
                     TacticalChannelChip("Roaming", rule.allowRoaming) { onUpdateRule(rule.copy(allowRoaming = !rule.allowRoaming)) }
                 }
 
-                // Section 2: Cellular Generation Granularity (2G / 3G / 4G / 5G)
-                Text(
-                    text = "CELLULAR RADIO GENERATIONS (OPEN vs BLOCKED)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                // Collapsible Advanced Radio Guard (tucked out of main clutter per user request!)
+                OutlinedButton(
+                    onClick = { showAdvancedRadios = !showAdvancedRadios },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    TacticalChannelChip("2G", rule.allow2G) { onUpdateRule(rule.copy(allow2G = !rule.allow2G)) }
-                    TacticalChannelChip("3G", rule.allow3G) { onUpdateRule(rule.copy(allow3G = !rule.allow3G)) }
-                    TacticalChannelChip("4G LTE", rule.allow4G) { onUpdateRule(rule.copy(allow4G = !rule.allow4G)) }
-                    TacticalChannelChip("5G NR", rule.allow5G) { onUpdateRule(rule.copy(allow5G = !rule.allow5G)) }
+                    Text(
+                        text = if (showAdvancedRadios) "Hide Advanced 2G / 3G / 4G / 5G Radio Override"
+                        else "Advanced Cellular Radio Guard (2G / 3G / 4G / 5G)",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                if (showAdvancedRadios) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TacticalChannelChip("2G", rule.allow2G) { onUpdateRule(rule.copy(allow2G = !rule.allow2G)) }
+                        TacticalChannelChip("3G", rule.allow3G) { onUpdateRule(rule.copy(allow3G = !rule.allow3G)) }
+                        TacticalChannelChip("4G LTE", rule.allow4G) { onUpdateRule(rule.copy(allow4G = !rule.allow4G)) }
+                        TacticalChannelChip("5G NR", rule.allow5G) { onUpdateRule(rule.copy(allow5G = !rule.allow5G)) }
+                    }
                 }
 
                 // Section 3: Foreground / Background Activity & Tracker Blocking

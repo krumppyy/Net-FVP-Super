@@ -66,10 +66,11 @@ import java.util.Locale
 private enum class TrafficFilter(val label: String) {
     ALL("All"),
     BLOCKED("Blocked"),
+    ISOLATED("Isolated"),
+    TRACKERS("Ads & Trackers"),
+    NEARBY("Nearby/LAN"),
     IPV4("IPv4"),
     IPV6("IPv6"),
-    TRACKERS("Trackers"),
-    NEARBY("Nearby/LAN"),
     ALLOWED("Allowed")
 }
 
@@ -104,10 +105,12 @@ fun TrafficMonitorScreen(
             val matchFilter = when (filter) {
                 TrafficFilter.ALL -> true
                 TrafficFilter.BLOCKED -> log.decision != PacketDecision.ALLOWED.name
+                TrafficFilter.ISOLATED -> log.decision == PacketDecision.ISOLATION_BLOCKED.name
                 TrafficFilter.IPV4 -> !isIpv6
                 TrafficFilter.IPV6 -> isIpv6
                 TrafficFilter.TRACKERS -> log.decision == PacketDecision.BG_TRACKER_BLOCKED.name ||
                     log.decision == PacketDecision.FG_TRACKER_BLOCKED.name ||
+                    log.decision == PacketDecision.AD_BLOCKED.name ||
                     log.decision == PacketDecision.SINKHOLED.name
                 TrafficFilter.NEARBY -> log.decision == PacketDecision.NEARBY_BLOCKED.name
                 TrafficFilter.ALLOWED -> log.decision == PacketDecision.ALLOWED.name
@@ -115,6 +118,10 @@ fun TrafficMonitorScreen(
             matchQuery && matchFilter
         }
     }
+
+    val blockedCount = remember(logs) { logs.count { it.decision != PacketDecision.ALLOWED.name } }
+    val isolatedCount = remember(logs) { logs.count { it.decision == PacketDecision.ISOLATION_BLOCKED.name } }
+    val allowedCount = remember(logs) { logs.count { it.decision == PacketDecision.ALLOWED.name } }
 
     Column(
         modifier = Modifier
@@ -191,6 +198,22 @@ fun TrafficMonitorScreen(
                     onClick = { filter = tab },
                     label = { Text(tab.label, style = MaterialTheme.typography.labelLarge) }
                 )
+            }
+        }
+
+        if (logs.isNotEmpty()) {
+            val tacticalSummary = LocalTacticalColors.current
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TagBadge("Blocked: $blockedCount", tacticalSummary.threat)
+                if (isolatedCount > 0) {
+                    TagBadge("Isolated: $isolatedCount", tacticalSummary.cyanAccent)
+                }
+                TagBadge("Allowed: $allowedCount", tacticalSummary.safe)
             }
         }
 
@@ -394,13 +417,28 @@ private fun TrafficLogCard(
     val decisionEnum = runCatching { PacketDecision.valueOf(log.decision) }.getOrDefault(PacketDecision.ALLOWED)
     val badgeColor = when (decisionEnum) {
         PacketDecision.ALLOWED -> tactical.safe
-        PacketDecision.BG_TRACKER_BLOCKED, PacketDecision.FG_TRACKER_BLOCKED -> tactical.trackerAccent
+        PacketDecision.ISOLATION_BLOCKED -> tactical.cyanAccent
+        PacketDecision.BG_TRACKER_BLOCKED, PacketDecision.FG_TRACKER_BLOCKED, PacketDecision.AD_BLOCKED -> tactical.trackerAccent
         PacketDecision.NEARBY_BLOCKED -> tactical.nearbyAccent
         PacketDecision.RATE_LIMITED, PacketDecision.PORT_HARDENING_BLOCKED, PacketDecision.SCHEDULE_LOCKED -> tactical.warning
         else -> tactical.threat
     }
     val isIpv6 = log.destIp.contains(":")
     val destination = log.resolvedDomain.ifBlank { "${log.destIp}:${log.destPort}" }
+    val stateWord = when (log.executionState) {
+        "BACKGROUND" -> "in the background"
+        "SCREEN_OFF" -> "while screen was off"
+        else -> "on screen"
+    }
+    val plainEnglishSummary = when (decisionEnum) {
+        PacketDecision.ALLOWED -> "${log.appName} connected to $destination $stateWord."
+        PacketDecision.ISOLATION_BLOCKED -> "Isolation Box sealed ${log.appName}'s attempt to reach $destination $stateWord."
+        PacketDecision.AD_BLOCKED -> "Blocked ad server $destination inside ${log.appName}."
+        PacketDecision.BG_TRACKER_BLOCKED, PacketDecision.FG_TRACKER_BLOCKED ->
+            "Stopped tracker $destination from ${log.appName} $stateWord."
+        PacketDecision.NEARBY_BLOCKED -> "Blocked local network/nearby scan from ${log.appName}."
+        else -> "Blocked ${log.appName} from contacting $destination $stateWord."
+    }
 
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -447,6 +485,15 @@ private fun TrafficLogCard(
                 Spacer(Modifier.width(8.dp))
                 TagBadge(text = decisionEnum.label, color = badgeColor)
             }
+
+            // Plain-English First summary for effortless novice comprehension
+            Text(
+                text = plainEnglishSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
 
             Text(
                 text = buildString {

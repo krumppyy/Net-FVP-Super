@@ -51,8 +51,29 @@ interface AppRuleDao {
     @Query("UPDATE app_rules SET allowBackground = 0, allowScreenOff = 0, blockBackgroundTrackers = 1 WHERE isSystemApp = 0")
     suspend fun enforceForegroundOnlyForUserApps()
 
-    @Query("UPDATE app_rules SET allowWifi = 0, allowSim1 = 0, allowSim2 = 0, allowOtherNetwork = 0, allowBackground = 0, allowLanNearby = 0 WHERE isSystemApp = 1")
+    @Query("UPDATE app_rules SET allowWifi = 0, allowSim1 = 0, allowSim2 = 0, allowOtherNetwork = 0, allowForeground = 0, allowBackground = 0, allowScreenOff = 0, allowLanNearby = 0, applyRules = 1, isCustomConfigured = 1 WHERE isSystemApp = 1")
     suspend fun blockAllSystemApps()
+
+    @Query("UPDATE app_rules SET allowWifi = 0, allowSim1 = 0, allowSim2 = 0, allowOtherNetwork = 0, allowForeground = 0, allowBackground = 0, allowScreenOff = 0, allowLanNearby = 0, applyRules = 1, isCustomConfigured = 1 WHERE packageName != :selfPackage")
+    suspend fun blockAllApps(selfPackage: String)
+
+    @Query("UPDATE app_rules SET allowWifi = 0, allowSim1 = 0, allowSim2 = 0, allowOtherNetwork = 0, allowForeground = 0, allowBackground = 0, allowScreenOff = 0, allowLanNearby = 0, applyRules = 1, isCustomConfigured = 1 WHERE isSystemApp = 0 AND packageName != :selfPackage")
+    suspend fun blockAllUserApps(selfPackage: String)
+
+    @Query("UPDATE app_rules SET allowForeground = :allow, applyRules = 1, isCustomConfigured = 1 WHERE packageName != :selfPackage")
+    suspend fun setForegroundForAll(allow: Boolean, selfPackage: String)
+
+    @Query("UPDATE app_rules SET allowBackground = :allow, allowScreenOff = :allow, applyRules = 1, isCustomConfigured = 1 WHERE packageName != :selfPackage")
+    suspend fun setBackgroundForAll(allow: Boolean, selfPackage: String)
+
+    @Query("UPDATE app_rules SET allowSim1 = :allow, isCustomConfigured = 1 WHERE packageName != :selfPackage")
+    suspend fun setSim1ForAll(allow: Boolean, selfPackage: String)
+
+    @Query("UPDATE app_rules SET allowSim2 = :allow, isCustomConfigured = 1 WHERE packageName != :selfPackage")
+    suspend fun setSim2ForAll(allow: Boolean, selfPackage: String)
+
+    @Query("UPDATE app_rules SET allowSim1 = :allow, allowSim2 = :allow, isCustomConfigured = 1 WHERE packageName != :selfPackage")
+    suspend fun setAllMobileForAll(allow: Boolean, selfPackage: String)
 
     @Query("UPDATE app_rules SET allowWifi = 1, allowSim1 = 1, allowSim2 = 1, allowOtherNetwork = 1, allow2G = 1, allow3G = 1, allow4G = 1, allow5G = 1, allowForeground = 1, allowBackground = 1, allowScreenOff = 1, allowLanNearby = 1, applyRules = 1")
     suspend fun resetAllToAllow()
@@ -60,11 +81,29 @@ interface AppRuleDao {
     @Query("UPDATE app_rules SET bypassLockdown = :allow, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun setLockdownBypass(packageName: String, allow: Boolean, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE app_rules SET lockdownAllowForeground = :allowFg, lockdownAllowBackground = :allowBg, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setLockdownFgBg(packageName: String, allowFg: Boolean, allowBg: Boolean, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE app_rules SET bypassLockdown = 0")
     suspend fun clearAllLockdownWhitelist()
 
     @Query("UPDATE app_rules SET applyRules = :apply, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun setApplyRules(packageName: String, apply: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET allowAdsOverride = :allowAds, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setAllowAdsOverride(packageName: String, allowAds: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET allowAdsOverride = 0")
+    suspend fun clearAllAdsOverrides()
+
+    @Query("UPDATE app_rules SET isAppLocked = :locked, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setAppLocked(packageName: String, locked: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET isAppLocked = :locked WHERE isSystemApp = :isSystem AND packageName != :selfPackage")
+    suspend fun setAppLockedForGroup(isSystem: Boolean, locked: Boolean, selfPackage: String)
+
+    @Query("UPDATE app_rules SET isAppLocked = :locked WHERE packageName != :selfPackage")
+    suspend fun setAppLockedForAll(locked: Boolean, selfPackage: String)
 }
 
 @Dao
@@ -113,6 +152,9 @@ interface ConnectionLogDao {
 
     @Query("SELECT COUNT(*) FROM connection_logs WHERE decision != 'ALLOWED'")
     fun observeBlockedTotal(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM connection_logs WHERE decision = 'AD_BLOCKED'")
+    fun observeAdsBlocked(): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM connection_logs WHERE decision = 'BG_TRACKER_BLOCKED'")
     fun observeBgTrackersBlocked(): Flow<Int>

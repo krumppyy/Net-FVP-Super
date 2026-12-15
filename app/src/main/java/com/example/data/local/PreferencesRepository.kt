@@ -7,13 +7,17 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AppRowLayoutMode
 import com.example.data.model.AppThemeOption
 import com.example.data.model.DohProvider
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.ProxyProtocol
 import com.example.data.model.TacticalProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -37,6 +41,11 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_START_BOOT = booleanPreferencesKey("auto_start_boot")
         val IPV6_LEAK_GUARD = booleanPreferencesKey("ipv6_leak_guard")
         val CAPTIVE_PORTAL_BYPASS = booleanPreferencesKey("captive_portal_bypass")
+        val LOCK_ALL_MOBILE = booleanPreferencesKey("lock_all_mobile")
+        val LOCK_SIM1_GLOBAL = booleanPreferencesKey("lock_sim1_global")
+        val LOCK_SIM2_GLOBAL = booleanPreferencesKey("lock_sim2_global")
+        val BLOCK_2G_DOWNGRADE = booleanPreferencesKey("block_2g_downgrade")
+        val ADBLOCKER_GLOBAL = booleanPreferencesKey("adblocker_global")
         val BLOCK_BG_TRACKERS = booleanPreferencesKey("block_bg_trackers")
         val BLOCK_FG_TRACKERS = booleanPreferencesKey("block_fg_trackers")
         val BLOCK_NEARBY_LAN = booleanPreferencesKey("block_nearby_lan")
@@ -52,6 +61,7 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_DOH_CANARY_RESOLVERS = booleanPreferencesKey("block_doh_canary_resolvers")
         val BLOCK_STUN_WEBRTC = booleanPreferencesKey("block_stun_webrtc")
         val BLOCK_CLOUD_C2 = booleanPreferencesKey("block_cloud_c2")
+        val BLOCK_HOMOGRAPH_DNS = booleanPreferencesKey("block_homograph_dns")
         val QUARANTINE_NEW_APPS = booleanPreferencesKey("quarantine_new_apps")
         val ANTI_TAPJACKING = booleanPreferencesKey("anti_tapjacking")
         val SCREEN_PRIVACY_SECURE = booleanPreferencesKey("screen_privacy_secure_opt_in")
@@ -70,11 +80,53 @@ class PreferencesRepository(private val context: Context) {
         val CAT_ADS = booleanPreferencesKey("cat_ads")
         val CAT_MALWARE = booleanPreferencesKey("cat_malware")
         val CAT_CRYPTO = booleanPreferencesKey("cat_crypto")
+        // Upstream Proxy Chaining
+        val PROXY_CHAIN_ENABLED = booleanPreferencesKey("proxy_chain_enabled")
+        val PROXY_PROTOCOL = stringPreferencesKey("proxy_protocol")
+        val PROXY_HOST = stringPreferencesKey("proxy_host")
+        val PROXY_PORT = intPreferencesKey("proxy_port")
+        val PROXY_USERNAME = stringPreferencesKey("proxy_username")
+        val PROXY_PASSWORD = stringPreferencesKey("proxy_password")
+        val PROXY_BYPASS_LAN = booleanPreferencesKey("proxy_bypass_lan")
+        // Compact Matrix UI Preferences
+        val COMPACT_APP_LIST = booleanPreferencesKey("compact_app_list")
+        val APP_ROW_LAYOUT_MODE = stringPreferencesKey("app_row_layout_mode")
+        val SIMPLE_UI_MODE = booleanPreferencesKey("simple_ui_mode")
+        val COL_WIFI = booleanPreferencesKey("col_wifi")
+        val COL_SIM1 = booleanPreferencesKey("col_sim1")
+        val COL_SIM2 = booleanPreferencesKey("col_sim2")
+        val COL_FG = booleanPreferencesKey("col_fg")
+        val COL_BG = booleanPreferencesKey("col_bg")
+        val COL_ADS = booleanPreferencesKey("col_ads")
+        val COL_LOCK = booleanPreferencesKey("col_lock")
+        val COL_LOCKDOWN = booleanPreferencesKey("col_lockdown")
+        // Persistent Isolation Box
+        val ISOLATED_PACKAGES = stringSetPreferencesKey("isolated_packages")
+        val ISOLATION_STRIP_ADS = booleanPreferencesKey("isolation_strip_ads")
+        val ISOLATION_BLOCK_BG_LAN = booleanPreferencesKey("isolation_block_bg_lan")
+        val ISOLATION_BLOCK_CLEARTEXT = booleanPreferencesKey("isolation_block_cleartext")
+        val ISOLATION_AIRGAP = booleanPreferencesKey("isolation_airgap")
+        val ISOLATION_FORCE_PROXY = booleanPreferencesKey("isolation_force_proxy")
+        val ISOLATION_WIPE_CLIPBOARD = booleanPreferencesKey("isolation_wipe_clipboard")
+        // Intelligent Cleaner Auto-Scan
+        val CLEANER_AUTO_OPEN = booleanPreferencesKey("cleaner_auto_open")
+        val CLEANER_DAILY_CHECK = booleanPreferencesKey("cleaner_daily_check")
+        val LAST_CLEANER_SCAN_MS = longPreferencesKey("last_cleaner_scan_ms")
+        // Theme & Multi-Modal Vault / App Lock
         val THEME = stringPreferencesKey("theme")
         val DYNAMIC_MATERIAL_YOU = booleanPreferencesKey("dynamic_material_you")
+        val APP_LOCK_ENGINE = booleanPreferencesKey("app_lock_engine")
+        val VAULT_BIOMETRIC = booleanPreferencesKey("vault_biometric")
         val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val PIN_HASH = stringPreferencesKey("pin_hash")
+        val PATTERN_ENABLED = booleanPreferencesKey("pattern_enabled")
+        val PATTERN_SALT = stringPreferencesKey("pattern_salt")
+        val PATTERN_HASH = stringPreferencesKey("pattern_hash")
+        val HIDE_PATTERN_LINE = booleanPreferencesKey("hide_pattern_line")
+        val AUTO_RELOCK_SECS = intPreferencesKey("auto_relock_secs")
+        // Safe Cleaner Persisted SAF URIs
+        val CLEANER_TREE_URIS = stringSetPreferencesKey("cleaner_tree_uris")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -93,6 +145,11 @@ class PreferencesRepository(private val context: Context) {
         autoStartOnBoot = prefs[Keys.AUTO_START_BOOT] ?: true,
         ipv6LeakProtection = prefs[Keys.IPV6_LEAK_GUARD] ?: true,
         captivePortalBypass = prefs[Keys.CAPTIVE_PORTAL_BYPASS] ?: true,
+        lockAllMobileData = prefs[Keys.LOCK_ALL_MOBILE] ?: false,
+        lockSim1Global = prefs[Keys.LOCK_SIM1_GLOBAL] ?: false,
+        lockSim2Global = prefs[Keys.LOCK_SIM2_GLOBAL] ?: false,
+        block2gDowngradeGlobal = prefs[Keys.BLOCK_2G_DOWNGRADE] ?: true,
+        adBlockerGlobalEnabled = prefs[Keys.ADBLOCKER_GLOBAL] ?: true,
         blockBackgroundTrackersGlobal = prefs[Keys.BLOCK_BG_TRACKERS] ?: true,
         blockForegroundTrackersGlobal = prefs[Keys.BLOCK_FG_TRACKERS] ?: false,
         blockNearbyLanGlobal = prefs[Keys.BLOCK_NEARBY_LAN] ?: true,
@@ -108,6 +165,7 @@ class PreferencesRepository(private val context: Context) {
         blockDohCanaryAndResolvers = prefs[Keys.BLOCK_DOH_CANARY_RESOLVERS] ?: true,
         blockStunWebRtcLeaks = prefs[Keys.BLOCK_STUN_WEBRTC] ?: true,
         blockCloudC2Abuse = prefs[Keys.BLOCK_CLOUD_C2] ?: true,
+        blockHomographPhishingDns = prefs[Keys.BLOCK_HOMOGRAPH_DNS] ?: true,
         quarantineNewInstalledApps = prefs[Keys.QUARANTINE_NEW_APPS] ?: true,
         antiTapjackingEnabled = prefs[Keys.ANTI_TAPJACKING] ?: true,
         screenPrivacyFlagSecure = prefs[Keys.SCREEN_PRIVACY_SECURE] ?: false,
@@ -127,12 +185,50 @@ class PreferencesRepository(private val context: Context) {
         categoryAdsEnabled = prefs[Keys.CAT_ADS] ?: true,
         categoryMalwareEnabled = prefs[Keys.CAT_MALWARE] ?: true,
         categoryCryptoEnabled = prefs[Keys.CAT_CRYPTO] ?: true,
+        proxyChainEnabled = prefs[Keys.PROXY_CHAIN_ENABLED] ?: false,
+        proxyProtocol = prefs[Keys.PROXY_PROTOCOL]?.let { runCatching { ProxyProtocol.valueOf(it) }.getOrNull() }
+            ?: ProxyProtocol.SOCKS5,
+        proxyHost = prefs[Keys.PROXY_HOST] ?: "127.0.0.1",
+        proxyPort = prefs[Keys.PROXY_PORT] ?: 9050,
+        proxyUsername = prefs[Keys.PROXY_USERNAME] ?: "",
+        proxyPassword = prefs[Keys.PROXY_PASSWORD] ?: "",
+        proxyBypassLocalLan = prefs[Keys.PROXY_BYPASS_LAN] ?: true,
+        compactAppListMode = prefs[Keys.COMPACT_APP_LIST] ?: true,
+        appRowLayoutMode = prefs[Keys.APP_ROW_LAYOUT_MODE]?.let { runCatching { AppRowLayoutMode.valueOf(it) }.getOrNull() }
+            ?: AppRowLayoutMode.SINGLE_ROW_8_BIG,
+        isSimpleUiMode = prefs[Keys.SIMPLE_UI_MODE] ?: false,
+        showColWifi = prefs[Keys.COL_WIFI] ?: true,
+        showColSim1 = prefs[Keys.COL_SIM1] ?: true,
+        showColSim2 = prefs[Keys.COL_SIM2] ?: true,
+        showColFg = prefs[Keys.COL_FG] ?: true,
+        showColBg = prefs[Keys.COL_BG] ?: true,
+        showColAds = prefs[Keys.COL_ADS] ?: true,
+        showColLock = prefs[Keys.COL_LOCK] ?: true,
+        showColLockdown = prefs[Keys.COL_LOCKDOWN] ?: true,
+        isolatedPackages = prefs[Keys.ISOLATED_PACKAGES] ?: emptySet(),
+        isolationStripAdsTrackers = prefs[Keys.ISOLATION_STRIP_ADS] ?: true,
+        isolationBlockBgAndLan = prefs[Keys.ISOLATION_BLOCK_BG_LAN] ?: true,
+        isolationBlockCleartextQuicStun = prefs[Keys.ISOLATION_BLOCK_CLEARTEXT] ?: true,
+        isolationAirGapOffline = prefs[Keys.ISOLATION_AIRGAP] ?: false,
+        isolationForceProxy = prefs[Keys.ISOLATION_FORCE_PROXY] ?: false,
+        isolationWipeClipboardOnSwitch = prefs[Keys.ISOLATION_WIPE_CLIPBOARD] ?: true,
+        cleanerAutoScanOnOpen = prefs[Keys.CLEANER_AUTO_OPEN] ?: true,
+        cleanerDailyAutoCheckEnabled = prefs[Keys.CLEANER_DAILY_CHECK] ?: true,
+        lastCleanerScanMs = prefs[Keys.LAST_CLEANER_SCAN_MS] ?: 0L,
         theme = prefs[Keys.THEME]?.let { runCatching { AppThemeOption.valueOf(it) }.getOrNull() }
             ?: AppThemeOption.OBSIDIAN_CYBER,
         dynamicMaterialYou = prefs[Keys.DYNAMIC_MATERIAL_YOU] ?: false,
+        appLockEngineEnabled = prefs[Keys.APP_LOCK_ENGINE] ?: false,
+        vaultUseBiometric = prefs[Keys.VAULT_BIOMETRIC] ?: true,
         pinVaultEnabled = prefs[Keys.PIN_ENABLED] ?: false,
         pinSalt = prefs[Keys.PIN_SALT] ?: "",
-        pinHash = prefs[Keys.PIN_HASH] ?: ""
+        pinHash = prefs[Keys.PIN_HASH] ?: "",
+        vaultPatternEnabled = prefs[Keys.PATTERN_ENABLED] ?: false,
+        vaultPatternSalt = prefs[Keys.PATTERN_SALT] ?: "",
+        vaultPatternHash = prefs[Keys.PATTERN_HASH] ?: "",
+        vaultHidePatternLine = prefs[Keys.HIDE_PATTERN_LINE] ?: false,
+        vaultAutoRelockSeconds = prefs[Keys.AUTO_RELOCK_SECS] ?: 30,
+        cleanerTreeUris = prefs[Keys.CLEANER_TREE_URIS] ?: emptySet()
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -149,6 +245,11 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.AUTO_START_BOOT] = updated.autoStartOnBoot
             prefs[Keys.IPV6_LEAK_GUARD] = updated.ipv6LeakProtection
             prefs[Keys.CAPTIVE_PORTAL_BYPASS] = updated.captivePortalBypass
+            prefs[Keys.LOCK_ALL_MOBILE] = updated.lockAllMobileData
+            prefs[Keys.LOCK_SIM1_GLOBAL] = updated.lockSim1Global
+            prefs[Keys.LOCK_SIM2_GLOBAL] = updated.lockSim2Global
+            prefs[Keys.BLOCK_2G_DOWNGRADE] = updated.block2gDowngradeGlobal
+            prefs[Keys.ADBLOCKER_GLOBAL] = updated.adBlockerGlobalEnabled
             prefs[Keys.BLOCK_BG_TRACKERS] = updated.blockBackgroundTrackersGlobal
             prefs[Keys.BLOCK_FG_TRACKERS] = updated.blockForegroundTrackersGlobal
             prefs[Keys.BLOCK_NEARBY_LAN] = updated.blockNearbyLanGlobal
@@ -164,6 +265,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_DOH_CANARY_RESOLVERS] = updated.blockDohCanaryAndResolvers
             prefs[Keys.BLOCK_STUN_WEBRTC] = updated.blockStunWebRtcLeaks
             prefs[Keys.BLOCK_CLOUD_C2] = updated.blockCloudC2Abuse
+            prefs[Keys.BLOCK_HOMOGRAPH_DNS] = updated.blockHomographPhishingDns
             prefs[Keys.QUARANTINE_NEW_APPS] = updated.quarantineNewInstalledApps
             prefs[Keys.ANTI_TAPJACKING] = updated.antiTapjackingEnabled
             prefs[Keys.SCREEN_PRIVACY_SECURE] = updated.screenPrivacyFlagSecure
@@ -182,18 +284,52 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CAT_ADS] = updated.categoryAdsEnabled
             prefs[Keys.CAT_MALWARE] = updated.categoryMalwareEnabled
             prefs[Keys.CAT_CRYPTO] = updated.categoryCryptoEnabled
+            prefs[Keys.PROXY_CHAIN_ENABLED] = updated.proxyChainEnabled
+            prefs[Keys.PROXY_PROTOCOL] = updated.proxyProtocol.name
+            prefs[Keys.PROXY_HOST] = updated.proxyHost
+            prefs[Keys.PROXY_PORT] = updated.proxyPort
+            prefs[Keys.PROXY_USERNAME] = updated.proxyUsername
+            prefs[Keys.PROXY_PASSWORD] = updated.proxyPassword
+            prefs[Keys.PROXY_BYPASS_LAN] = updated.proxyBypassLocalLan
+            prefs[Keys.COMPACT_APP_LIST] = updated.compactAppListMode
+            prefs[Keys.APP_ROW_LAYOUT_MODE] = updated.appRowLayoutMode.name
+            prefs[Keys.SIMPLE_UI_MODE] = updated.isSimpleUiMode
+            prefs[Keys.COL_WIFI] = updated.showColWifi
+            prefs[Keys.COL_SIM1] = updated.showColSim1
+            prefs[Keys.COL_SIM2] = updated.showColSim2
+            prefs[Keys.COL_FG] = updated.showColFg
+            prefs[Keys.COL_BG] = updated.showColBg
+            prefs[Keys.COL_ADS] = updated.showColAds
+            prefs[Keys.COL_LOCK] = updated.showColLock
+            prefs[Keys.COL_LOCKDOWN] = updated.showColLockdown
+            prefs[Keys.ISOLATED_PACKAGES] = updated.isolatedPackages
+            prefs[Keys.ISOLATION_STRIP_ADS] = updated.isolationStripAdsTrackers
+            prefs[Keys.ISOLATION_BLOCK_BG_LAN] = updated.isolationBlockBgAndLan
+            prefs[Keys.ISOLATION_BLOCK_CLEARTEXT] = updated.isolationBlockCleartextQuicStun
+            prefs[Keys.ISOLATION_AIRGAP] = updated.isolationAirGapOffline
+            prefs[Keys.ISOLATION_FORCE_PROXY] = updated.isolationForceProxy
+            prefs[Keys.ISOLATION_WIPE_CLIPBOARD] = updated.isolationWipeClipboardOnSwitch
+            prefs[Keys.CLEANER_AUTO_OPEN] = updated.cleanerAutoScanOnOpen
+            prefs[Keys.CLEANER_DAILY_CHECK] = updated.cleanerDailyAutoCheckEnabled
+            prefs[Keys.LAST_CLEANER_SCAN_MS] = updated.lastCleanerScanMs
             prefs[Keys.THEME] = updated.theme.name
             prefs[Keys.DYNAMIC_MATERIAL_YOU] = updated.dynamicMaterialYou
+            prefs[Keys.APP_LOCK_ENGINE] = updated.appLockEngineEnabled
+            prefs[Keys.VAULT_BIOMETRIC] = updated.vaultUseBiometric
             prefs[Keys.PIN_ENABLED] = updated.pinVaultEnabled
             prefs[Keys.PIN_SALT] = updated.pinSalt
             prefs[Keys.PIN_HASH] = updated.pinHash
+            prefs[Keys.PATTERN_ENABLED] = updated.vaultPatternEnabled
+            prefs[Keys.PATTERN_SALT] = updated.vaultPatternSalt
+            prefs[Keys.PATTERN_HASH] = updated.vaultPatternHash
+            prefs[Keys.HIDE_PATTERN_LINE] = updated.vaultHidePatternLine
+            prefs[Keys.AUTO_RELOCK_SECS] = updated.vaultAutoRelockSeconds
+            prefs[Keys.CLEANER_TREE_URIS] = updated.cleanerTreeUris
         }
     }
 
     suspend fun setPin(pin: String) {
-        val saltBytes = ByteArray(16)
-        SecureRandom().nextBytes(saltBytes)
-        val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
+        val saltHex = randomSaltHex()
         val hashHex = sha256Hex("$saltHex:$pin")
         update { it.copy(pinVaultEnabled = true, pinSalt = saltHex, pinHash = hashHex) }
     }
@@ -203,8 +339,37 @@ class PreferencesRepository(private val context: Context) {
     }
 
     fun verifyPin(prefs: FirewallPreferences, candidatePin: String): Boolean {
-        if (!prefs.pinVaultEnabled || prefs.pinHash.isBlank()) return true
+        if (!prefs.pinVaultEnabled || prefs.pinHash.isBlank()) return false
         return sha256Hex("${prefs.pinSalt}:$candidatePin") == prefs.pinHash
+    }
+
+    suspend fun setPattern(nodes: List<Int>) {
+        val normalized = nodes.joinToString("-")
+        val saltHex = randomSaltHex()
+        val hashHex = sha256Hex("$saltHex:$normalized")
+        update {
+            it.copy(
+                vaultPatternEnabled = true,
+                vaultPatternSalt = saltHex,
+                vaultPatternHash = hashHex
+            )
+        }
+    }
+
+    suspend fun disablePattern() {
+        update { it.copy(vaultPatternEnabled = false, vaultPatternSalt = "", vaultPatternHash = "") }
+    }
+
+    fun verifyPattern(prefs: FirewallPreferences, candidateNodes: List<Int>): Boolean {
+        if (!prefs.vaultPatternEnabled || prefs.vaultPatternHash.isBlank()) return false
+        val normalized = candidateNodes.joinToString("-")
+        return sha256Hex("${prefs.vaultPatternSalt}:$normalized") == prefs.vaultPatternHash
+    }
+
+    private fun randomSaltHex(): String {
+        val saltBytes = ByteArray(16)
+        SecureRandom().nextBytes(saltBytes)
+        return saltBytes.joinToString("") { "%02x".format(it) }
     }
 
     private fun sha256Hex(input: String): String {

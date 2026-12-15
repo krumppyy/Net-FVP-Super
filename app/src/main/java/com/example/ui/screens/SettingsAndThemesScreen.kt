@@ -24,11 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.GppGood
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -38,6 +40,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,7 +57,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -61,11 +67,13 @@ import com.example.data.model.AppThemeOption
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.ui.components.PatternLockPad
 import com.example.ui.components.TacticalSwitchRow
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
 import com.example.ui.theme.themePreviewSwatches
 import com.example.vpn.AntiKillRuntimeState
+import com.example.vpn.BiometricAuthHelper
 
 @Composable
 fun SettingsAndThemesScreen(
@@ -78,14 +86,23 @@ fun SettingsAndThemesScreen(
     onUpdatePrefs: ((FirewallPreferences) -> FirewallPreferences) -> Unit,
     onEnablePin: (String) -> Unit,
     onDisablePin: () -> Unit,
+    onEnablePattern: (List<Int>) -> Unit,
+    onDisablePattern: () -> Unit,
     onLockVaultNow: () -> Unit,
+    onOpenTutorialGuide: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenAlwaysOnVpn: () -> Unit,
     onOpenBatteryOptimization: () -> Unit
 ) {
     val tactical = LocalTacticalColors.current
+    val context = LocalContext.current
+    val biometricSupported = remember { BiometricAuthHelper.isBiometricAvailable(context) }
     var showPinDialog by remember { mutableStateOf(false) }
+    var showPatternDialog by remember { mutableStateOf(false) }
+
+    val darkThemes = remember { AppThemeOption.entries.filter { it.isDark } }
+    val lightThemes = remember { AppThemeOption.entries.filter { !it.isDark } }
 
     LazyColumn(
         modifier = Modifier
@@ -94,74 +111,110 @@ fun SettingsAndThemesScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Visual Theme Gallery (6 Pro Themes + Material You)
+        // 0. PROMINENT NOVICE TUTORIAL & COMPLETE GUIDEBOOK MENU CARD
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f),
+                border = BorderStroke(1.3.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onOpenTutorialGuide)
+                    .testTag("settings_tutorial_menu_card")
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MenuBook,
+                            contentDescription = "Open Tutorial Guidebook",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(12.dp).size(26.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Novice Tutorial & Complete Guidebook",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Searchable 10-chapter plain-English manual covering Isolation Box, Hold-to-Inspect buttons, Intelligent RAM/SSD Cleaner, Home Widget & all shields.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // 0.5. Interface Mode (Simple Mode vs Pro Ops Mode)
         item {
             SettingsCard(
-                title = "PRO THEME GALLERY (6 THEMES)",
+                title = "INTERFACE MODE (SIMPLE VS PRO OPS)",
+                icon = Icons.Filled.VerifiedUser
+            ) {
+                TacticalSwitchRow(
+                    title = if (prefs.isSimpleUiMode) "Simple Mode (Novice-Friendly)" else "Pro Ops Mode (Full Telemetry)",
+                    subtitle = if (prefs.isSimpleUiMode) {
+                        "Streamlined dashboard & plain-English summaries with zero clutter."
+                    } else {
+                        "Shows live PPS waveform, full SOC protocol controls & raw IPv4/IPv6 telemetry."
+                    },
+                    isRightSelected = !prefs.isSimpleUiMode,
+                    leftLabel = "SIMPLE",
+                    rightLabel = "PRO",
+                    leftColor = tactical.safe,
+                    rightColor = MaterialTheme.colorScheme.primary,
+                    leftStatusHint = "Simple Mode active · Tap PRO for full telemetry",
+                    rightStatusHint = "Pro Ops Mode active · Tap SIMPLE for streamlined UI",
+                    onToggle = { isPro -> onUpdatePrefs { p -> p.copy(isSimpleUiMode = !isPro) } }
+                )
+            }
+        }
+
+        // 1. Visual Theme Gallery (10 Pro Themes: 5 Dark Ops + 5 Daylight Light Themes + Material You)
+        item {
+            SettingsCard(
+                title = "PRO THEME GALLERY (10 THEMES · 5 DARK + 5 LIGHT)",
                 icon = Icons.Filled.Palette
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppThemeOption.entries.forEach { option ->
-                        val selected = prefs.theme == option && !prefs.dynamicMaterialYou
-                        val (bgSwatch, primarySwatch, secSwatch) = themePreviewSwatches(option)
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            border = BorderStroke(
-                                1.5.dp,
-                                if (selected) MaterialTheme.colorScheme.primary else tactical.cardBorder
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    onSetTheme(option)
-                                }
-                                .testTag("theme_option_${option.name.lowercase()}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(
-                                        Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(bgSwatch)
-                                    )
-                                    Box(
-                                        Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(primarySwatch)
-                                    )
-                                    Box(
-                                        Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(secSwatch)
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(option.displayName, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        option.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (selected) {
-                                    Icon(
-                                        Icons.Filled.CheckCircle,
-                                        contentDescription = "Active theme",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
+                    Text(
+                        text = "DAYLIGHT & STUDIO LIGHT THEMES (5)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    lightThemes.forEach { option ->
+                        ThemeOptionRow(
+                            option = option,
+                            selected = prefs.theme == option && !prefs.dynamicMaterialYou,
+                            onClick = { onSetTheme(option) }
+                        )
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "DARK OPS & STEALTH THEMES (5)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    darkThemes.forEach { option ->
+                        ThemeOptionRow(
+                            option = option,
+                            selected = prefs.theme == option && !prefs.dynamicMaterialYou,
+                            onClick = { onSetTheme(option) }
+                        )
                     }
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -183,7 +236,105 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 2. VPN Engine Mode Switcher
+        // 2. Multi-Modal Vault Security (Biometric / Fingerprint + 3x3 Pattern + PIN)
+        item {
+            SettingsCard(
+                title = "VAULT LOCK (BIOMETRIC · 3×3 PATTERN · PIN)",
+                icon = Icons.Filled.Lock
+            ) {
+                Text(
+                    text = "Protects both Net FVP Super and all locked apps in Tools > App Lock. 5 failed attempts trigger a 30s anti-brute-force lockout.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                TacticalSwitchRow(
+                    title = if (prefs.vaultPatternEnabled) "3×3 Pattern Vault Active" else "3×3 Pattern Vault Lock",
+                    subtitle = "Salted SHA-256 pattern lock with haptic grid & stealth hide-line option.",
+                    isRightSelected = prefs.vaultPatternEnabled,
+                    leftLabel = "OFF",
+                    rightLabel = "LOCKED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Pattern Lock OFF · Click LOCKED to draw pattern",
+                    rightStatusHint = "Pattern Lock ACTIVE · Click OFF to disable",
+                    onToggle = { enable -> if (enable) showPatternDialog = true else onDisablePattern() }
+                )
+
+                if (prefs.vaultPatternEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { showPatternDialog = true }, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.GridOn, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Change Pattern")
+                        }
+                    }
+                    TacticalSwitchRow(
+                        title = "Stealth Pattern Mode (Hide Trace Line)",
+                        subtitle = "Stops shoulder-surfers from seeing your pattern path while drawing",
+                        isRightSelected = prefs.vaultHidePatternLine,
+                        leftLabel = "VISIBLE",
+                        rightLabel = "STEALTH",
+                        leftColor = tactical.warning,
+                        rightColor = tactical.safe,
+                        leftStatusHint = "Pattern line visible · Click STEALTH to hide line",
+                        rightStatusHint = "Stealth mode active · Pattern line hidden",
+                        onToggle = { hide -> onUpdatePrefs { it.copy(vaultHidePatternLine = hide) } }
+                    )
+                }
+
+                HorizontalDivider(color = tactical.cardBorder)
+
+                TacticalSwitchRow(
+                    title = if (prefs.pinVaultEnabled) "Numeric PIN Vault Active" else "Numeric PIN Vault Lock",
+                    subtitle = "4–6 digit salted SHA-256 PIN (works standalone or as backup to Pattern/Biometric).",
+                    isRightSelected = prefs.pinVaultEnabled,
+                    leftLabel = "OFF",
+                    rightLabel = "LOCKED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "PIN OFF · Click LOCKED to set PIN",
+                    rightStatusHint = "PIN Vault ACTIVE · Click OFF to disable",
+                    onToggle = { enable -> if (enable) showPinDialog = true else onDisablePin() }
+                )
+
+                if (prefs.pinVaultEnabled) {
+                    OutlinedButton(onClick = { showPinDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Change PIN")
+                    }
+                }
+
+                HorizontalDivider(color = tactical.cardBorder)
+
+                TacticalSwitchRow(
+                    title = "Fingerprint / Biometric Unlock",
+                    subtitle = if (biometricSupported) "Use Android hardware Fingerprint or Face unlock for instant Vault access"
+                    else "Enroll a Fingerprint/Biometric in Android Settings to use hardware unlock",
+                    isRightSelected = prefs.vaultUseBiometric && biometricSupported,
+                    leftLabel = "OFF",
+                    rightLabel = "ACTIVE",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Biometric unlock OFF · Click ACTIVE to enable",
+                    rightStatusHint = "Biometric unlock ACTIVE · Click OFF to disable",
+                    onToggle = { useBio -> onUpdatePrefs { it.copy(vaultUseBiometric = useBio) } }
+                )
+
+                if (prefs.hasVaultLockConfigured) {
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = onLockVaultNow,
+                        modifier = Modifier.fillMaxWidth().testTag("lock_vault_now_button")
+                    ) {
+                        Icon(Icons.Filled.Fingerprint, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Lock Vault Now")
+                    }
+                }
+            }
+        }
+
+        // 3. VPN Engine Mode Switcher
         item {
             SettingsCard(
                 title = "LOCAL VPN ENGINE MODE",
@@ -191,11 +342,10 @@ fun SettingsAndThemesScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     EngineMode.entries.forEach { mode ->
-                        val selected = prefs.engineMode == mode
                         SelectableOptionRow(
                             title = mode.title,
                             subtitle = mode.subtitle,
-                            selected = selected,
+                            selected = prefs.engineMode == mode,
                             onClick = { onSetEngineMode(mode) }
                         )
                     }
@@ -203,7 +353,7 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 3. Firewall Posture Switcher
+        // 4. Firewall Posture Switcher
         item {
             SettingsCard(
                 title = "FIREWALL POSTURE",
@@ -211,11 +361,10 @@ fun SettingsAndThemesScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FirewallPosture.entries.forEach { posture ->
-                        val selected = prefs.posture == posture
                         SelectableOptionRow(
                             title = posture.title,
                             subtitle = posture.subtitle,
-                            selected = selected,
+                            selected = prefs.posture == posture,
                             onClick = { onSetPosture(posture) }
                         )
                     }
@@ -223,14 +372,14 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 4. Anti-Kill, Zero-Gap Kernel Lockdown & Boot Persistence
+        // 5. Anti-Kill, Zero-Gap Kernel Lockdown & Boot Persistence
         item {
             SettingsCard(
                 title = "ANTI-KILL & ZERO-GAP KERNEL SHIELD",
                 icon = Icons.Filled.GppGood
             ) {
                 Text(
-                    text = "Other apps cannot kill an active Android Foreground VpnService. To prevent even a single yoctosecond of packet leak if the OS or an OEM task cleaner restarts the process, arm all three hardware/OS layers below:",
+                    text = "To prevent packet leaks if the OS restarts the process, arm all three hardware/OS layers below:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -248,7 +397,7 @@ fun SettingsAndThemesScreen(
                         AntiKillStatusLine(
                             label = "1. Kernel Zero-Leak Lock (Always-On + Block Without VPN)",
                             status = when {
-                                antiKillState.isKernelLockdownActive -> "LOCKED (0 ys leak)"
+                                antiKillState.isKernelLockdownActive -> "LOCKED (0 leak)"
                                 antiKillState.isAlwaysOnActive -> "ALWAYS-ON ONLY"
                                 else -> "ENABLE IN VPN SETTINGS"
                             },
@@ -260,7 +409,7 @@ fun SettingsAndThemesScreen(
                             active = isBatteryUnrestricted
                         )
                         AntiKillStatusLine(
-                            label = "3. Make-Before-Break TUN + Task-Swipe & Watchdog",
+                            label = "3. Make-Before-Break TUN + Watchdog",
                             status = "ARMED · ${antiKillState.watchdogRecoveries} recoveries",
                             active = true
                         )
@@ -270,33 +419,29 @@ fun SettingsAndThemesScreen(
                 Spacer(Modifier.height(4.dp))
                 TacticalSwitchRow(
                     title = "Auto-Start on Boot & Reboot",
-                    subtitle = "Automatically arms Net FVP Super after device boot, direct-boot unlock, or app update",
+                    subtitle = "Automatically arms Net FVP Super after device boot or update",
                     isRightSelected = prefs.autoStartOnBoot,
                     leftLabel = "OFF",
                     rightLabel = "ARMED",
                     leftColor = tactical.warning,
                     rightColor = tactical.safe,
-                    leftStatusHint = "Boot Auto-Start OFF (Unprotected on reboot) · Click to arm",
-                    rightStatusHint = "Boot Auto-Start ARMED (Secured) · Click to turn off",
+                    leftStatusHint = "Boot Auto-Start OFF · Click to arm",
+                    rightStatusHint = "Boot Auto-Start ARMED · Click to turn off",
                     onToggle = { onUpdatePrefs { p -> p.copy(autoStartOnBoot = it) } }
                 )
 
                 FilledTonalButton(
                     onClick = onOpenAlwaysOnVpn,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_always_on_vpn_button")
+                    modifier = Modifier.fillMaxWidth().testTag("open_always_on_vpn_button")
                 ) {
                     Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Enable Always-On VPN & Block Connections Without VPN")
+                    Text("Enable Always-On VPN & Block Without VPN")
                 }
 
                 OutlinedButton(
                     onClick = onOpenBatteryOptimization,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_battery_unrestricted_button")
+                    modifier = Modifier.fillMaxWidth().testTag("open_battery_unrestricted_button")
                 ) {
                     Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -305,109 +450,61 @@ fun SettingsAndThemesScreen(
                         else "Set Net FVP Super to Unrestricted Battery"
                     )
                 }
-
-                Text(
-                    text = "Tip: Pull down your Android Quick Settings shade and add the 'Net FVP Shield' tile for one-tap control from anywhere.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
-        // 4b. App Self-Hardening (Anti-Tapjacking & Screen-Capture Protection)
+        // 6. App Self-Hardening
         item {
             SettingsCard(
-                title = "APP SELF-HARDENING (ANTI-TAPJACKING & SCREEN PRIVACY)",
+                title = "APP SELF-HARDENING (TAPJACKING & SCREEN PRIVACY)",
                 icon = Icons.Filled.VerifiedUser
             ) {
                 TacticalSwitchRow(
                     title = "Anti-Tapjacking Overlay Shield",
-                    subtitle = "Automatically rejects taps when any malicious overlay covers Net FVP Super controls",
+                    subtitle = "Rejects taps when any malicious overlay covers Net FVP Super controls",
                     isRightSelected = prefs.antiTapjackingEnabled,
                     leftLabel = "OPEN",
                     rightLabel = "SECURED",
                     leftColor = tactical.warning,
                     rightColor = tactical.safe,
-                    leftStatusHint = "Overlay clicks OPEN · Click SECURED to block tapjacking",
-                    rightStatusHint = "Tapjacking BLOCKED (Secured) · Click OPEN to allow overlays",
+                    leftStatusHint = "Overlay clicks OPEN · Click SECURED to block",
+                    rightStatusHint = "Tapjacking BLOCKED · Click OPEN to allow",
                     onToggle = { onUpdatePrefs { p -> p.copy(antiTapjackingEnabled = it) } }
                 )
                 TacticalSwitchRow(
                     title = "Screenshot & Screen-Recorder Shield (FLAG_SECURE)",
-                    subtitle = "Opt-in: blocks screenshots, screen recorders, and remote/emulator display mirroring when secured",
+                    subtitle = "Opt-in: blocks screenshots, screen recorders, and display mirroring when secured",
                     isRightSelected = prefs.screenPrivacyFlagSecure,
                     leftLabel = "OPEN",
                     rightLabel = "SECURED",
                     leftColor = tactical.warning,
                     rightColor = tactical.safe,
-                    leftStatusHint = "Display & screenshots OPEN · Click SECURED to enable FLAG_SECURE",
-                    rightStatusHint = "Screen capture BLOCKED (FLAG_SECURE) · Click OPEN to allow",
+                    leftStatusHint = "Display & screenshots OPEN · Click SECURED for FLAG_SECURE",
+                    rightStatusHint = "Screen capture BLOCKED (FLAG_SECURE) · Click OPEN",
                     onToggle = { onUpdatePrefs { p -> p.copy(screenPrivacyFlagSecure = it) } }
                 )
             }
         }
 
-        // 5. PIN Vault Lock & Tamper Protection
-        item {
-            SettingsCard(
-                title = "PIN VAULT LOCK & TAMPER PROTECTION",
-                icon = Icons.Filled.Lock
-            ) {
-                TacticalSwitchRow(
-                    title = if (prefs.pinVaultEnabled) "PIN Vault Lock Active" else "PIN Vault Lock",
-                    subtitle = "Stored locally using salted SHA-256 hash. Prevents unauthorized changes to firewall rules.",
-                    isRightSelected = prefs.pinVaultEnabled,
-                    leftLabel = "OPEN",
-                    rightLabel = "LOCKED",
-                    leftColor = tactical.warning,
-                    rightColor = tactical.safe,
-                    leftStatusHint = "App is OPEN without PIN · Click LOCKED to set PIN",
-                    rightStatusHint = "PIN Vault LOCKED (Secured) · Click OPEN to disable",
-                    onToggle = { enable ->
-                        if (enable) showPinDialog = true else onDisablePin()
-                    }
-                )
-                if (prefs.pinVaultEnabled) {
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { showPinDialog = true },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Change PIN")
-                        }
-                        Button(
-                            onClick = onLockVaultNow,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Lock Now")
-                        }
-                    }
-                }
-            }
-        }
-
-        // 6. Rule Backup & Restore (SAF - Zero Storage Permissions)
+        // 7. Rule Backup & Restore
         item {
             SettingsCard(
                 title = "PORTABLE RULE BACKUP & RESTORE",
                 icon = Icons.Filled.Backup
             ) {
                 Text(
-                    text = "Export or restore all per-app 13-channel rules, endpoint overrides, custom blocklists, and settings as local JSON.",
+                    text = "Export or restore all per-app rules, endpoint overrides, custom blocklists, and settings as local JSON.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
                         onClick = onExportBackup,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("export_backup_button")
+                        modifier = Modifier.weight(1f).testTag("export_backup_button")
                     ) {
                         Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -415,9 +512,7 @@ fun SettingsAndThemesScreen(
                     }
                     OutlinedButton(
                         onClick = onImportBackup,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("import_backup_button")
+                        modifier = Modifier.weight(1f).testTag("import_backup_button")
                     ) {
                         Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -427,7 +522,7 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 7. Zero Google Dependencies Verification Card
+        // 8. Zero Google Dependencies Badge
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -447,11 +542,7 @@ fun SettingsAndThemesScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text(
-                            text = "100% Zero Google Dependencies",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = tactical.safe
-                        )
+                        Text("100% Zero Google Dependencies", style = MaterialTheme.typography.titleSmall, color = tactical.safe)
                         Text(
                             text = "Net FVP Super uses zero Firebase, zero Google Play Services, zero analytics SDKs, and stores all rules locally on-device.",
                             style = MaterialTheme.typography.bodySmall,
@@ -473,6 +564,63 @@ fun SettingsAndThemesScreen(
                 showPinDialog = false
             }
         )
+    }
+
+    if (showPatternDialog) {
+        SetupPatternDialog(
+            onDismiss = { showPatternDialog = false },
+            onConfirmPattern = { nodes ->
+                onEnablePattern(nodes)
+                showPatternDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun ThemeOptionRow(
+    option: AppThemeOption,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val tactical = LocalTacticalColors.current
+    val (bgSwatch, primarySwatch, secSwatch) = themePreviewSwatches(option)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(
+            1.5.dp,
+            if (selected) MaterialTheme.colorScheme.primary else tactical.cardBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag("theme_option_${option.name.lowercase()}")
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.size(20.dp).clip(CircleShape).background(bgSwatch))
+                Box(Modifier.size(20.dp).clip(CircleShape).background(primarySwatch))
+                Box(Modifier.size(20.dp).clip(CircleShape).background(secSwatch))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(option.displayName, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    option.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (selected) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = "Active theme", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
     }
 }
 
@@ -575,7 +723,7 @@ private fun SetupPinDialog(
         title = { Text("Configure PIN Vault Lock") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Choose a 4 to 6 digit numeric PIN to protect Net FVP Super.")
+                Text("Choose a 4 to 6 digit numeric PIN to protect Net FVP Super & App Lock.")
                 OutlinedTextField(
                     value = pin1,
                     onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pin1 = it },
@@ -606,8 +754,65 @@ private fun SetupPinDialog(
                         else -> onConfirmPin(pin1)
                     }
                 }
+            ) { Text("Save PIN") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun SetupPatternDialog(
+    onDismiss: () -> Unit,
+    onConfirmPattern: (List<Int>) -> Unit
+) {
+    var firstPattern by remember { mutableStateOf<List<Int>?>(null) }
+    var statusMsg by remember { mutableStateOf("Draw your new pattern (connect at least 4 dots)") }
+    var isError by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (firstPattern == null) "Draw 3×3 Vault Pattern" else "Confirm Your Pattern") },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Save PIN")
+                Text(
+                    text = statusMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PatternLockPad(
+                    enabled = true,
+                    hidePatternLine = false,
+                    onPatternComplete = { nodes ->
+                        if (nodes.size < 4) {
+                            statusMsg = "Too short — connect at least 4 dots"
+                            isError = true
+                        } else if (firstPattern == null) {
+                            firstPattern = nodes
+                            statusMsg = "Great! Draw the same pattern again to confirm"
+                            isError = false
+                        } else if (firstPattern == nodes) {
+                            onConfirmPattern(nodes)
+                        } else {
+                            statusMsg = "Patterns did not match. Try confirming again or reset."
+                            isError = true
+                        }
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            if (firstPattern != null) {
+                TextButton(onClick = {
+                    firstPattern = null
+                    statusMsg = "Draw your new pattern (connect at least 4 dots)"
+                    isError = false
+                }) { Text("Start Over") }
             }
         },
         dismissButton = {

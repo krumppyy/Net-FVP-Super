@@ -125,13 +125,20 @@ class NetFvpVpnService : VpnService() {
             delegate.createSocket(address, port, localAddress, localPort).also { protect(it) }
     }
 
-    private val dohClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .socketFactory(protectedSocketFactory)
-            .connectionSpecs(listOf(okhttp3.ConnectionSpec.MODERN_TLS))
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .build()
+    @Volatile
+    private var dohClientSignature: String = ""
+    @Volatile
+    private var cachedDohClient: OkHttpClient? = null
+
+    private fun getActiveDohClient(): OkHttpClient {
+        val p = cachedPrefs
+        val sig = "${p.proxyChainEnabled}|${p.proxyProtocol.name}|${p.proxyHost}|${p.proxyPort}|${p.proxyUsername}"
+        val existing = cachedDohClient
+        if (existing != null && sig == dohClientSignature) return existing
+        val created = ProxyChainEngine.buildDohHttpClient(protectedSocketFactory, p)
+        cachedDohClient = created
+        dohClientSignature = sig
+        return created
     }
 
     override fun onCreate() {
@@ -141,6 +148,12 @@ class NetFvpVpnService : VpnService() {
         networkMonitor = NetworkAndAppMonitor(
             context = this,
             onStateChanged = { state ->
+                val foregroundChanged = state.foregroundPackage != cachedNetState.foregroundPackage
+                val needsFgTunnelReload = foregroundChanged && (
+                    cachedPrefs.isLockdownMode ||
+                        cachedPrefs.engineMode == EngineMode.SINKHOLE_FAST ||
+                        com.example.isolation.IsolationBoxRuntime.state.value.isRunning
+                    )
                 val transportChanged = state.transport != cachedNetState.transport ||
                     state.simSlot != cachedNetState.simSlot ||
                     state.cellularGen != cachedNetState.cellularGen ||
@@ -148,7 +161,16 @@ class NetFvpVpnService : VpnService() {
                     state.isScreenOn != cachedNetState.isScreenOn
                 cachedNetState = state
                 FirewallRuntimeHub.updateActiveNetwork(state)
-                if (FirewallRuntimeHub.isVpnRunning.value && transportChanged) {
+                if (!state.isScreenOn) {
+                    AppLockGuardMonitor.onScreenTurnedOff()
+                }
+                AppLockGuardMonitor.onForegroundPackageObserved(
+                    context = applicationContext,
+                    foregroundPkg = state.foregroundPackage,
+                    prefs = cachedPrefs,
+                    rulesByPkg = cachedRulesByPkg
+                )
+                if (FirewallRuntimeHub.isVpnRunning.value && (transportChanged || needsFgTunnelReload)) {
                     scheduleDebouncedTunnelReload()
                 }
             },
@@ -499,10 +521,30 @@ class NetFvpVpnService : VpnService() {
                 }
             }
             runCatching { builder.addDisallowedApplication(packageName) }
-            // NetGuard-style Apply Rules OFF -> natively exclude app from TUN unless Lockdown is engaged
+            // Apply native HTTP proxy chaining on Android 10+ when HTTP_CONNECT proxy chaining is enabled
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                prefs.proxyChainEnabled &&
+                prefs.proxyProtocol == com.example.data.model.ProxyProtocol.HTTP_CONNECT &&
+                prefs.proxyHost.isNotBlank() &&
+                prefs.proxyPort in 1..65535
+            ) {
+                runCatching {
+                    val exclusions = if (prefs.proxyBypassLocalLan) {
+                        listOf("localhost", "127.0.0.1", "10.*", "192.168.*")
+                    } else {
+                        emptyList()
+                    }
+                    builder.setHttpProxy(
+                        android.net.ProxyInfo.buildDirectProxy(prefs.proxyHost.trim(), prefs.proxyPort, exclusions)
+                    )
+                }
+            }
+            // NetGuard-style Apply Rules OFF -> natively exclude app from TUN unless Lockdown or Isolation Box is active
             if (!prefs.isLockdownMode) {
                 cachedRulesByPkg.values
-                    .filter { !it.applyRules }
+                    .filter { rule ->
+                        !rule.applyRules && !com.example.isolation.IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName)
+                    }
                     .forEach { bypassed ->
                         runCatching { builder.addDisallowedApplication(bypassed.packageName) }
                     }
@@ -577,6 +619,9 @@ class NetFvpVpnService : VpnService() {
             FirewallRuntimeHub.incrementInspected(isBlocked)
             if (isBlocked) {
                 blockedInSecond.incrementAndGet()
+                if (eval.decision == PacketDecision.ISOLATION_BLOCKED) {
+                    com.example.isolation.IsolationBoxRuntime.recordIsolatedLeakBlocked(applicationContext)
+                }
             }
 
             // Handle both IPv4 & IPv6 DNS queries cleanly
@@ -692,14 +737,20 @@ class NetFvpVpnService : VpnService() {
                                         "QUIC_BYPASS" -> "QUIC / HTTP3 Bypass Blocked (Forced TCP)"
                                         "PLAINTEXT_HTTP" -> "Insecure Plaintext HTTP Blocked"
                                         "DANGEROUS_PORT" -> "High-Risk Port Attempt Blocked"
+                                        "HOMOGRAPH_PHISHING" -> "IDN Homograph / Phishing Domain Blocked"
+                                        "STINGRAY_2G" -> "2G Downgrade / IMSI-Catcher Guard Triggered"
+                                        "ISOLATION_AIRGAP" -> "Isolation Box Air-Gap Blocked Traffic"
+                                        "ISOLATION_BG" -> "Isolation Box Sealed Background Leak"
+                                        "ISOLATION_LAN" -> "Isolation Box Blocked Local LAN Probe"
+                                        "ISOLATION_PROTOCOL" -> "Isolation Box Blocked Cleartext/QUIC/STUN"
                                         else -> "Firewall Threat Mitigated"
                                     },
                                     description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
                                     sourceInfo = pkgName,
                                     category = eval.threatCategory,
                                     severity = when (eval.threatCategory) {
-                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT" -> ThreatSeverity.CRITICAL.name
-                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP" -> ThreatSeverity.HIGH.name
+                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G" -> ThreatSeverity.CRITICAL.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL" -> ThreatSeverity.HIGH.name
                                         else -> ThreatSeverity.MEDIUM.name
                                     },
                                     actionTaken = eval.decision.label
@@ -788,7 +839,7 @@ class NetFvpVpnService : VpnService() {
             .header("Accept", "application/dns-message")
             .post(dnsPayload.toRequestBody("application/dns-message".toMediaType()))
             .build()
-        dohClient.newCall(req).execute().use { resp ->
+        getActiveDohClient().newCall(req).execute().use { resp ->
             if (resp.isSuccessful) resp.body?.bytes() else null
         }
     }.getOrNull()

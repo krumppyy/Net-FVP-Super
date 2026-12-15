@@ -5,17 +5,28 @@ import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.EndpointRuleEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.ActiveTransport
+import com.example.data.model.AppRowLayoutMode
+import com.example.data.model.AppThemeOption
 import com.example.data.model.BlocklistCategory
 import com.example.data.model.CellularGen
+import com.example.data.model.CleanerCategory
+import com.example.data.model.DeviceHealthSnapshot
+import com.example.data.model.DohProvider
 import com.example.data.model.EndpointAction
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.PacketDecision
+import com.example.data.model.RamTelemetry
 import com.example.data.model.SimSlot
+import com.example.data.model.StorageOverview
+import com.example.isolation.IsolationBoxRuntime
+import com.example.tools.SafeStorageCleanerEngine
+import com.example.ui.components.isBlockedSandboxHost
 import com.example.vpn.NearbyProtocolType
 import com.example.vpn.PacketInspector
 import com.example.vpn.ParsedPacket
 import com.example.vpn.RuleEvaluator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -728,5 +739,369 @@ class ExampleUnitTest {
         assertNotNull(parsedLocalTun)
         assertEquals(NearbyProtocolType.PRIVATE_LAN, parsedUla!!.nearbyType)
         assertEquals(NearbyProtocolType.NONE, parsedLocalTun!!.nearbyType)
+    }
+
+    @Test
+    fun v2_zeroCompromiseLockdownFgBg_adBlockerOverride_multiSim2gGuard_and_homograph() {
+        val evaluator = RuleEvaluator()
+        val appRule = AppRuleEntity(
+            packageName = "com.example.chat",
+            uid = 10950,
+            appName = "Secure Chat",
+            isSystemApp = false,
+            allowWifi = true,
+            allowSim1 = true,
+            allowSim2 = true,
+            allow2G = true,
+            allowForeground = true,
+            allowBackground = true,
+            bypassLockdown = true,
+            lockdownAllowForeground = true,
+            lockdownAllowBackground = false,
+            allowAdsOverride = false
+        )
+        val httpsPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "93.184.216.34",
+            sourcePort = 53000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 40, totalLength = 80,
+            tlsSniDomain = "chat.example.org"
+        )
+        val adDnsPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 17, protocolName = "DNS",
+            sourceIp = "10.215.173.1", destIp = "10.215.173.2",
+            sourcePort = 53001, destPort = 53,
+            headerLength = 20, payloadOffset = 28, payloadLength = 32, totalLength = 60,
+            dnsQueryDomain = "googleads.g.doubleclick.net"
+        )
+        val adList = listOf(
+            DnsBlocklistEntity("doubleclick.net", BlocklistCategory.ADS.name)
+        )
+
+        // 1. Zero-Compromise Lockdown: Foreground ALLOWED, Background BLOCKED even though app is whitelisted
+        val lockdownPrefs = FirewallPreferences(
+            isLockdownMode = true,
+            adBlockerGlobalEnabled = true,
+            blockHomographPhishingDns = true
+        )
+        val fgWifi = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = "com.example.chat"
+        )
+        val bgWifi = fgWifi.copy(foregroundPackage = "com.other.launcher")
+
+        val ldFgEval = evaluator.evaluatePacket(
+            uid = 10950, rule = appRule, packet = httpsPacket,
+            prefs = lockdownPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.ALLOWED, ldFgEval.decision)
+
+        val ldBgEval = evaluator.evaluatePacket(
+            uid = 10950, rule = appRule, packet = httpsPacket,
+            prefs = lockdownPrefs, net = bgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.LOCKDOWN_BLOCKED, ldBgEval.decision)
+
+        // 2. Zero-Compromise Lockdown STILL blocks Ads & Homograph phishing for whitelisted FG apps!
+        val ldAdEval = evaluator.evaluatePacket(
+            uid = 10950, rule = appRule, packet = adDnsPacket,
+            prefs = lockdownPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.AD_BLOCKED, ldAdEval.decision)
+
+        val homographPacket = adDnsPacket.copy(dnsQueryDomain = "xn--pple-43d.com")
+        val ldHomographEval = evaluator.evaluatePacket(
+            uid = 10950, rule = appRule, packet = homographPacket,
+            prefs = lockdownPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.SINKHOLED, ldHomographEval.decision)
+        assertEquals("HOMOGRAPH_PHISHING", ldHomographEval.threatCategory)
+
+        // 3. Dedicated AdBlocker: per-app allowAdsOverride permits ads for that specific app while global AdBlocker stays ON
+        val normalPrefs = FirewallPreferences(adBlockerGlobalEnabled = true, categoryAdsEnabled = true)
+        val adBlockedEval = evaluator.evaluatePacket(
+            uid = 10950, rule = appRule.copy(allowAdsOverride = false), packet = adDnsPacket,
+            prefs = normalPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.AD_BLOCKED, adBlockedEval.decision)
+
+        val adAllowedOverrideEval = evaluator.evaluatePacket(
+            uid = 10950, rule = appRule.copy(allowAdsOverride = true), packet = adDnsPacket,
+            prefs = normalPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.ALLOWED, adAllowedOverrideEval.decision)
+
+        // 4. Global Multi-SIM Locks & 2G Stingray Downgrade Guard
+        val sim1Net = ActiveNetworkState(
+            transport = ActiveTransport.CELLULAR,
+            cellularGen = CellularGen.GEN_5G,
+            simSlot = SimSlot.SIM_1,
+            isScreenOn = true,
+            foregroundPackage = "com.example.chat"
+        )
+        val (sim1Locked, _) = evaluator.evaluateAppBlockedForCurrentNetwork(
+            appRule, FirewallPreferences(lockSim1Global = true), sim1Net
+        )
+        assertTrue(sim1Locked)
+
+        val (sim2OpenWhenSim1Locked, _) = evaluator.evaluateAppBlockedForCurrentNetwork(
+            appRule, FirewallPreferences(lockSim1Global = true, lockSim2Global = false),
+            sim1Net.copy(simSlot = SimSlot.SIM_2)
+        )
+        assertFalse(sim2OpenWhenSim1Locked)
+
+        val (allMobileLocked, _) = evaluator.evaluateAppBlockedForCurrentNetwork(
+            appRule, FirewallPreferences(lockAllMobileData = true),
+            sim1Net.copy(simSlot = SimSlot.SIM_2)
+        )
+        assertTrue(allMobileLocked)
+
+        val (stingray2gBlocked, _) = evaluator.evaluateAppBlockedForCurrentNetwork(
+            appRule, FirewallPreferences(block2gDowngradeGlobal = true),
+            sim1Net.copy(cellularGen = CellularGen.GEN_2G)
+        )
+        assertTrue(stingray2gBlocked)
+    }
+
+    @Test
+    fun v2_cleanerClassification_10Themes_and_17DohProviders() {
+        // Safe Deep Cleaner category classifier
+        assertEquals(
+            CleanerCategory.WHATSAPP,
+            SafeStorageCleanerEngine.classifyCleanerCategory("Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Video", "VID-20260101-WA0001.mp4", 4_000_000L)
+        )
+        assertEquals(
+            CleanerCategory.SOCIAL_MEDIA,
+            SafeStorageCleanerEngine.classifyCleanerCategory("Pictures/Telegram", "photo_123.jpg", 2_000_000L)
+        )
+        assertEquals(
+            CleanerCategory.LARGE_FILES,
+            SafeStorageCleanerEngine.classifyCleanerCategory("Movies/Camera", "clip.mp4", 25L * 1024L * 1024L)
+        )
+        assertEquals(
+            CleanerCategory.DOWNLOADS_TEMP,
+            SafeStorageCleanerEngine.classifyCleanerCategory("Download", "old_installer.apk", 3_000_000L)
+        )
+
+        // 10 total themes: 5 Dark Ops + 5 Daylight Light (including 4 new light themes)
+        assertEquals(10, AppThemeOption.entries.size)
+        assertEquals(5, AppThemeOption.entries.count { it.isDark })
+        assertEquals(5, AppThemeOption.entries.count { !it.isDark })
+
+        // Expanded free encrypted DoH catalog (17 resolvers including Custom)
+        assertEquals(17, DohProvider.entries.size)
+        assertTrue(DohProvider.entries.count { it != DohProvider.CUSTOM && it.url.startsWith("https://") } == 16)
+    }
+
+    @Test
+    fun v3_persistentIsolationBox_healthScore_webSandboxBlocking_and_rowLayoutModes() {
+        val evaluator = RuleEvaluator()
+        val isolatedPkg = "com.untrusted.sandboxed"
+        val normalPkg = "com.trusted.notes"
+        val isolatedRule = AppRuleEntity(
+            packageName = isolatedPkg,
+            uid = 10980,
+            appName = "Untrusted App",
+            isSystemApp = false,
+            allowWifi = true,
+            allowForeground = true,
+            allowBackground = true
+        )
+        val normalRule = AppRuleEntity(
+            packageName = normalPkg,
+            uid = 10981,
+            appName = "Trusted Notes",
+            isSystemApp = false,
+            allowWifi = true,
+            allowForeground = true,
+            allowBackground = true
+        )
+        val httpsPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "93.184.216.34",
+            sourcePort = 54000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 40, totalLength = 80,
+            tlsSniDomain = "api.untrusted.test"
+        )
+        val http80Packet = httpsPacket.copy(destPort = 80)
+        val lanPacket = httpsPacket.copy(destIp = "192.168.1.50", nearbyType = NearbyProtocolType.PRIVATE_LAN)
+
+        try {
+            // Arm Persistent Isolation Box — stays active across app switches until manually stopped
+            IsolationBoxRuntime.setSessionForTesting(isRunning = true, packages = setOf(isolatedPkg))
+
+            // 1. Air-Gap Offline blocks even when isolated app is open in Foreground
+            val fgIsolatedNet = ActiveNetworkState(
+                transport = ActiveTransport.WIFI,
+                isScreenOn = true,
+                foregroundPackage = isolatedPkg
+            )
+            val airGapPrefs = FirewallPreferences(
+                isolatedPackages = setOf(isolatedPkg),
+                isolationAirGapOffline = true
+            )
+            val airGapEval = evaluator.evaluatePacket(
+                uid = 10980, rule = isolatedRule, packet = httpsPacket,
+                prefs = airGapPrefs, net = fgIsolatedNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ISOLATION_BLOCKED, airGapEval.decision)
+
+            // 2. When user switches to another app, Isolation Box stays active & seals background + LAN
+            val switchedToOtherAppNet = fgIsolatedNet.copy(foregroundPackage = normalPkg)
+            val sealedPrefs = FirewallPreferences(
+                isolatedPackages = setOf(isolatedPkg),
+                isolationAirGapOffline = false,
+                isolationBlockBgAndLan = true,
+                isolationBlockCleartextQuicStun = true
+            )
+            val bgSwitchEval = evaluator.evaluatePacket(
+                uid = 10980, rule = isolatedRule, packet = httpsPacket,
+                prefs = sealedPrefs, net = switchedToOtherAppNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ISOLATION_BLOCKED, bgSwitchEval.decision)
+            assertEquals("ISOLATION_BG", bgSwitchEval.threatCategory)
+
+            // 3. Even in Foreground, LAN probe and Cleartext HTTP 80 are sealed inside Isolation Box
+            val fgLanEval = evaluator.evaluatePacket(
+                uid = 10980, rule = isolatedRule, packet = lanPacket,
+                prefs = sealedPrefs, net = fgIsolatedNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ISOLATION_BLOCKED, fgLanEval.decision)
+            assertEquals("ISOLATION_LAN", fgLanEval.threatCategory)
+
+            val fgHttpEval = evaluator.evaluatePacket(
+                uid = 10980, rule = isolatedRule, packet = http80Packet,
+                prefs = sealedPrefs, net = fgIsolatedNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ISOLATION_BLOCKED, fgHttpEval.decision)
+            assertEquals("ISOLATION_PROTOCOL", fgHttpEval.threatCategory)
+
+            // 4. Normal non-isolated app remains unaffected while Isolation Box is running
+            val normalAppEval = evaluator.evaluatePacket(
+                uid = 10981, rule = normalRule, packet = httpsPacket,
+                prefs = sealedPrefs, net = switchedToOtherAppNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ALLOWED, normalAppEval.decision)
+
+            // 5. Manually stopping Isolation Box releases the isolated app
+            IsolationBoxRuntime.setSessionForTesting(isRunning = false, packages = setOf(isolatedPkg))
+            val afterManualStopEval = evaluator.evaluatePacket(
+                uid = 10980, rule = isolatedRule, packet = httpsPacket,
+                prefs = sealedPrefs, net = switchedToOtherAppNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ALLOWED, afterManualStopEval.decision)
+        } finally {
+            IsolationBoxRuntime.setSessionForTesting(isRunning = false, packages = emptySet())
+        }
+
+        // 6. Intelligent Cleaner DeviceHealthSnapshot scoring (healthy vs stressed RAM/SSD)
+        val healthySnap = DeviceHealthSnapshot(
+            storage = StorageOverview(totalBytes = 100L, freeBytes = 70L),
+            ram = RamTelemetry(totalRamBytes = 100L, availableRamBytes = 65L, isLowMemory = false),
+            safeCleanableBytes = 1_000_000L
+        )
+        val stressedSnap = DeviceHealthSnapshot(
+            storage = StorageOverview(totalBytes = 100L, freeBytes = 8L),
+            ram = RamTelemetry(totalRamBytes = 100L, availableRamBytes = 10L, isLowMemory = true),
+            safeCleanableBytes = 600L * 1024L * 1024L
+        )
+        assertTrue(healthySnap.healthScore >= 85)
+        assertTrue(stressedSnap.healthScore < 50)
+
+        // 7. Isolated Private WebApp Sandbox ad/tracker host filter
+        assertTrue(isBlockedSandboxHost("ads.doubleclick.net", emptySet()))
+        assertTrue(isBlockedSandboxHost("sub.tracker.example", setOf("tracker.example")))
+        assertFalse(isBlockedSandboxHost("duckduckgo.com", emptySet()))
+
+        // 8. 3-mode finger-friendly App Matrix layout enum
+        assertEquals(3, AppRowLayoutMode.entries.size)
+        assertTrue(AppRowLayoutMode.entries.contains(AppRowLayoutMode.SINGLE_ROW_8_BIG))
+        assertTrue(AppRowLayoutMode.entries.contains(AppRowLayoutMode.THUMB_4_PLUS_4))
+        assertTrue(AppRowLayoutMode.entries.contains(AppRowLayoutMode.DETAILED_CARD))
+    }
+
+    @Test
+    fun bugfixRegression_isolationEnforcedInFastSinkhole_and_duplicateCleanerPreservesOriginal() {
+        val evaluator = RuleEvaluator()
+        val isolatedPkg = "com.isolated.bypass.test"
+        val ruleBypass = AppRuleEntity(
+            packageName = isolatedPkg,
+            uid = 10990,
+            appName = "BypassTest",
+            isSystemApp = false,
+            applyRules = false,
+            allowWifi = true,
+            allowForeground = true,
+            allowBackground = true
+        )
+        val fgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = isolatedPkg
+        )
+        val bgNet = fgNet.copy(foregroundPackage = "com.other.app")
+
+        try {
+            IsolationBoxRuntime.setSessionForTesting(isRunning = true, packages = setOf(isolatedPkg))
+
+            // 1. Air-gap offline blocks in evaluateAppBlockedForCurrentNetwork even if applyRules=false
+            val (blockedAirGap, reasonAirGap) = evaluator.evaluateAppBlockedForCurrentNetwork(
+                rule = ruleBypass,
+                prefs = FirewallPreferences(isolationAirGapOffline = true),
+                net = fgNet
+            )
+            assertTrue(blockedAirGap)
+            assertTrue(reasonAirGap.contains("Air-Gap"))
+
+            // 2. Background seal blocks when user switches away even if applyRules=false
+            val (blockedBg, reasonBg) = evaluator.evaluateAppBlockedForCurrentNetwork(
+                rule = ruleBypass,
+                prefs = FirewallPreferences(isolationAirGapOffline = false, isolationBlockBgAndLan = true),
+                net = bgNet
+            )
+            assertTrue(blockedBg)
+            assertTrue(reasonBg.contains("Background"))
+        } finally {
+            IsolationBoxRuntime.setSessionForTesting(isRunning = false, packages = emptySet())
+        }
+
+        // 3. Duplicate cleaner ALWAYS preserves 1 original copy per SHA-256 hash group
+        val dupOriginal = com.example.data.model.SafeCleanerFile(
+            uriString = "content://doc/orig",
+            name = "photo.jpg",
+            relativePath = "DCIM/photo.jpg",
+            mimeType = "image/jpeg",
+            sizeBytes = 200_000L,
+            lastModifiedMs = 1_000L,
+            category = CleanerCategory.DUPLICATES,
+            isProtectedRecentOrDoc = false,
+            duplicateGroupHash = "sha256_abc"
+        )
+        val dupCopy1 = dupOriginal.copy(
+            uriString = "content://doc/copy1",
+            name = "photo (1).jpg",
+            relativePath = "Download/photo (1).jpg",
+            lastModifiedMs = 2_000L
+        )
+        val dupCopy2 = dupOriginal.copy(
+            uriString = "content://doc/copy2",
+            name = "photo (2).jpg",
+            relativePath = "Download/photo (2).jpg",
+            lastModifiedMs = 3_000L
+        )
+        val singleOnly = dupOriginal.copy(
+            uriString = "content://doc/unique",
+            duplicateGroupHash = "sha256_unique"
+        )
+
+        val toDelete = com.example.ui.screens.selectRedundantDuplicateCopies(
+            listOf(dupCopy2, dupOriginal, dupCopy1, singleOnly)
+        )
+        assertEquals(2, toDelete.size)
+        assertFalse(toDelete.any { it.uriString == dupOriginal.uriString })
+        assertFalse(toDelete.any { it.uriString == singleOnly.uriString })
+        assertTrue(toDelete.any { it.uriString == dupCopy1.uriString })
+        assertTrue(toDelete.any { it.uriString == dupCopy2.uriString })
     }
 }

@@ -13,6 +13,7 @@ import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.PacketDecision
 import com.example.data.model.SimSlot
+import com.example.isolation.IsolationBoxRuntime
 import java.util.Calendar
 import java.util.concurrent.ConcurrentHashMap
 
@@ -52,18 +53,55 @@ class RuleEvaluator {
         net: ActiveNetworkState,
         hourOfDay: Int = currentHour()
     ): Pair<Boolean, String> {
-        // 1. Lockdown Kill-Switch (overrides even Apply Rules OFF unless explicitly whitelisted)
-        if (prefs.isLockdownMode && !rule.bypassLockdown) {
-            return true to "Lockdown Kill-Switch active"
+        val execState = resolveExecutionState(rule.packageName, net)
+
+        // 1. Lockdown Kill-Switch (Zero-Compromise: whitelisted apps still obey Lockdown FG/BG policy!)
+        if (prefs.isLockdownMode) {
+            if (!rule.bypassLockdown) {
+                return true to "Lockdown Kill-Switch active"
+            }
+            if (execState == AppExecutionState.FOREGROUND && !rule.lockdownAllowForeground) {
+                return true to "Lockdown: Foreground blocked"
+            }
+            if (execState != AppExecutionState.FOREGROUND && !rule.lockdownAllowBackground) {
+                return true to "Lockdown: Background sealed (Zero-Compromise)"
+            }
+        }
+
+        // 1a. Persistent App Isolation Box Hardening (enforced across SINKHOLE_FAST & HYBRID_TUN!)
+        val isActivelyIsolated = IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName) ||
+            (prefs.isolatedPackages.contains(rule.packageName) && IsolationBoxRuntime.state.value.isRunning)
+        if (isActivelyIsolated) {
+            if (prefs.isolationAirGapOffline) {
+                return true to "Isolation Box: Air-Gap Offline active"
+            }
+            if (prefs.isolationBlockBgAndLan && execState != AppExecutionState.FOREGROUND) {
+                return true to "Isolation Box: Background sealed while switched"
+            }
         }
 
         // 2. NetGuard-style "Apply rules and conditions" master toggle
-        if (!rule.applyRules) {
+        if (!rule.applyRules && !prefs.isLockdownMode && !isActivelyIsolated) {
             return false to "Apply Rules OFF (bypassing firewall)"
         }
 
+        // 2b. Global Multi-SIM / Mobile Network Locks & 2G Stingray Downgrade Guard
+        if (net.transport == ActiveTransport.CELLULAR) {
+            if (prefs.lockAllMobileData) {
+                return true to "All Mobile (SIM) Networks Locked"
+            }
+            if (net.simSlot == SimSlot.SIM_1 && prefs.lockSim1Global) {
+                return true to "SIM 1 Network Locked Globally"
+            }
+            if (net.simSlot == SimSlot.SIM_2 && prefs.lockSim2Global) {
+                return true to "SIM 2 / eSIM Locked Globally"
+            }
+            if (net.cellularGen == CellularGen.GEN_2G && prefs.block2gDowngradeGlobal) {
+                return true to "2G Downgrade / Stingray Guard active"
+            }
+        }
+
         // 3. Scheduled Night Lockdown (blocks background & screen-off unless whitelisted)
-        val execState = resolveExecutionState(rule.packageName, net)
         if (isNightScheduleActive(prefs, hourOfDay) &&
             !rule.bypassLockdown &&
             execState != AppExecutionState.FOREGROUND
@@ -76,7 +114,7 @@ class RuleEvaluator {
             return true to "Zero-Trust default block"
         }
 
-        // 4. App Execution State (Screen-Off / Background / Foreground)
+        // 5. App Execution State (Screen-Off / Background / Foreground)
         if (execState == AppExecutionState.SCREEN_OFF && !rule.allowScreenOff) {
             return true to "Blocked while Screen-Off"
         }
@@ -87,7 +125,7 @@ class RuleEvaluator {
             return true to "Blocked in Foreground"
         }
 
-        // 5. Transport, Dual-SIM, Roaming & Cellular Generation Matrix
+        // 6. Transport, Dual-SIM, Roaming & Cellular Generation Matrix
         return when (net.transport) {
             ActiveTransport.WIFI -> {
                 if (net.isCaptivePortal && prefs.captivePortalBypass) {
@@ -151,22 +189,114 @@ class RuleEvaluator {
         val pkgName = rule?.packageName ?: "uid.$uid"
         val execState = resolveExecutionState(pkgName, net)
 
-        // 1. Lockdown Kill-Switch
-        if (prefs.isLockdownMode && rule?.bypassLockdown != true) {
-            return EvaluationResult(
-                decision = PacketDecision.LOCKDOWN_BLOCKED,
-                reason = "Lockdown Kill-Switch active",
-                executionState = execState
-            )
+        // 1. Zero-Compromise Lockdown Kill-Switch (respects per-app FG/BG Lockdown scope AND keeps security shields armed)
+        if (prefs.isLockdownMode) {
+            if (rule?.bypassLockdown != true) {
+                return EvaluationResult(
+                    decision = PacketDecision.LOCKDOWN_BLOCKED,
+                    reason = "Lockdown Kill-Switch active",
+                    executionState = execState
+                )
+            }
+            if (execState == AppExecutionState.FOREGROUND && !rule.lockdownAllowForeground) {
+                return EvaluationResult(
+                    decision = PacketDecision.LOCKDOWN_BLOCKED,
+                    reason = "Lockdown: Foreground blocked for app",
+                    executionState = execState
+                )
+            }
+            if (execState != AppExecutionState.FOREGROUND && !rule.lockdownAllowBackground) {
+                return EvaluationResult(
+                    decision = PacketDecision.LOCKDOWN_BLOCKED,
+                    reason = "Lockdown: Background sealed (Zero-Compromise)",
+                    executionState = execState
+                )
+            }
         }
 
-        // 1b. NetGuard-style Apply Rules OFF -> bypass all firewall conditions
-        if (rule != null && !rule.applyRules) {
+        // 1a. Persistent App Isolation Box Hardening (Never turns off on app switch!)
+        val isActivelyIsolated = IsolationBoxRuntime.isPackageActivelyIsolated(pkgName) ||
+            (prefs.isolatedPackages.contains(pkgName) && IsolationBoxRuntime.state.value.isRunning)
+        if (isActivelyIsolated) {
+            if (prefs.isolationAirGapOffline) {
+                return EvaluationResult(
+                    decision = PacketDecision.ISOLATION_BLOCKED,
+                    reason = "Isolation Box: Air-Gap Offline active",
+                    executionState = execState,
+                    threatCategory = "ISOLATION_AIRGAP"
+                )
+            }
+            if (prefs.isolationBlockBgAndLan && execState != AppExecutionState.FOREGROUND) {
+                return EvaluationResult(
+                    decision = PacketDecision.ISOLATION_BLOCKED,
+                    reason = "Isolation Box: Background sealed while switched",
+                    executionState = execState,
+                    threatCategory = "ISOLATION_BG"
+                )
+            }
+            if (prefs.isolationBlockBgAndLan && packet.nearbyType != NearbyProtocolType.NONE) {
+                return EvaluationResult(
+                    decision = PacketDecision.ISOLATION_BLOCKED,
+                    reason = "Isolation Box: Local LAN/Nearby probe sealed",
+                    executionState = execState,
+                    threatCategory = "ISOLATION_LAN"
+                )
+            }
+            if (prefs.isolationBlockCleartextQuicStun) {
+                val isCleartextHttp = packet.protocolNumber == 6 && packet.destPort == 80
+                val isQuic = packet.protocolNumber == 17 && packet.destPort == 443
+                val isStun = packet.destPort == 3478 || packet.destPort == 3479 || packet.destPort == 5349 || packet.destPort == 19302
+                if (isCleartextHttp || isQuic || isStun) {
+                    return EvaluationResult(
+                        decision = PacketDecision.ISOLATION_BLOCKED,
+                        reason = "Isolation Box: Cleartext/QUIC/STUN blocked on port ${packet.destPort}",
+                        executionState = execState,
+                        threatCategory = "ISOLATION_PROTOCOL"
+                    )
+                }
+            }
+        }
+
+        // 1b. NetGuard-style Apply Rules OFF -> bypass all firewall conditions (unless Lockdown or Isolation is active)
+        if (rule != null && !rule.applyRules && !prefs.isLockdownMode && !isActivelyIsolated) {
             return EvaluationResult(
                 decision = PacketDecision.ALLOWED,
                 reason = "Apply Rules OFF (bypassing firewall)",
                 executionState = execState
             )
+        }
+
+        // 1c. Global Multi-SIM / Mobile Network Locks & 2G Stingray Downgrade Guard
+        if (net.transport == ActiveTransport.CELLULAR) {
+            if (prefs.lockAllMobileData) {
+                return EvaluationResult(
+                    decision = PacketDecision.BLOCKED,
+                    reason = "All Mobile (SIM) Networks Locked Globally",
+                    executionState = execState
+                )
+            }
+            if (net.simSlot == SimSlot.SIM_1 && prefs.lockSim1Global) {
+                return EvaluationResult(
+                    decision = PacketDecision.BLOCKED,
+                    reason = "SIM 1 Network Locked Globally",
+                    executionState = execState
+                )
+            }
+            if (net.simSlot == SimSlot.SIM_2 && prefs.lockSim2Global) {
+                return EvaluationResult(
+                    decision = PacketDecision.BLOCKED,
+                    reason = "SIM 2 / eSIM Locked Globally",
+                    executionState = execState
+                )
+            }
+            if (net.cellularGen == CellularGen.GEN_2G && prefs.block2gDowngradeGlobal) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "2G Downgrade / IMSI-Catcher Guard active",
+                    executionState = execState,
+                    threatCategory = "STINGRAY_2G"
+                )
+            }
         }
 
         // 2. Scheduled Night Lockdown
@@ -340,6 +470,23 @@ class RuleEvaluator {
             }
         }
 
+        // 4f. IDN Homograph (xn-- Punycode) & Phishing TLD Impersonation Guard
+        if (prefs.blockHomographPhishingDns && !explicitEndpointAllow && !explicitDnsAllow && inspectedDomain.isNotBlank()) {
+            val lowerDom = inspectedDomain.lowercase()
+            val hasPunycodeHomograph = lowerDom.split('.').any { it.startsWith("xn--") }
+            val hasHighAbuseTld = HIGH_ABUSE_PHISHING_TLDS.any { lowerDom.endsWith(it) }
+            val hasBrandKeyword = PHISHING_BRAND_KEYWORDS.any { lowerDom.contains(it) }
+            if (hasPunycodeHomograph || (hasHighAbuseTld && hasBrandKeyword)) {
+                return EvaluationResult(
+                    decision = PacketDecision.SINKHOLED,
+                    reason = if (hasPunycodeHomograph) "IDN Homograph spoofing domain blocked ($lowerDom)"
+                    else "Suspicious phishing TLD impersonation blocked ($lowerDom)",
+                    executionState = execState,
+                    threatCategory = "HOMOGRAPH_PHISHING"
+                )
+            }
+        }
+
         // 5. Nearby Services & Local LAN Discovery Guard
         if (packet.nearbyType != NearbyProtocolType.NONE) {
             val blockedByGlobalNearby = prefs.blockNearbyLanGlobal && when (packet.nearbyType) {
@@ -402,7 +549,7 @@ class RuleEvaluator {
             }
         }
 
-        // 7. Foreground vs. Background Tracker & DNS/CIDR Sinkhole Filter
+        // 7. Dedicated AdBlocker Engine (Global Auto-Block + Per-App Manual Override) & Tracker/DNS Sinkhole
         val match = findMatchingBlocklistRule(
             domain = domain.ifBlank { reversePtrHost },
             destIp = packet.destIp,
@@ -410,34 +557,44 @@ class RuleEvaluator {
             prefs = prefs
         )
         if (match != null && !match.isAllowException) {
-            val isTrackerCategory = match.category == BlocklistCategory.TRACKERS.name ||
-                match.category == BlocklistCategory.TELEMETRY.name ||
-                match.category == BlocklistCategory.ADS.name
-
-            if (isTrackerCategory) {
-                val blockBg = prefs.blockBackgroundTrackersGlobal || (rule?.blockBackgroundTrackers == true)
-                val blockFg = prefs.blockForegroundTrackersGlobal || (rule?.blockForegroundTrackers == true)
-                if (execState != AppExecutionState.FOREGROUND && blockBg) {
+            if (match.category == BlocklistCategory.ADS.name) {
+                val appAllowsAds = rule?.allowAdsOverride == true
+                if (prefs.adBlockerGlobalEnabled && !appAllowsAds) {
                     return EvaluationResult(
-                        decision = PacketDecision.BG_TRACKER_BLOCKED,
-                        reason = "Background tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
-                        executionState = execState
-                    )
-                }
-                if (execState == AppExecutionState.FOREGROUND && blockFg) {
-                    return EvaluationResult(
-                        decision = PacketDecision.FG_TRACKER_BLOCKED,
-                        reason = "Foreground tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
+                        decision = PacketDecision.AD_BLOCKED,
+                        reason = "AdBlocker blocked: ${domain.ifBlank { packet.destIp }}",
                         executionState = execState
                     )
                 }
             } else {
-                return EvaluationResult(
-                    decision = PacketDecision.SINKHOLED,
-                    reason = "Sinkhole (${match.category}): ${domain.ifBlank { packet.destIp }}",
-                    executionState = execState,
-                    threatCategory = if (match.category == BlocklistCategory.MALWARE.name) "MALWARE_DNS" else null
-                )
+                val isTrackerCategory = match.category == BlocklistCategory.TRACKERS.name ||
+                    match.category == BlocklistCategory.TELEMETRY.name
+
+                if (isTrackerCategory) {
+                    val blockBg = prefs.blockBackgroundTrackersGlobal || (rule?.blockBackgroundTrackers == true)
+                    val blockFg = prefs.blockForegroundTrackersGlobal || (rule?.blockForegroundTrackers == true)
+                    if (execState != AppExecutionState.FOREGROUND && blockBg) {
+                        return EvaluationResult(
+                            decision = PacketDecision.BG_TRACKER_BLOCKED,
+                            reason = "Background tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
+                            executionState = execState
+                        )
+                    }
+                    if (execState == AppExecutionState.FOREGROUND && blockFg) {
+                        return EvaluationResult(
+                            decision = PacketDecision.FG_TRACKER_BLOCKED,
+                            reason = "Foreground tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
+                            executionState = execState
+                        )
+                    }
+                } else {
+                    return EvaluationResult(
+                        decision = PacketDecision.SINKHOLED,
+                        reason = "Sinkhole (${match.category}): ${domain.ifBlank { packet.destIp }}",
+                        executionState = execState,
+                        threatCategory = if (match.category == BlocklistCategory.MALWARE.name) "MALWARE_DNS" else null
+                    )
+                }
             }
         }
 
@@ -504,7 +661,7 @@ class RuleEvaluator {
             val catEnabled = when (entry.category) {
                 BlocklistCategory.TRACKERS.name -> prefs.categoryTrackersEnabled
                 BlocklistCategory.TELEMETRY.name -> prefs.categoryTelemetryEnabled
-                BlocklistCategory.ADS.name -> prefs.categoryAdsEnabled
+                BlocklistCategory.ADS.name -> prefs.adBlockerGlobalEnabled && prefs.categoryAdsEnabled
                 BlocklistCategory.MALWARE.name -> prefs.categoryMalwareEnabled
                 BlocklistCategory.CRYPTO_MINERS.name -> prefs.categoryCryptoEnabled
                 else -> true
@@ -599,6 +756,15 @@ class RuleEvaluator {
             "com.vivaldi.browser",
             "org.cromite.cromite",
             "app.vanadium.browser"
+        )
+
+        private val HIGH_ABUSE_PHISHING_TLDS = setOf(
+            ".zip", ".mov", ".tk", ".ml", ".ga", ".cf", ".gq"
+        )
+
+        private val PHISHING_BRAND_KEYWORDS = setOf(
+            "paypal", "bank", "login", "verify", "wallet", "secure",
+            "apple", "google", "whatsapp", "upi", "paytm", "binance", "coinbase"
         )
     }
 }

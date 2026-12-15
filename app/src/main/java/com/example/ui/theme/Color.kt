@@ -15,7 +15,8 @@ data class TacticalExtendedColors(
     val nearbyAccent: Color,
     val trackerAccent: Color,
     val cardBorder: Color,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val cyanAccent: Color = if (isDark) Color(0xFF22D3EE) else Color(0xFF0284C7)
 )
 
 val ObsidianCyberScheme = darkColorScheme(
@@ -162,6 +163,103 @@ val CrispDaylightScheme = lightColorScheme(
     outline = Color(0xFFCBD5E1)
 )
 
+// 4 Brand-New Curated Light Themes
+val ArcticFrostScheme = lightColorScheme(
+    primary = Color(0xFF0369A1),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD9EFFC),
+    onPrimaryContainer = Color(0xFF083E61),
+    secondary = Color(0xFF0D9488),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFCCFBF1),
+    onSecondaryContainer = Color(0xFF115E59),
+    tertiary = Color(0xFF2563EB),
+    onTertiary = Color(0xFFFFFFFF),
+    error = Color(0xFFE11D48),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF9F1239),
+    background = Color(0xFFF1F6FA),
+    onBackground = Color(0xFF0B192C),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0B192C),
+    surfaceVariant = Color(0xFFE3EEF7),
+    onSurfaceVariant = Color(0xFF3E566E),
+    outline = Color(0xFFC2D7EA)
+)
+
+val WarmDaylightPaperScheme = lightColorScheme(
+    primary = Color(0xFFC2410C),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFFEDD5),
+    onPrimaryContainer = Color(0xFF7C2D12),
+    secondary = Color(0xFF15803D),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFDCFCE7),
+    onSecondaryContainer = Color(0xFF14532D),
+    tertiary = Color(0xFFB45309),
+    onTertiary = Color(0xFFFFFFFF),
+    error = Color(0xFFB91C1C),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D),
+    background = Color(0xFFFAF6F0),
+    onBackground = Color(0xFF1C1917),
+    surface = Color(0xFFFFFDF9),
+    onSurface = Color(0xFF1C1917),
+    surfaceVariant = Color(0xFFF1E9DE),
+    onSurfaceVariant = Color(0xFF57534E),
+    outline = Color(0xFFDCD1C2)
+)
+
+val ClinicalMintWhiteScheme = lightColorScheme(
+    primary = Color(0xFF047857),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFD1FAE5),
+    onPrimaryContainer = Color(0xFF064E3B),
+    secondary = Color(0xFF0891B2),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFCFFAFE),
+    onSecondaryContainer = Color(0xFF155E75),
+    tertiary = Color(0xFFD97706),
+    onTertiary = Color(0xFFFFFFFF),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF991B1B),
+    background = Color(0xFFF2FAF7),
+    onBackground = Color(0xFF0B251E),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF0B251E),
+    surfaceVariant = Color(0xFFE2F3EC),
+    onSurfaceVariant = Color(0xFF3A5F54),
+    outline = Color(0xFFBFE2D4)
+)
+
+val SoftLavenderStudioScheme = lightColorScheme(
+    primary = Color(0xFF4F46E5),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE0E7FF),
+    onPrimaryContainer = Color(0xFF312E81),
+    secondary = Color(0xFF7C3AED),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFEDE9FE),
+    onSecondaryContainer = Color(0xFF4C1D95),
+    tertiary = Color(0xFF0284C7),
+    onTertiary = Color(0xFFFFFFFF),
+    error = Color(0xFFE11D48),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF881337),
+    background = Color(0xFFF6F4FB),
+    onBackground = Color(0xFF1E1B3A),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1E1B3A),
+    surfaceVariant = Color(0xFFEBE6F7),
+    onSurfaceVariant = Color(0xFF524B75),
+    outline = Color(0xFFD2C9EC)
+)
+
 fun colorSchemeForTheme(theme: AppThemeOption): ColorScheme = when (theme) {
     AppThemeOption.OBSIDIAN_CYBER -> ObsidianCyberScheme
     AppThemeOption.EMERALD_TERMINAL -> EmeraldTerminalScheme
@@ -169,6 +267,10 @@ fun colorSchemeForTheme(theme: AppThemeOption): ColorScheme = when (theme) {
     AppThemeOption.CRIMSON_ALERT -> CrimsonAlertScheme
     AppThemeOption.OLED_STEALTH -> OledStealthScheme
     AppThemeOption.CRISP_DAYLIGHT -> CrispDaylightScheme
+    AppThemeOption.ARCTIC_FROST -> ArcticFrostScheme
+    AppThemeOption.WARM_DAYLIGHT_PAPER -> WarmDaylightPaperScheme
+    AppThemeOption.CLINICAL_MINT_WHITE -> ClinicalMintWhiteScheme
+    AppThemeOption.SOFT_LAVENDER_STUDIO -> SoftLavenderStudioScheme
 }
 
 fun extendedColorsForTheme(theme: AppThemeOption): TacticalExtendedColors =
@@ -183,15 +285,44 @@ fun extendedColorsForTheme(theme: AppThemeOption): TacticalExtendedColors =
             isDark = true
         )
     } else {
-        TacticalExtendedColors(
-            safe = Color(0xFF059669),
-            warning = Color(0xFFD97706),
-            threat = Color(0xFFDC2626),
-            nearbyAccent = Color(0xFF0284C7),
-            trackerAccent = Color(0xFF7C3AED),
-            cardBorder = Color(0x1F0F172A),
-            isDark = false
-        )
+        when (theme) {
+            AppThemeOption.WARM_DAYLIGHT_PAPER -> TacticalExtendedColors(
+                safe = Color(0xFF15803D),
+                warning = Color(0xFFB45309),
+                threat = Color(0xFFB91C1C),
+                nearbyAccent = Color(0xFF0369A1),
+                trackerAccent = Color(0xFF9333EA),
+                cardBorder = Color(0x241C1917),
+                isDark = false
+            )
+            AppThemeOption.CLINICAL_MINT_WHITE -> TacticalExtendedColors(
+                safe = Color(0xFF047857),
+                warning = Color(0xFFD97706),
+                threat = Color(0xFFDC2626),
+                nearbyAccent = Color(0xFF0891B2),
+                trackerAccent = Color(0xFF6D28D9),
+                cardBorder = Color(0x220B251E),
+                isDark = false
+            )
+            AppThemeOption.SOFT_LAVENDER_STUDIO -> TacticalExtendedColors(
+                safe = Color(0xFF059669),
+                warning = Color(0xFFD97706),
+                threat = Color(0xFFE11D48),
+                nearbyAccent = Color(0xFF0284C7),
+                trackerAccent = Color(0xFF7C3AED),
+                cardBorder = Color(0x241E1B3A),
+                isDark = false
+            )
+            else -> TacticalExtendedColors(
+                safe = Color(0xFF059669),
+                warning = Color(0xFFD97706),
+                threat = Color(0xFFDC2626),
+                nearbyAccent = Color(0xFF0284C7),
+                trackerAccent = Color(0xFF7C3AED),
+                cardBorder = Color(0x1F0F172A),
+                isDark = false
+            )
+        }
     }
 
 fun themePreviewSwatches(theme: AppThemeOption): Triple<Color, Color, Color> {

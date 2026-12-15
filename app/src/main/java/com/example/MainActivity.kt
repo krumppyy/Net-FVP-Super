@@ -29,21 +29,25 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Security
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -59,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,13 +83,23 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import com.example.ui.FirewallViewModel
+import com.example.ui.components.IsolatedWebSandboxDialog
 import com.example.ui.components.LockdownWhitelistSheet
-import com.example.ui.components.PinVaultGate
+import com.example.ui.components.MultiModalVaultGate
+import com.example.ui.components.NoviceTutorialGuideSheet
 import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.SettingsAndThemesScreen
 import com.example.ui.screens.ShieldDefenseScreen
+import com.example.ui.screens.TOOLS_SUBTAB_CLEANER
+import com.example.ui.screens.TOOLS_SUBTAB_ISOLATION
+import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.screens.TrafficMonitorScreen
 import com.example.ui.theme.NetFvpSuperTheme
 
@@ -92,6 +107,7 @@ const val ROUTE_DASHBOARD = "dashboard"
 const val ROUTE_APPS = "apps"
 const val ROUTE_TRAFFIC = "traffic"
 const val ROUTE_SHIELD = "shield"
+const val ROUTE_TOOLS = "tools"
 const val ROUTE_SETTINGS = "settings"
 
 private data class NavDestination(
@@ -106,7 +122,7 @@ private val TopDestinations = listOf(
     NavDestination(ROUTE_APPS, "Apps", Icons.Filled.Apps, Icons.Outlined.Apps),
     NavDestination(ROUTE_TRAFFIC, "Traffic", Icons.Filled.Timeline, Icons.Outlined.Timeline),
     NavDestination(ROUTE_SHIELD, "Shield", Icons.Filled.Security, Icons.Outlined.Security),
-    NavDestination(ROUTE_SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+    NavDestination(ROUTE_TOOLS, "Tools", Icons.Filled.Build, Icons.Outlined.Build)
 )
 
 class MainActivity : ComponentActivity() {
@@ -114,14 +130,28 @@ class MainActivity : ComponentActivity() {
     @Volatile
     internal var antiTapjackingArmed: Boolean = true
     private var lastTapjackingToastMs: Long = 0L
+    private val pendingDeepLinkRoute = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.decorView.filterTouchesWhenObscured = true
+        pendingDeepLinkRoute.value = intent?.getStringExtra("open_route")
         setContent {
-            NetFvpSuperAppRoot(activity = this)
+            NetFvpSuperAppRoot(
+                activity = this,
+                pendingDeepLink = pendingDeepLinkRoute.value,
+                onConsumeDeepLink = { pendingDeepLinkRoute.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("open_route")?.let { route ->
+            pendingDeepLinkRoute.value = route
         }
     }
 
@@ -159,6 +189,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun NetFvpSuperAppRoot(
     activity: MainActivity? = null,
+    pendingDeepLink: String? = null,
+    onConsumeDeepLink: () -> Unit = {},
     viewModel: FirewallViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -166,6 +198,10 @@ fun NetFvpSuperAppRoot(
     val isPreferencesLoaded by viewModel.isPreferencesLoaded.collectAsStateWithLifecycle()
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
     var showLockdownSheet by remember { mutableStateOf(false) }
+    var showTutorialGuide by remember { mutableStateOf(false) }
+    var showWebSandbox by remember { mutableStateOf(false) }
+    var toolsInitialSubTab by remember { mutableIntStateOf(TOOLS_SUBTAB_ISOLATION) }
+    var toolsNavNonce by remember { mutableIntStateOf(0) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -185,7 +221,7 @@ fun NetFvpSuperAppRoot(
         }
     }
 
-    // Native Android Activity Result Launchers (VpnService, Runtime Permissions, SAF Exports)
+    // Native Android Activity Result Launchers (VpnService, Permissions, SAF Folder & Exports)
     val vpnConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -201,8 +237,8 @@ fun NetFvpSuperAppRoot(
     ) { granted ->
         viewModel.refreshAppsAndAudit()
         viewModel.emitMessage(
-            if (granted) "Dual-SIM & 2G/3G/4G/5G radio detection enabled"
-            else "Using generic mobile data mode (SIM/2G-5G permission denied)"
+            if (granted) "Dual-SIM & radio detection enabled"
+            else "Using generic mobile data mode (SIM permission denied)"
         )
     }
 
@@ -214,6 +250,20 @@ fun NetFvpSuperAppRoot(
             if (granted) "Firewall status & security alerts enabled"
             else "Notifications disabled; alerts will only appear in-app"
         )
+    }
+
+    val cleanerTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            viewModel.addCleanerFolderUri(uri.toString())
+        }
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -330,8 +380,13 @@ fun NetFvpSuperAppRoot(
             return@NetFvpSuperTheme
         }
 
-        if (prefs.pinVaultEnabled && !isVaultUnlocked) {
-            PinVaultGate(onVerifyPin = { viewModel.unlockVault(it) })
+        if (prefs.hasVaultLockConfigured && !isVaultUnlocked) {
+            MultiModalVaultGate(
+                prefs = prefs,
+                onVerifyPin = { viewModel.unlockVault(it) },
+                onVerifyPattern = { viewModel.unlockVaultPattern(it) },
+                onBiometricSuccess = { viewModel.unlockVaultBiometric() }
+            )
             return@NetFvpSuperTheme
         }
 
@@ -349,6 +404,25 @@ fun NetFvpSuperAppRoot(
             }
         }
 
+        val openToolsAt: (Int) -> Unit = { subTab ->
+            toolsInitialSubTab = subTab
+            toolsNavNonce++
+            navigateTopLevel(ROUTE_TOOLS)
+        }
+
+        LaunchedEffect(pendingDeepLink) {
+            when (pendingDeepLink) {
+                "tools_isolation" -> {
+                    openToolsAt(TOOLS_SUBTAB_ISOLATION)
+                    onConsumeDeepLink()
+                }
+                "tools_cleaner" -> {
+                    openToolsAt(TOOLS_SUBTAB_CLEANER)
+                    onConsumeDeepLink()
+                }
+            }
+        }
+
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 700.dp
 
@@ -358,17 +432,73 @@ fun NetFvpSuperAppRoot(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     CenterAlignedTopAppBar(
+                        navigationIcon = {
+                            if (currentRoute == ROUTE_SETTINGS) {
+                                IconButton(
+                                    onClick = { navController.popBackStack() },
+                                    modifier = Modifier.testTag("top_bar_back_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                }
+                            } else {
+                                // Crisp Simple / Pro Ops Mode switcher pill
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .padding(start = 10.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            viewModel.updatePreferences { it.copy(isSimpleUiMode = !it.isSimpleUiMode) }
+                                        }
+                                        .testTag("top_bar_mode_toggle")
+                                ) {
+                                    Text(
+                                        text = if (prefs.isSimpleUiMode) "SIMPLE" else "PRO",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        },
                         title = {
                             Text(
                                 text = when (currentRoute) {
-                                    ROUTE_APPS -> "App Network Matrix"
-                                    ROUTE_TRAFFIC -> "Live Packet Inspector"
-                                    ROUTE_SHIELD -> "Defense & Nearby Shield"
-                                    ROUTE_SETTINGS -> "System & Themes"
+                                    ROUTE_APPS -> "App Matrix"
+                                    ROUTE_TRAFFIC -> "Live Traffic"
+                                    ROUTE_SHIELD -> "Defense & AdBlock"
+                                    ROUTE_TOOLS -> "Security Tools"
+                                    ROUTE_SETTINGS -> "Settings & Themes"
                                     else -> "NET FVP SUPER"
                                 },
                                 style = MaterialTheme.typography.titleLarge
                             )
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = { showTutorialGuide = true },
+                                modifier = Modifier.testTag("top_bar_tutorial_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.HelpOutline,
+                                    contentDescription = "Open Novice Tutorial Guidebook",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (currentRoute != ROUTE_SETTINGS) {
+                                IconButton(
+                                    onClick = { navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true } },
+                                    modifier = Modifier.testTag("top_bar_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Settings,
+                                        contentDescription = "Open Settings & Themes"
+                                    )
+                                }
+                            }
                         },
                         colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                             containerColor = MaterialTheme.colorScheme.background,
@@ -377,7 +507,7 @@ fun NetFvpSuperAppRoot(
                     )
                 },
                 bottomBar = {
-                    if (!useNavigationRail) {
+                    if (!useNavigationRail && currentRoute != ROUTE_SETTINGS) {
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             TopDestinations.forEach { dest ->
                                 val selected = currentRoute == dest.route
@@ -441,6 +571,7 @@ fun NetFvpSuperAppRoot(
                                 val currentPps by viewModel.currentPps.collectAsStateWithLifecycle()
                                 val throughputHistory by viewModel.throughputHistory.collectAsStateWithLifecycle()
                                 val blockedTotal by viewModel.blockedTotal.collectAsStateWithLifecycle()
+                                val adsBlocked by viewModel.adsBlocked.collectAsStateWithLifecycle()
                                 val bgTrackersBlocked by viewModel.bgTrackersBlocked.collectAsStateWithLifecycle()
                                 val fgTrackersBlocked by viewModel.fgTrackersBlocked.collectAsStateWithLifecycle()
                                 val nearbyBlocked by viewModel.nearbyBlocked.collectAsStateWithLifecycle()
@@ -448,6 +579,8 @@ fun NetFvpSuperAppRoot(
                                 val appRules by viewModel.appRules.collectAsStateWithLifecycle()
                                 val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
                                 val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
+                                val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
+                                val deviceHealth by viewModel.deviceHealth.collectAsStateWithLifecycle()
 
                                 val topDataApps = remember(appRules) {
                                     appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
@@ -468,9 +601,12 @@ fun NetFvpSuperAppRoot(
                                     antiKillState = antiKillState,
                                     dnsTelemetry = dnsTelemetry,
                                     deviceSecurityAudit = deviceSecurityAudit,
+                                    isolationState = isolationState,
+                                    deviceHealth = deviceHealth,
                                     currentPps = currentPps,
                                     throughputHistory = throughputHistory,
                                     blockedTotal = blockedTotal,
+                                    adsBlocked = adsBlocked,
                                     bgTrackersBlocked = bgTrackersBlocked,
                                     fgTrackersBlocked = fgTrackersBlocked,
                                     nearbyBlocked = nearbyBlocked,
@@ -484,16 +620,23 @@ fun NetFvpSuperAppRoot(
                                     onToggleLockdown = { viewModel.toggleLockdownMode() },
                                     onOpenLockdownManager = { showLockdownSheet = true },
                                     onToggleNearbyGlobal = {
-                                        viewModel.updatePreferences {
-                                            it.copy(blockNearbyLanGlobal = !it.blockNearbyLanGlobal)
-                                        }
+                                        viewModel.updatePreferences { it.copy(blockNearbyLanGlobal = !it.blockNearbyLanGlobal) }
                                     },
                                     onToggleBgTrackersGlobal = {
+                                        viewModel.updatePreferences { it.copy(blockBackgroundTrackersGlobal = !it.blockBackgroundTrackersGlobal) }
+                                    },
+                                    onToggleAdBlockerGlobal = {
                                         viewModel.updatePreferences {
-                                            it.copy(blockBackgroundTrackersGlobal = !it.blockBackgroundTrackersGlobal)
+                                            val next = !it.adBlockerGlobalEnabled
+                                            it.copy(adBlockerGlobalEnabled = next, categoryAdsEnabled = next)
                                         }
                                     },
+                                    onToggleGlobalSim1Lock = { viewModel.toggleGlobalSim1Lock() },
+                                    onToggleGlobalSim2Lock = { viewModel.toggleGlobalSim2Lock() },
+                                    onToggleGlobalAllMobileLock = { viewModel.toggleGlobalAllMobileLock() },
                                     onApplyProfile = { viewModel.applyTacticalProfile(it) },
+                                    onStopIsolationBox = { viewModel.stopAndSealIsolationBox() },
+                                    onPinCleanerWidget = { viewModel.requestPinCleanerWidget() },
                                     onRequestPhonePermission = {
                                         phonePermLauncher.launch(Manifest.permission.READ_PHONE_STATE)
                                     },
@@ -509,7 +652,9 @@ fun NetFvpSuperAppRoot(
                                     onOpenUsageAccess = openUsageAccessSettings,
                                     onOpenPrivateDnsSettings = openPrivateDnsSettings,
                                     onNavigateToShield = { navigateTopLevel(ROUTE_SHIELD) },
-                                    onNavigateToApps = { navigateTopLevel(ROUTE_APPS) }
+                                    onNavigateToApps = { navigateTopLevel(ROUTE_APPS) },
+                                    onOpenToolsSubTab = openToolsAt,
+                                    onOpenTutorialGuide = { showTutorialGuide = true }
                                 )
                             }
 
@@ -517,25 +662,60 @@ fun NetFvpSuperAppRoot(
                                 val appRules by viewModel.appRules.collectAsStateWithLifecycle()
                                 val isSyncingApps by viewModel.isSyncingApps.collectAsStateWithLifecycle()
                                 val activeNetwork by viewModel.activeNetwork.collectAsStateWithLifecycle()
+                                val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
                                 val hostResolutionReports by viewModel.hostResolutionReports.collectAsStateWithLifecycle()
+                                val lastUndoLabel by viewModel.lastUndoLabel.collectAsStateWithLifecycle()
 
                                 AppsFirewallScreen(
                                     rules = appRules,
+                                    prefs = prefs,
                                     isSyncing = isSyncingApps,
-                                    isLockdownMode = prefs.isLockdownMode,
                                     foregroundPackage = activeNetwork.foregroundPackage,
                                     activeNetworkBadge = activeNetwork.badgeLabel,
+                                    isolatedPackagesActive = if (isolationState.isRunning) isolationState.activePackages else emptySet(),
+                                    lastUndoLabel = lastUndoLabel,
                                     hostResolutionReports = hostResolutionReports,
                                     evaluateLiveAppStatus = { viewModel.evaluateLiveAppStatus(it) },
                                     onUpdateRule = { viewModel.updateAppRule(it) },
+                                    onUpdatePrefs = { viewModel.updatePreferences(it) },
+                                    onToggleLockdownAll = { viewModel.toggleLockdownMode() },
                                     onSetApplyRules = { pkg, apply -> viewModel.setApplyRules(pkg, apply) },
                                     onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
+                                    onSetLockdownFgBg = { pkg, fg, bg -> viewModel.setLockdownFgBg(pkg, fg, bg) },
+                                    onSetAllowAdsOverride = { pkg, allowAds -> viewModel.setAllowAdsOverride(pkg, allowAds) },
+                                    onSetAppLocked = { pkg, locked -> viewModel.setAppLocked(pkg, locked) },
+                                    onToggleAppIsolation = { pkg -> viewModel.toggleAppInIsolationBox(pkg) },
+                                    onQuickBlockAllForApp = { rule ->
+                                        viewModel.captureUndoSnapshot("Blocked all internet for ${rule.appName}")
+                                        viewModel.updateAppRule(
+                                            rule.copy(
+                                                allowWifi = false,
+                                                allowSim1 = false,
+                                                allowSim2 = false,
+                                                allowForeground = false,
+                                                allowBackground = false
+                                            )
+                                        )
+                                    },
+                                    onUndoLastChange = { viewModel.undoLastRulesChange() },
+                                    onDismissUndo = { viewModel.dismissUndoBanner() },
                                     onResetAppRules = { pkg -> viewModel.resetSingleAppRules(pkg) },
                                     onOpenLockdownManager = { showLockdownSheet = true },
+                                    onBulkBlockAllApps = { viewModel.bulkBlockAllApps() },
+                                    onBulkBlockUserApps = { viewModel.bulkBlockUserApps() },
                                     onBulkBlockSystem = { viewModel.bulkBlockSystemApps() },
+                                    onToggleGlobalSim1Lock = { viewModel.toggleGlobalSim1Lock() },
+                                    onToggleGlobalSim2Lock = { viewModel.toggleGlobalSim2Lock() },
+                                    onToggleGlobalAllMobileLock = { viewModel.toggleGlobalAllMobileLock() },
+                                    onToggleBulkForegroundAll = { viewModel.toggleBulkForegroundAll() },
+                                    onToggleBulkBackgroundAll = { viewModel.toggleBulkBackgroundAll() },
                                     onBulkForegroundOnly = { viewModel.bulkForegroundOnlyUserApps() },
                                     onBulkResetAll = { viewModel.bulkResetAllAllow() },
                                     onRescanApps = { viewModel.refreshAppsAndAudit() },
+                                    onUninstallApp = { pkg, isSystem ->
+                                        if (isSystem) viewModel.openSystemAppDetails(pkg)
+                                        else viewModel.launchUserUninstall(pkg)
+                                    },
                                     observeEndpointsForApp = { viewModel.observeEndpointsForApp(it) },
                                     observeLogsForApp = { viewModel.observeLogsForApp(it) },
                                     onAddEndpointRule = { pkg, host, port, act ->
@@ -586,11 +766,15 @@ fun NetFvpSuperAppRoot(
                                 val threats by viewModel.threats.collectAsStateWithLifecycle()
                                 val nearbyAuditApps by viewModel.nearbyAuditApps.collectAsStateWithLifecycle()
                                 val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+                                val adsBlocked by viewModel.adsBlocked.collectAsStateWithLifecycle()
                                 val bgTrackersBlocked by viewModel.bgTrackersBlocked.collectAsStateWithLifecycle()
                                 val fgTrackersBlocked by viewModel.fgTrackersBlocked.collectAsStateWithLifecycle()
                                 val nearbyBlocked by viewModel.nearbyBlocked.collectAsStateWithLifecycle()
                                 val dnsSelfTestResult by viewModel.dnsSelfTestResult.collectAsStateWithLifecycle()
                                 val isRunningSelfTest by viewModel.isRunningSelfTest.collectAsStateWithLifecycle()
+                                val proxyTestResult by viewModel.proxyTestResult.collectAsStateWithLifecycle()
+                                val isTestingProxy by viewModel.isTestingProxy.collectAsStateWithLifecycle()
+                                val installedVpnCompanions by viewModel.installedVpnCompanions.collectAsStateWithLifecycle()
                                 val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
 
                                 ShieldDefenseScreen(
@@ -600,16 +784,26 @@ fun NetFvpSuperAppRoot(
                                     nearbyAuditApps = nearbyAuditApps,
                                     appRules = appRules,
                                     deviceSecurityAudit = deviceSecurityAudit,
+                                    adsBlocked = adsBlocked,
                                     bgTrackersBlocked = bgTrackersBlocked,
                                     fgTrackersBlocked = fgTrackersBlocked,
                                     nearbyBlocked = nearbyBlocked,
                                     dnsSelfTestResult = dnsSelfTestResult,
                                     isRunningSelfTest = isRunningSelfTest,
+                                    proxyTestResult = proxyTestResult,
+                                    isTestingProxy = isTestingProxy,
+                                    installedVpnCompanions = installedVpnCompanions,
                                     onRunDnsSelfTest = { viewModel.runDnsSelfTest() },
+                                    onTestProxyConnection = { viewModel.testProxyConnection() },
+                                    onApplyProxyPreset = { h, p, proto -> viewModel.applyProxyPreset(h, p, proto) },
+                                    onClearAllAdsOverrides = { viewModel.clearAllAdsOverrides() },
                                     onRescanSecurityAudit = { viewModel.runDeviceSecurityAudit() },
                                     onOpenPrivateDnsSettings = openPrivateDnsSettings,
+                                    onOpenAlwaysOnVpn = openAlwaysOnVpnSettings,
                                     onOpenAccessibilitySettings = openAccessibilitySettings,
                                     onBlockAuditApp = { pkg -> viewModel.blockPackageFromAudit(pkg) },
+                                    onLockAuditApp = { pkg -> viewModel.setAppLocked(pkg, true) },
+                                    onOpenToolsSubTab = openToolsAt,
                                     onUpdatePrefs = { viewModel.updatePreferences(it) },
                                     onSetDohProvider = { prov, custom -> viewModel.setDohProvider(prov, custom) },
                                     onAddDnsRule = { dom, allow -> viewModel.addCustomDnsRule(dom, allow) },
@@ -618,6 +812,58 @@ fun NetFvpSuperAppRoot(
                                     onUpdateAppRule = { viewModel.updateAppRule(it) },
                                     onAcknowledgeAllThreats = { viewModel.acknowledgeAllThreats() },
                                     onClearThreats = { viewModel.clearThreats() }
+                                )
+                            }
+
+                            composable(ROUTE_TOOLS) {
+                                val appRules by viewModel.appRules.collectAsStateWithLifecycle()
+                                val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
+                                val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
+                                val deviceHealth by viewModel.deviceHealth.collectAsStateWithLifecycle()
+                                val cleanerFiles by viewModel.cleanerFiles.collectAsStateWithLifecycle()
+                                val isScanningCleaner by viewModel.isScanningCleaner.collectAsStateWithLifecycle()
+                                val uninstallApps by viewModel.uninstallApps.collectAsStateWithLifecycle()
+                                val isLoadingUninstallApps by viewModel.isLoadingUninstallApps.collectAsStateWithLifecycle()
+
+                                ToolsHubScreen(
+                                    initialSubTab = toolsInitialSubTab,
+                                    navNonce = toolsNavNonce,
+                                    prefs = prefs,
+                                    hasUsageAccess = permissionReadiness.hasUsageAccess,
+                                    appRules = appRules,
+                                    isolationState = isolationState,
+                                    deviceHealth = deviceHealth,
+                                    cleanerFiles = cleanerFiles,
+                                    isScanningCleaner = isScanningCleaner,
+                                    uninstallApps = uninstallApps,
+                                    isLoadingUninstallApps = isLoadingUninstallApps,
+                                    onUpdatePrefs = { viewModel.updatePreferences(it) },
+                                    onToggleAppInIsolationBox = { viewModel.toggleAppInIsolationBox(it) },
+                                    onStartIsolationBox = { viewModel.startPersistentIsolationBox() },
+                                    onStopAndSealIsolationBox = { viewModel.stopAndSealIsolationBox() },
+                                    onLaunchAppInIsolationBox = { viewModel.launchAppInsideIsolationBox(it) },
+                                    onOpenWebSandbox = {
+                                        if (!isolationState.isRunning) viewModel.startPersistentIsolationBox()
+                                        showWebSandbox = true
+                                    },
+                                    onShredWebSandbox = { viewModel.shredWebSandboxData() },
+                                    onRunIntelligentAutoScan = { force -> viewModel.runIntelligentAutoScan(force) },
+                                    onSetDailyCleanerAutoCheck = { enabled -> viewModel.setDailyCleanerAutoCheck(enabled) },
+                                    onRequestPinCleanerWidget = { viewModel.requestPinCleanerWidget() },
+                                    onPickCleanerFolder = { cleanerTreeLauncher.launch(null) },
+                                    onRemoveCleanerFolder = { viewModel.removeCleanerFolderUri(it) },
+                                    onPerformSelectedManualClean = { cache, clip, ram, files ->
+                                        viewModel.performSelectedManualClean(cache, clip, ram, files)
+                                    },
+                                    onSetAppLocked = { pkg, locked -> viewModel.setAppLocked(pkg, locked) },
+                                    onSetAppLockedForGroup = { isSys, locked -> viewModel.setAppLockedForGroup(isSys, locked) },
+                                    onSetAppLockedForAll = { locked -> viewModel.setAppLockedForAll(locked) },
+                                    onOpenUsageAccess = openUsageAccessSettings,
+                                    onOpenVaultSettings = { navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true } },
+                                    onRefreshUninstallApps = { viewModel.refreshUninstallApps() },
+                                    onLaunchUserUninstall = { viewModel.launchUserUninstall(it) },
+                                    onOpenSystemAppDetails = { viewModel.openSystemAppDetails(it) },
+                                    onQuickBlockNet = { viewModel.blockPackageFromAudit(it) }
                                 )
                             }
 
@@ -635,7 +881,10 @@ fun NetFvpSuperAppRoot(
                                     onUpdatePrefs = { viewModel.updatePreferences(it) },
                                     onEnablePin = { viewModel.enablePinVault(it) },
                                     onDisablePin = { viewModel.disablePinVault() },
+                                    onEnablePattern = { viewModel.enablePatternVault(it) },
+                                    onDisablePattern = { viewModel.disablePatternVault() },
                                     onLockVaultNow = { viewModel.lockVaultNow() },
+                                    onOpenTutorialGuide = { showTutorialGuide = true },
                                     onExportBackup = {
                                         exportBackupLauncher.launch("net_fvp_backup_${System.currentTimeMillis()}.json")
                                     },
@@ -658,9 +907,28 @@ fun NetFvpSuperAppRoot(
                     rules = appRules,
                     onToggleLockdownMode = { viewModel.toggleLockdownMode() },
                     onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
+                    onSetLockdownFgBg = { pkg, fg, bg -> viewModel.setLockdownFgBg(pkg, fg, bg) },
                     onClearAllLockdownWhitelist = { viewModel.clearAllLockdownWhitelist() },
                     onDismiss = { showLockdownSheet = false }
                 )
+            }
+
+            if (showWebSandbox) {
+                val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
+                val dnsBlocklist by viewModel.dnsBlocklist.collectAsStateWithLifecycle()
+                val blockedDomainSet = remember(dnsBlocklist) {
+                    dnsBlocklist.filter { it.isEnabled && !it.isAllowException }.mapTo(HashSet()) { it.domain.lowercase() }
+                }
+                IsolatedWebSandboxDialog(
+                    isolationState = isolationState,
+                    blockedDomains = blockedDomainSet,
+                    onDismissKeepRunning = { showWebSandbox = false },
+                    onShredSandboxData = { viewModel.shredWebSandboxData() }
+                )
+            }
+
+            if (showTutorialGuide) {
+                NoviceTutorialGuideSheet(onDismiss = { showTutorialGuide = false })
             }
         }
     }

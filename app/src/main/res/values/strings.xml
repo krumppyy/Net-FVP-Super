@@ -10,4 +10,6 @@
     <string name="action_pause">Pause</string>
     <string name="action_allow">Allow</string>
     <string name="action_block">Block</string>
+    <string name="widget_cleaner_label">Net FVP 1-Click Cleaner</string>
+    <string name="widget_cleaner_desc">Live RAM &amp; Storage monitor with 1-Click Safe Clean and Deep Scan</string>
 </resources>

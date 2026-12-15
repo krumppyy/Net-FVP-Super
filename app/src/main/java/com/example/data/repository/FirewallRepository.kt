@@ -15,6 +15,7 @@ import com.example.data.local.EndpointRuleEntity
 import com.example.data.local.NetFvpDatabase
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.ThreatEventEntity
+import com.example.data.model.AppRowLayoutMode
 import com.example.data.model.AppThemeOption
 import com.example.data.model.BlocklistCategory
 import com.example.data.model.DnsSelfTestResult
@@ -24,8 +25,10 @@ import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.HostResolutionReport
 import com.example.data.model.NearbyAuditApp
+import com.example.data.model.ProxyProtocol
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThreatSeverity
+import com.example.isolation.IsolationBoxRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -67,6 +70,7 @@ class FirewallRepository(
     val dnsBlocklistFlow: Flow<List<DnsBlocklistEntity>> = dnsBlocklistDao.observeAll()
 
     val blockedTotalFlow: Flow<Int> = connectionLogDao.observeBlockedTotal()
+    val adsBlockedFlow: Flow<Int> = connectionLogDao.observeAdsBlocked()
     val bgTrackersBlockedFlow: Flow<Int> = connectionLogDao.observeBgTrackersBlocked()
     val fgTrackersBlockedFlow: Flow<Int> = connectionLogDao.observeFgTrackersBlocked()
     val nearbyBlockedFlow: Flow<Int> = connectionLogDao.observeNearbyBlocked()
@@ -100,6 +104,20 @@ class FirewallRepository(
             }
         }.getOrElse { emptyList() }
 
+        // Resolve launcher-visible packages once so hidden system providers/overlays don't open ApkAssets handles
+        val launcherPackages: Set<String> = runCatching {
+            val launcherIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            }
+            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+            resolved.mapNotNullTo(HashSet(resolved.size)) { it.activityInfo?.packageName }
+        }.getOrElse { emptySet() }
+
         val existingMap = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
         val prefs = preferences.getSnapshot()
         val defaultAllow = prefs.posture != FirewallPosture.ZERO_TRUST
@@ -131,10 +149,15 @@ class FirewallRepository(
             val tx = TrafficStats.getUidTxBytes(appInfo.uid).coerceAtLeast(0L)
 
             val existing = existingMap[pkgName]
-            // Reuse persisted appName to avoid re-opening ApkAssets handles on every sync
+            // Avoid opening ApkAssets handles for hidden non-launcher system services/providers
+            val shouldLoadApkLabel = !isSystem || pkgName in launcherPackages
             val label = existing?.appName?.takeIf { it.isNotBlank() }
                 ?: appInfo.nonLocalizedLabel?.toString()?.takeIf { it.isNotBlank() }
-                ?: runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrElse { pkgName }
+                ?: if (shouldLoadApkLabel) {
+                    runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrElse { formatFallbackLabel(pkgName) }
+                } else {
+                    formatFallbackLabel(pkgName)
+                }
 
             val resolvedRule = if (existing == null) {
                 AppRuleEntity(
@@ -200,7 +223,7 @@ class FirewallRepository(
             appRuleDao.upsertRules(rulesToUpsert)
         }
 
-        // Remove stale rules for packages that were uninstalled while the app was closed
+        // Remove stale rules and ghost Isolation Box entries for uninstalled packages
         if (packages.isNotEmpty()) {
             val installedSet = packages.mapTo(HashSet(packages.size)) { it.packageName }
             for (pkg in existingMap.keys) {
@@ -209,9 +232,27 @@ class FirewallRepository(
                     endpointRuleDao.deleteForPackage(pkg)
                 }
             }
+            val cleanedIsolated = prefs.isolatedPackages.filterTo(HashSet()) { it in installedSet }
+            if (cleanedIsolated.size != prefs.isolatedPackages.size) {
+                preferences.update { it.copy(isolatedPackages = cleanedIsolated) }
+                com.example.isolation.IsolationBoxRuntime.syncIsolatedPackages(context, cleanedIsolated)
+            }
         }
 
         nearbyAuditList.sortedWith(compareBy<NearbyAuditApp> { it.isSystemApp }.thenBy { it.appName.lowercase() })
+    }
+
+    private fun formatFallbackLabel(pkgName: String): String {
+        val tail = pkgName.substringAfterLast('.')
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .trim()
+        if (tail.isBlank()) return pkgName
+        return tail.split(' ')
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { part ->
+                part.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
     }
 
     /**
@@ -298,6 +339,67 @@ class FirewallRepository(
     suspend fun handleUninstalledPackage(packageName: String) = withContext(Dispatchers.IO) {
         appRuleDao.deleteByPackage(packageName)
         endpointRuleDao.deleteForPackage(packageName)
+        val prefs = preferences.getSnapshot()
+        if (packageName in prefs.isolatedPackages) {
+            val cleaned = prefs.isolatedPackages - packageName
+            preferences.update { it.copy(isolatedPackages = cleaned) }
+            IsolationBoxRuntime.syncIsolatedPackages(context, cleaned)
+        }
+    }
+
+    suspend fun bulkBlockAllApps() = withContext(Dispatchers.IO) {
+        appRuleDao.blockAllApps(context.packageName)
+    }
+
+    suspend fun bulkBlockUserApps() = withContext(Dispatchers.IO) {
+        appRuleDao.blockAllUserApps(context.packageName)
+    }
+
+    suspend fun bulkSetForegroundForAll(allow: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setForegroundForAll(allow, context.packageName)
+    }
+
+    suspend fun bulkSetBackgroundForAll(allow: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setBackgroundForAll(allow, context.packageName)
+    }
+
+    suspend fun bulkSetSim1(allow: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setSim1ForAll(allow, context.packageName)
+        preferences.update { it.copy(lockSim1Global = !allow) }
+    }
+
+    suspend fun bulkSetSim2(allow: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setSim2ForAll(allow, context.packageName)
+        preferences.update { it.copy(lockSim2Global = !allow) }
+    }
+
+    suspend fun bulkSetAllMobile(allow: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setAllMobileForAll(allow, context.packageName)
+        preferences.update { it.copy(lockAllMobileData = !allow, lockSim1Global = !allow, lockSim2Global = !allow) }
+    }
+
+    suspend fun setAllowAdsOverride(packageName: String, allowAds: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setAllowAdsOverride(packageName, allowAds)
+    }
+
+    suspend fun clearAllAdsOverrides() = withContext(Dispatchers.IO) {
+        appRuleDao.clearAllAdsOverrides()
+    }
+
+    suspend fun setLockdownFgBg(packageName: String, allowFg: Boolean, allowBg: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setLockdownFgBg(packageName, allowFg, allowBg)
+    }
+
+    suspend fun setAppLocked(packageName: String, locked: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setAppLocked(packageName, locked)
+    }
+
+    suspend fun setAppLockedForGroup(isSystem: Boolean, locked: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setAppLockedForGroup(isSystem, locked, context.packageName)
+    }
+
+    suspend fun setAppLockedForAll(locked: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setAppLockedForAll(locked, context.packageName)
     }
 
     suspend fun applyTacticalProfile(profile: TacticalProfile) = withContext(Dispatchers.IO) {
@@ -324,11 +426,34 @@ class FirewallRepository(
                         blockDohCanaryAndResolvers = true,
                         blockStunWebRtcLeaks = true,
                         blockCloudC2Abuse = true,
+                        blockHomographPhishingDns = true,
+                        adBlockerGlobalEnabled = true,
                         quarantineNewInstalledApps = false,
                         portScanDetectionEnabled = true,
                         ddosProtectionEnabled = true,
                         ddosPpsThreshold = 180,
                         nightScheduleEnabled = false
+                    )
+                }
+            }
+            TacticalProfile.AD_FREE_PRIVACY -> {
+                preferences.update {
+                    it.copy(
+                        activeProfile = profile,
+                        posture = FirewallPosture.SMART_ALLOWLIST,
+                        engineMode = EngineMode.HYBRID_TUN,
+                        isLockdownMode = false,
+                        dohEnabled = true,
+                        dohProvider = DohProvider.ADGUARD,
+                        adBlockerGlobalEnabled = true,
+                        categoryAdsEnabled = true,
+                        categoryTrackersEnabled = true,
+                        categoryTelemetryEnabled = true,
+                        blockBackgroundTrackersGlobal = true,
+                        blockForegroundTrackersGlobal = true,
+                        blockQuicUdp443 = true,
+                        blockDohCanaryAndResolvers = true,
+                        blockHomographPhishingDns = true
                     )
                 }
             }
@@ -477,6 +602,12 @@ class FirewallRepository(
         appRuleDao.upsertRule(rule.copy(isCustomConfigured = true, lastUpdatedMs = System.currentTimeMillis()))
     }
 
+    suspend fun upsertAppRulesBatch(rules: List<AppRuleEntity>) = withContext(Dispatchers.IO) {
+        if (rules.isNotEmpty()) {
+            appRuleDao.upsertRules(rules)
+        }
+    }
+
     suspend fun quickSetAppAllow(packageName: String, allow: Boolean) {
         val current = appRuleDao.getRule(packageName) ?: return
         val prefs = preferences.getSnapshot()
@@ -538,6 +669,9 @@ class FirewallRepository(
                 allowLanNearby = true,
                 applyRules = true,
                 bypassLockdown = false,
+                lockdownAllowForeground = true,
+                lockdownAllowBackground = false,
+                allowAdsOverride = false,
                 isCustomConfigured = false,
                 lastUpdatedMs = System.currentTimeMillis()
             )
@@ -689,7 +823,7 @@ class FirewallRepository(
             val dnsRules = dnsBlocklistDao.getEnabledSnapshot().filter { it.isUserCustom }
 
             val root = JSONObject().apply {
-                put("format", "net_fvp_super_backup_v2")
+                put("format", "net_fvp_super_backup_v3")
                 put("exportedAtMs", System.currentTimeMillis())
                 put("preferences", JSONObject().apply {
                     put("engineMode", prefs.engineMode.name)
@@ -699,6 +833,17 @@ class FirewallRepository(
                     put("autoStartOnBoot", prefs.autoStartOnBoot)
                     put("ipv6LeakProtection", prefs.ipv6LeakProtection)
                     put("captivePortalBypass", prefs.captivePortalBypass)
+                    put("lockAllMobileData", prefs.lockAllMobileData)
+                    put("lockSim1Global", prefs.lockSim1Global)
+                    put("lockSim2Global", prefs.lockSim2Global)
+                    put("block2gDowngradeGlobal", prefs.block2gDowngradeGlobal)
+                    put("adBlockerGlobalEnabled", prefs.adBlockerGlobalEnabled)
+                    put("blockHomographPhishingDns", prefs.blockHomographPhishingDns)
+                    put("proxyChainEnabled", prefs.proxyChainEnabled)
+                    put("proxyProtocol", prefs.proxyProtocol.name)
+                    put("proxyHost", prefs.proxyHost)
+                    put("proxyPort", prefs.proxyPort)
+                    put("proxyBypassLocalLan", prefs.proxyBypassLocalLan)
                     put("blockBackgroundTrackersGlobal", prefs.blockBackgroundTrackersGlobal)
                     put("blockForegroundTrackersGlobal", prefs.blockForegroundTrackersGlobal)
                     put("blockNearbyLanGlobal", prefs.blockNearbyLanGlobal)
@@ -732,6 +877,16 @@ class FirewallRepository(
                     put("categoryAdsEnabled", prefs.categoryAdsEnabled)
                     put("categoryMalwareEnabled", prefs.categoryMalwareEnabled)
                     put("categoryCryptoEnabled", prefs.categoryCryptoEnabled)
+                    put("appRowLayoutMode", prefs.appRowLayoutMode.name)
+                    put("isSimpleUiMode", prefs.isSimpleUiMode)
+                    put("isolatedPackages", JSONArray().apply { prefs.isolatedPackages.forEach { put(it) } })
+                    put("isolationStripAdsTrackers", prefs.isolationStripAdsTrackers)
+                    put("isolationBlockBgAndLan", prefs.isolationBlockBgAndLan)
+                    put("isolationBlockCleartextQuicStun", prefs.isolationBlockCleartextQuicStun)
+                    put("isolationAirGapOffline", prefs.isolationAirGapOffline)
+                    put("isolationWipeClipboardOnSwitch", prefs.isolationWipeClipboardOnSwitch)
+                    put("cleanerAutoScanOnOpen", prefs.cleanerAutoScanOnOpen)
+                    put("cleanerDailyAutoCheckEnabled", prefs.cleanerDailyAutoCheckEnabled)
                     put("theme", prefs.theme.name)
                     put("dynamicMaterialYou", prefs.dynamicMaterialYou)
                 })
@@ -756,6 +911,10 @@ class FirewallRepository(
                             put("allowLanNearby", r.allowLanNearby)
                             put("applyRules", r.applyRules)
                             put("bypassLockdown", r.bypassLockdown)
+                            put("lockdownAllowForeground", r.lockdownAllowForeground)
+                            put("lockdownAllowBackground", r.lockdownAllowBackground)
+                            put("allowAdsOverride", r.allowAdsOverride)
+                            put("isAppLocked", r.isAppLocked)
                             put("isCustomConfigured", r.isCustomConfigured)
                         })
                     }
@@ -797,7 +956,16 @@ class FirewallRepository(
                 "Unsupported backup format"
             }
 
+            val existingRules = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
             root.optJSONObject("preferences")?.let { p ->
+                val restoredIsolated = p.optJSONArray("isolatedPackages")?.let { arr ->
+                    buildSet {
+                        for (i in 0 until arr.length()) {
+                            val pkg = arr.optString(i).trim()
+                            if (pkg.isNotBlank() && pkg in existingRules) add(pkg)
+                        }
+                    }
+                }
                 preferences.update { cur ->
                     cur.copy(
                         engineMode = runCatching { EngineMode.valueOf(p.optString("engineMode")) }
@@ -810,6 +978,18 @@ class FirewallRepository(
                         autoStartOnBoot = p.optBoolean("autoStartOnBoot", cur.autoStartOnBoot),
                         ipv6LeakProtection = p.optBoolean("ipv6LeakProtection", cur.ipv6LeakProtection),
                         captivePortalBypass = p.optBoolean("captivePortalBypass", cur.captivePortalBypass),
+                        lockAllMobileData = p.optBoolean("lockAllMobileData", cur.lockAllMobileData),
+                        lockSim1Global = p.optBoolean("lockSim1Global", cur.lockSim1Global),
+                        lockSim2Global = p.optBoolean("lockSim2Global", cur.lockSim2Global),
+                        block2gDowngradeGlobal = p.optBoolean("block2gDowngradeGlobal", cur.block2gDowngradeGlobal),
+                        adBlockerGlobalEnabled = p.optBoolean("adBlockerGlobalEnabled", cur.adBlockerGlobalEnabled),
+                        blockHomographPhishingDns = p.optBoolean("blockHomographPhishingDns", cur.blockHomographPhishingDns),
+                        proxyChainEnabled = p.optBoolean("proxyChainEnabled", cur.proxyChainEnabled),
+                        proxyProtocol = runCatching { ProxyProtocol.valueOf(p.optString("proxyProtocol")) }
+                            .getOrDefault(cur.proxyProtocol),
+                        proxyHost = p.optString("proxyHost", cur.proxyHost),
+                        proxyPort = p.optInt("proxyPort", cur.proxyPort).coerceIn(1, 65535),
+                        proxyBypassLocalLan = p.optBoolean("proxyBypassLocalLan", cur.proxyBypassLocalLan),
                         blockBackgroundTrackersGlobal = p.optBoolean("blockBackgroundTrackersGlobal", cur.blockBackgroundTrackersGlobal),
                         blockForegroundTrackersGlobal = p.optBoolean("blockForegroundTrackersGlobal", cur.blockForegroundTrackersGlobal),
                         blockNearbyLanGlobal = p.optBoolean("blockNearbyLanGlobal", cur.blockNearbyLanGlobal),
@@ -844,15 +1024,28 @@ class FirewallRepository(
                         categoryAdsEnabled = p.optBoolean("categoryAdsEnabled", cur.categoryAdsEnabled),
                         categoryMalwareEnabled = p.optBoolean("categoryMalwareEnabled", cur.categoryMalwareEnabled),
                         categoryCryptoEnabled = p.optBoolean("categoryCryptoEnabled", cur.categoryCryptoEnabled),
+                        appRowLayoutMode = runCatching { AppRowLayoutMode.valueOf(p.optString("appRowLayoutMode")) }
+                            .getOrDefault(cur.appRowLayoutMode),
+                        isSimpleUiMode = p.optBoolean("isSimpleUiMode", cur.isSimpleUiMode),
+                        isolatedPackages = restoredIsolated ?: cur.isolatedPackages,
+                        isolationStripAdsTrackers = p.optBoolean("isolationStripAdsTrackers", cur.isolationStripAdsTrackers),
+                        isolationBlockBgAndLan = p.optBoolean("isolationBlockBgAndLan", cur.isolationBlockBgAndLan),
+                        isolationBlockCleartextQuicStun = p.optBoolean("isolationBlockCleartextQuicStun", cur.isolationBlockCleartextQuicStun),
+                        isolationAirGapOffline = p.optBoolean("isolationAirGapOffline", cur.isolationAirGapOffline),
+                        isolationWipeClipboardOnSwitch = p.optBoolean("isolationWipeClipboardOnSwitch", cur.isolationWipeClipboardOnSwitch),
+                        cleanerAutoScanOnOpen = p.optBoolean("cleanerAutoScanOnOpen", cur.cleanerAutoScanOnOpen),
+                        cleanerDailyAutoCheckEnabled = p.optBoolean("cleanerDailyAutoCheckEnabled", cur.cleanerDailyAutoCheckEnabled),
                         theme = runCatching { AppThemeOption.valueOf(p.optString("theme")) }
                             .getOrDefault(cur.theme),
                         dynamicMaterialYou = p.optBoolean("dynamicMaterialYou", cur.dynamicMaterialYou)
                     )
                 }
+                if (restoredIsolated != null) {
+                    IsolationBoxRuntime.syncIsolatedPackages(context, restoredIsolated)
+                }
             }
 
             var importedCount = 0
-            val existingRules = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
             val batchRules = mutableListOf<AppRuleEntity>()
             val appRulesArr = root.optJSONArray("appRules")
             if (appRulesArr != null) {
@@ -879,6 +1072,10 @@ class FirewallRepository(
                             allowLanNearby = obj.optBoolean("allowLanNearby", base.allowLanNearby),
                             applyRules = obj.optBoolean("applyRules", base.applyRules),
                             bypassLockdown = obj.optBoolean("bypassLockdown", base.bypassLockdown),
+                            lockdownAllowForeground = obj.optBoolean("lockdownAllowForeground", base.lockdownAllowForeground),
+                            lockdownAllowBackground = obj.optBoolean("lockdownAllowBackground", base.lockdownAllowBackground),
+                            allowAdsOverride = obj.optBoolean("allowAdsOverride", base.allowAdsOverride),
+                            isAppLocked = obj.optBoolean("isAppLocked", base.isAppLocked),
                             isCustomConfigured = obj.optBoolean("isCustomConfigured", true)
                         )
                     )

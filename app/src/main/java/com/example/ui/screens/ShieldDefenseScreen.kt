@@ -59,6 +59,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.GppBad
+import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.ui.text.input.KeyboardType
 import com.example.data.local.AppRuleEntity
 import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.ThreatEventEntity
@@ -67,19 +73,22 @@ import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.NearbyAuditApp
+import com.example.data.model.ProxyProtocol
+import com.example.data.model.ProxyTestResult
 import com.example.data.model.ThreatSeverity
 import com.example.ui.components.DualStatePillToggle
 import com.example.ui.components.TacticalSwitchRow
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
+import com.example.vpn.InstalledVpnCompanion
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 private enum class ShieldTab(val label: String) {
-    TRACKERS_DNS("Trackers & DNS"),
+    TRACKERS_DNS("Ads, DNS & VPN"),
     NEARBY_LAN("Nearby & LAN"),
-    DDOS_THREATS("DDoS & Wi-Fi")
+    DDOS_THREATS("DDoS & Audit")
 }
 
 @Composable
@@ -90,16 +99,26 @@ fun ShieldDefenseScreen(
     nearbyAuditApps: List<NearbyAuditApp>,
     appRules: List<AppRuleEntity>,
     deviceSecurityAudit: DeviceSecurityAuditReport,
+    adsBlocked: Int,
     bgTrackersBlocked: Int,
     fgTrackersBlocked: Int,
     nearbyBlocked: Int,
     dnsSelfTestResult: DnsSelfTestResult?,
     isRunningSelfTest: Boolean,
+    proxyTestResult: ProxyTestResult?,
+    isTestingProxy: Boolean,
+    installedVpnCompanions: List<InstalledVpnCompanion>,
     onRunDnsSelfTest: () -> Unit,
+    onTestProxyConnection: () -> Unit,
+    onApplyProxyPreset: (String, Int, ProxyProtocol) -> Unit,
+    onClearAllAdsOverrides: () -> Unit,
     onRescanSecurityAudit: () -> Unit,
     onOpenPrivateDnsSettings: () -> Unit,
+    onOpenAlwaysOnVpn: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onBlockAuditApp: (String) -> Unit,
+    onLockAuditApp: (String) -> Unit,
+    onOpenToolsSubTab: (Int) -> Unit,
     onUpdatePrefs: ((FirewallPreferences) -> FirewallPreferences) -> Unit,
     onSetDohProvider: (DohProvider, String) -> Unit,
     onAddDnsRule: (String, Boolean) -> Unit,
@@ -112,6 +131,9 @@ fun ShieldDefenseScreen(
     var activeTab by remember { mutableStateOf(ShieldTab.TRACKERS_DNS) }
     var customDomain by remember { mutableStateOf("") }
     var customDohInput by remember(prefs.customDohUrl) { mutableStateOf(prefs.customDohUrl) }
+    var dohCategoryFilter by remember { mutableStateOf("All") }
+    var proxyHostInput by remember(prefs.proxyHost) { mutableStateOf(prefs.proxyHost) }
+    var proxyPortInput by remember(prefs.proxyPort) { mutableStateOf(prefs.proxyPort.toString()) }
     val tactical = LocalTacticalColors.current
     val context = LocalContext.current
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
@@ -146,6 +168,54 @@ fun ShieldDefenseScreen(
         ) {
             when (activeTab) {
                 ShieldTab.TRACKERS_DNS -> {
+                    // Dedicated AdBlocker Engine Card (Auto-Block All Ads / Allow All Ads + Per-App Overrides)
+                    item {
+                        val manualAllowedApps = remember(appRules) { appRules.count { it.allowAdsOverride } }
+                        ShieldSectionCard(
+                            title = "DEDICATED ADBLOCKER ENGINE",
+                            icon = Icons.Filled.GppBad,
+                            accent = tactical.threat
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = tactical.threat.copy(alpha = 0.13f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text("ADS BLOCKED (ON-DEVICE)", style = MaterialTheme.typography.labelSmall, color = tactical.threat)
+                                        Text(adsBlocked.toString(), style = MaterialTheme.typography.headlineSmall)
+                                    }
+                                    TagBadge("$manualAllowedApps app override(s)", MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                            ShieldSwitchRow(
+                                title = "Global AdBlocker (Auto-Block All Ads)",
+                                subtitle = "Automatically sinkholes 45+ ad SDKs across all apps. You can still allow ads per-app in the Apps Matrix.",
+                                checked = prefs.adBlockerGlobalEnabled,
+                                leftLabel = "ALLOW ALL",
+                                rightLabel = "BLOCK ALL",
+                                leftHint = "All Ads ALLOWED globally · Click to auto-block all ads",
+                                rightHint = "Auto-Blocking ALL Ads (Secured) · Click to allow ads",
+                                onCheckedChange = { enabled ->
+                                    onUpdatePrefs { p -> p.copy(adBlockerGlobalEnabled = enabled, categoryAdsEnabled = enabled) }
+                                }
+                            )
+                            if (manualAllowedApps > 0) {
+                                OutlinedButton(
+                                    onClick = onClearAllAdsOverrides,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Reset $manualAllowedApps Per-App Ad Exception(s) to Blocked")
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         ShieldSectionCard(
                             title = "FOREGROUND & BACKGROUND TRACKER SHIELD",
@@ -203,12 +273,6 @@ fun ShieldDefenseScreen(
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryTelemetryEnabled = it) } }
                             )
                             ShieldSwitchRow(
-                                title = "Ad Networks List",
-                                subtitle = "DoubleClick, UnityAds, AppLovin, InMobi & mobile ad SDKs",
-                                checked = prefs.categoryAdsEnabled,
-                                onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryAdsEnabled = it) } }
-                            )
-                            ShieldSwitchRow(
                                 title = "Malware & Phishing Sinkhole",
                                 subtitle = "Drops known malicious and command-and-control domains",
                                 checked = prefs.categoryMalwareEnabled,
@@ -223,9 +287,10 @@ fun ShieldDefenseScreen(
                         }
                     }
 
+                    // 17 Free Encrypted DoH Providers with Category Filter
                     item {
                         ShieldSectionCard(
-                            title = "ENCRYPTED DNS-OVER-HTTPS (DoH)",
+                            title = "17 FREE ENCRYPTED DNS-OVER-HTTPS (DoH) CATALOG",
                             icon = Icons.Filled.Dns,
                             accent = MaterialTheme.colorScheme.primary
                         ) {
@@ -239,9 +304,25 @@ fun ShieldDefenseScreen(
                                 rightHint = "DoH Encrypted (Secured) · Click for plain DNS",
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(dohEnabled = it) } }
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("All", "Privacy", "AdBlock", "Security", "Family", "EU GDPR").forEach { cat ->
+                                    FilterChip(
+                                        selected = dohCategoryFilter == cat,
+                                        onClick = { dohCategoryFilter = cat },
+                                        label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            val visibleProviders = remember(dohCategoryFilter) {
+                                DohProvider.entries.filter { p ->
+                                    dohCategoryFilter == "All" || p.categoryTag == dohCategoryFilter || p == DohProvider.CUSTOM
+                                }
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                DohProvider.entries.forEach { provider ->
+                                visibleProviders.forEach { provider ->
                                     val selected = prefs.dohProvider == provider
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
@@ -256,13 +337,17 @@ fun ShieldDefenseScreen(
                                             .clickable { onSetDohProvider(provider, customDohInput) }
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(12.dp),
+                                            modifier = Modifier.padding(10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(provider.displayName, style = MaterialTheme.typography.titleSmall)
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(provider.displayName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    TagBadge(provider.categoryTag, MaterialTheme.colorScheme.primary)
+                                                }
                                                 if (provider.url.isNotBlank()) {
-                                                    Text(provider.url, style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(provider.url, style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
                                             if (selected) {
@@ -335,6 +420,154 @@ fun ShieldDefenseScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Upstream VPN / SOCKS5 / HTTP Proxy Chaining & External VPN Companions
+                    item {
+                        ShieldSectionCard(
+                            title = "VPN EXPANSION & UPSTREAM SOCKS5 / HTTP PROXY CHAINING",
+                            icon = Icons.Filled.VpnKey,
+                            accent = MaterialTheme.colorScheme.secondary
+                        ) {
+                            Text(
+                                text = "Android permits one active VPN tunnel at a time. Chain Net FVP Super with Tor (Orbot), WireGuard/Shadowsocks, or a custom SOCKS5/HTTP proxy so firewall + AdBlocker stay active alongside upstream anonymity:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            ShieldSwitchRow(
+                                title = "Enable Upstream Proxy Chaining",
+                                subtitle = "Routes encrypted DoH (and Android 10+ HTTP proxy) through your upstream SOCKS5/HTTP tunnel",
+                                checked = prefs.proxyChainEnabled,
+                                leftLabel = "DIRECT",
+                                rightLabel = "CHAINED",
+                                leftHint = "Direct local firewall · Click to chain upstream proxy",
+                                rightHint = "Upstream Proxy CHAINED · Click for direct mode",
+                                onCheckedChange = { enabled -> onUpdatePrefs { it.copy(proxyChainEnabled = enabled) } }
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        proxyHostInput = "127.0.0.1"
+                                        proxyPortInput = "9050"
+                                        onApplyProxyPreset("127.0.0.1", 9050, ProxyProtocol.SOCKS5)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("Tor / Orbot (9050)", style = MaterialTheme.typography.labelSmall) }
+                                OutlinedButton(
+                                    onClick = {
+                                        proxyHostInput = "127.0.0.1"
+                                        proxyPortInput = "1080"
+                                        onApplyProxyPreset("127.0.0.1", 1080, ProxyProtocol.SOCKS5)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("SOCKS5 Local (1080)", style = MaterialTheme.typography.labelSmall) }
+                                OutlinedButton(
+                                    onClick = {
+                                        proxyHostInput = "127.0.0.1"
+                                        proxyPortInput = "8118"
+                                        onApplyProxyPreset("127.0.0.1", 8118, ProxyProtocol.HTTP_CONNECT)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text("HTTP Proxy (8118)", style = MaterialTheme.typography.labelSmall) }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ProxyProtocol.entries.forEach { proto ->
+                                    FilterChip(
+                                        selected = prefs.proxyProtocol == proto,
+                                        onClick = { onUpdatePrefs { it.copy(proxyProtocol = proto) } },
+                                        label = { Text(proto.name, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = proxyHostInput,
+                                    onValueChange = { proxyHostInput = it },
+                                    label = { Text("Proxy Host / IP") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1.7f)
+                                )
+                                OutlinedTextField(
+                                    value = proxyPortInput,
+                                    onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) proxyPortInput = it },
+                                    label = { Text("Port") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.9f)
+                                )
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val portNum = proxyPortInput.toIntOrNull()?.coerceIn(1, 65535) ?: 9050
+                                        onUpdatePrefs { it.copy(proxyHost = proxyHostInput.trim(), proxyPort = portNum) }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Save Proxy") }
+                                OutlinedButton(
+                                    onClick = onTestProxyConnection,
+                                    enabled = !isTestingProxy,
+                                    modifier = Modifier.weight(1f).testTag("test_proxy_handshake_button")
+                                ) {
+                                    if (isTestingProxy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    else Text("Test Handshake")
+                                }
+                            }
+
+                            if (proxyTestResult != null) {
+                                val pTint = if (proxyTestResult.reachable) tactical.safe else tactical.threat
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = pTint.copy(alpha = 0.14f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = proxyTestResult.summary,
+                                        style = MonoTelemetryStyle,
+                                        color = pTint,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
+                            if (installedVpnCompanions.isNotEmpty()) {
+                                Text(
+                                    text = "DETECTED VPN COMPANIONS (${installedVpnCompanions.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                installedVpnCompanions.forEach { vpn ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("${vpn.displayName}${if (vpn.supportsLocalSocks5) " (SOCKS5 :${vpn.defaultSocksPort})" else ""}", style = MaterialTheme.typography.bodySmall)
+                                        if (vpn.supportsLocalSocks5) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    proxyHostInput = "127.0.0.1"
+                                                    proxyPortInput = vpn.defaultSocksPort.toString()
+                                                    onApplyProxyPreset("127.0.0.1", vpn.defaultSocksPort, ProxyProtocol.SOCKS5)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) { Text("Chain", style = MaterialTheme.typography.labelSmall) }
+                                        }
+                                    }
+                                }
+                            }
+                            OutlinedButton(onClick = onOpenAlwaysOnVpn, modifier = Modifier.fillMaxWidth()) {
+                                Text("Open Android System VPN Handoff Settings")
                             }
                         }
                     }
@@ -690,6 +923,18 @@ fun ShieldDefenseScreen(
                                 checked = prefs.blockCloudC2Abuse,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(blockCloudC2Abuse = it) } }
                             )
+                            ShieldSwitchRow(
+                                title = "2G Downgrade & Stingray / IMSI-Catcher Guard",
+                                subtitle = "Automatically drops risky unencrypted 2G cellular connections to stop fake cell tower attacks",
+                                checked = prefs.block2gDowngradeGlobal,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(block2gDowngradeGlobal = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "IDN Homograph & Phishing TLD Guard (xn--)",
+                                subtitle = "Blocks lookalike Punycode spoof domains and high-abuse phishing TLDs (.zip, .mov, .tk, .gq)",
+                                checked = prefs.blockHomographPhishingDns,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockHomographPhishingDns = it) } }
+                            )
                         }
                     }
 
@@ -813,6 +1058,47 @@ fun ShieldDefenseScreen(
                                 }
                             }
 
+                            if (deviceSecurityAudit.sideloadAndRiskApps.isNotEmpty()) {
+                                Text(
+                                    text = "SIDELOADED & STALKERWARE RISK RADAR (${deviceSecurityAudit.sideloadAndRiskApps.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tactical.threat
+                                )
+                                deviceSecurityAudit.sideloadAndRiskApps.take(6).forEach { risk ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = tactical.threat.copy(alpha = 0.12f),
+                                        border = BorderStroke(0.8.dp, tactical.threat.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(risk.appName, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                TagBadge(risk.riskLevel.name, tactical.threat)
+                                            }
+                                            Text("${risk.installerLabel} · ${risk.riskReasons.joinToString(" · ")}", style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { onBlockAuditApp(risk.packageName) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(30.dp)
+                                                ) { Text("Block Net", style = MaterialTheme.typography.labelSmall) }
+                                                OutlinedButton(
+                                                    onClick = { onLockAuditApp(risk.packageName) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(30.dp)
+                                                ) { Text("App Lock", style = MaterialTheme.typography.labelSmall) }
+                                                OutlinedButton(
+                                                    onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_UNINSTALLER) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(30.dp)
+                                                ) { Text("Uninstall", style = MaterialTheme.typography.labelSmall) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             Spacer(Modifier.height(4.dp))
                             OutlinedButton(
                                 onClick = onRescanSecurityAudit,
@@ -823,6 +1109,17 @@ fun ShieldDefenseScreen(
                                 Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text("Re-Scan Device & Spyware Integrity")
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_APPLOCK) }, modifier = Modifier.weight(1f)) {
+                                    Text("App Lock", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_CLEANER) }, modifier = Modifier.weight(1f)) {
+                                    Text("Cleaner", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_UNINSTALLER) }, modifier = Modifier.weight(1f)) {
+                                    Text("Uninstall", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }

@@ -16,7 +16,7 @@ import com.example.data.model.BlocklistCategory
         ThreatEventEntity::class,
         DnsBlocklistEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class NetFvpDatabase : RoomDatabase() {
@@ -37,6 +37,15 @@ abstract class NetFvpDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN lockdownAllowForeground INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN lockdownAllowBackground INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN allowAdsOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN isAppLocked INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): NetFvpDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -44,7 +53,7 @@ abstract class NetFvpDatabase : RoomDatabase() {
                     NetFvpDatabase::class.java,
                     "net_fvp_super.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
@@ -71,6 +80,9 @@ abstract class NetFvpDatabase : RoomDatabase() {
             DnsBlocklistEntity("firebaseinstallations.googleapis.com", BlocklistCategory.TRACKERS.name),
             DnsBlocklistEntity("crashlyticsreports-pa.googleapis.com", BlocklistCategory.TRACKERS.name),
             DnsBlocklistEntity("stats.g.doubleclick.net", BlocklistCategory.TRACKERS.name),
+            DnsBlocklistEntity("data.flurry.com", BlocklistCategory.TRACKERS.name),
+            DnsBlocklistEntity("sb.scorecardresearch.com", BlocklistCategory.TRACKERS.name),
+            DnsBlocklistEntity("hotjar.com", BlocklistCategory.TRACKERS.name),
             // Device & Google / OEM System Telemetry (preserves core FCM push on mtalk.google.com)
             DnsBlocklistEntity("metrics.icloud.com", BlocklistCategory.TELEMETRY.name),
             DnsBlocklistEntity("vortex.data.microsoft.com", BlocklistCategory.TELEMETRY.name),
@@ -85,15 +97,51 @@ abstract class NetFvpDatabase : RoomDatabase() {
             DnsBlocklistEntity("optimizationguide-pa.googleapis.com", BlocklistCategory.TELEMETRY.name),
             DnsBlocklistEntity("play-fe.googleapis.com", BlocklistCategory.TELEMETRY.name),
             DnsBlocklistEntity("play.googleapis.com", BlocklistCategory.TELEMETRY.name),
-            // Ad Networks
+            // Dedicated AdBlocker Engine Domains (Mobile SDKs, Video Ads, Banners, RTB Exchanges)
             DnsBlocklistEntity("doubleclick.net", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ad.doubleclick.net", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("googleads.g.doubleclick.net", BlocklistCategory.ADS.name),
             DnsBlocklistEntity("pagead2.googlesyndication.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("tpc.googlesyndication.com", BlocklistCategory.ADS.name),
             DnsBlocklistEntity("adservice.google.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("googleadservices.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("an.facebook.com", BlocklistCategory.ADS.name),
             DnsBlocklistEntity("ads.mopub.com", BlocklistCategory.ADS.name),
             DnsBlocklistEntity("unityads.unity3d.com", BlocklistCategory.ADS.name),
             DnsBlocklistEntity("ads.inmobi.com", BlocklistCategory.ADS.name),
             DnsBlocklistEntity("d.applovin.com", BlocklistCategory.ADS.name),
-            DnsBlocklistEntity("ad.doubleclick.net", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ms.applovin.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("rt.applovin.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("supersonicads.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ironsrc.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("vungle.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.vungle.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("pangolin-sdk-toutiao.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("pangle-global.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("chartboost.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("adcolony.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("tapjoy.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("startappservice.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("amazon-adsystem.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("aax.amazon-adsystem.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("taboola.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("outbrain.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("criteo.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("criteo.net", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("pubmatic.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("rubiconproject.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("openx.net", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("adnxs.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("adsrvr.org", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("casalemedia.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.yahoo.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.youtube.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.tiktok.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.reddit.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.linkedin.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.pinterest.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("ads.twitter.com", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("yandexadexchange.net", BlocklistCategory.ADS.name),
             // Malware & Phishing
             DnsBlocklistEntity("malware-sinkhole.invalid", BlocklistCategory.MALWARE.name),
             DnsBlocklistEntity("phish-drop.test", BlocklistCategory.MALWARE.name),

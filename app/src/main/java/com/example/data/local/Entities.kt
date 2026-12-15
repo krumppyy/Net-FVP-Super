@@ -23,7 +23,7 @@ data class AppRuleEntity(
     val allowSim2: Boolean = true,
     val allowOtherNetwork: Boolean = true,
     val allowRoaming: Boolean = false,
-    // Cellular Generation channels
+    // Cellular Generation channels (advanced radio guard)
     val allow2G: Boolean = true,
     val allow3G: Boolean = true,
     val allow4G: Boolean = true,
@@ -38,6 +38,13 @@ data class AppRuleEntity(
     val allowLanNearby: Boolean = true,
     val applyRules: Boolean = true,
     val bypassLockdown: Boolean = false,
+    // Granular FG / BG scope even when whitelisted during Lockdown Mode
+    val lockdownAllowForeground: Boolean = true,
+    val lockdownAllowBackground: Boolean = false,
+    // Dedicated per-app AdBlocker override (true = manually allow ads for this app)
+    val allowAdsOverride: Boolean = false,
+    // Per-app App Lock enrollment (Biometric / Pattern / PIN)
+    val isAppLocked: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,

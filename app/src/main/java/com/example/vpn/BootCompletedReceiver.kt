@@ -24,6 +24,13 @@ class BootCompletedReceiver : BroadcastReceiver() {
             try {
                 val app = context.applicationContext as? NetFvpApp ?: return@launch
                 val prefs = runCatching { app.preferencesRepository.getSnapshot() }.getOrNull() ?: return@launch
+                runCatching {
+                    com.example.tools.CleanerAutoScanJobService.scheduleOrCancel(
+                        context.applicationContext,
+                        prefs.cleanerDailyAutoCheckEnabled
+                    )
+                    com.example.widget.NetFvpCleanerWidgetProvider.refreshAllWidgetsSync(context.applicationContext)
+                }
                 if (prefs.autoStartOnBoot && VpnService.prepare(context) == null) {
                     FirewallWatchdogJobService.schedulePeriodicWatchdog(context.applicationContext)
                     FirewallRuntimeHub.startVpnService(context)

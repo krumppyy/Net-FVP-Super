@@ -64,6 +64,7 @@ fun LockdownWhitelistSheet(
     rules: List<AppRuleEntity>,
     onToggleLockdownMode: () -> Unit,
     onSetLockdownBypass: (String, Boolean) -> Unit,
+    onSetLockdownFgBg: (String, Boolean, Boolean) -> Unit,
     onClearAllLockdownWhitelist: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -109,12 +110,12 @@ fun LockdownWhitelistSheet(
                 Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Lockdown Mode App Manager",
+                        text = "Zero-Compromise Lockdown Manager",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "$whitelistedCount allowed · ${rules.size - whitelistedCount} locked when Lockdown is ON",
+                        text = "$whitelistedCount allowed (separate FG/BG) · Malware/Ads/DNS shields always active",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -144,8 +145,8 @@ fun LockdownWhitelistSheet(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isLockdownActive) "Blocking every app except OPEN ones below · Click to disable"
-                            else "All apps use normal rules · Click LOCKED to engage kill-switch",
+                            text = if (isLockdownActive) "Blocking every app except OPEN FG/BG rules below"
+                            else "Normal rules active · Click LOCKED to engage kill-switch",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -169,7 +170,7 @@ fun LockdownWhitelistSheet(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search apps to add to Lockdown Mode...") },
+                placeholder = { Text("Search apps for Lockdown FG/BG access...") },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search lockdown apps") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -218,47 +219,63 @@ fun LockdownWhitelistSheet(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AppIconBadge(packageName = rule.packageName, isSystem = rule.isSystemApp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = rule.appName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (rule.isSystemApp) {
-                                        Spacer(Modifier.width(6.dp))
-                                        TagBadge("SYS", MaterialTheme.colorScheme.tertiary)
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AppIconBadge(packageName = rule.packageName, isSystem = rule.isSystemApp, sizeDp = 34)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = rule.appName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (rule.isSystemApp) {
+                                            Spacer(Modifier.width(6.dp))
+                                            TagBadge("SYS", MaterialTheme.colorScheme.tertiary)
+                                        }
                                     }
+                                    Text(
+                                        text = if (rule.bypassLockdown) "Whitelisted · Configure FG / BG below"
+                                        else "BLOCKED in Lockdown (Default)",
+                                        style = MonoTelemetryStyle,
+                                        color = if (rule.bypassLockdown) tactical.safe else tactical.threat,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Text(
-                                    text = if (rule.bypassLockdown) "OPEN in Lockdown · Click BLOCKED to lock"
-                                    else "BLOCKED in Lockdown (Default) · Click OPEN to allow",
-                                    style = MonoTelemetryStyle,
-                                    color = if (rule.bypassLockdown) tactical.safe else tactical.threat,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                Spacer(Modifier.width(8.dp))
+                                DualStatePillToggle(
+                                    isRightSelected = !rule.bypassLockdown,
+                                    leftLabel = "OPEN",
+                                    rightLabel = "BLOCKED",
+                                    leftColor = tactical.safe,
+                                    rightColor = tactical.threat,
+                                    leftIcon = Icons.Filled.LockOpen,
+                                    rightIcon = Icons.Filled.Lock,
+                                    hoverActionText = if (rule.bypassLockdown) "${rule.appName} is OPEN in Lockdown — Click to block" else "${rule.appName} is BLOCKED in Lockdown — Click to allow",
+                                    onToggle = { blockedInLockdown -> onSetLockdownBypass(rule.packageName, !blockedInLockdown) }
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
-                            DualStatePillToggle(
-                                isRightSelected = !rule.bypassLockdown,
-                                leftLabel = "OPEN",
-                                rightLabel = "BLOCKED",
-                                leftColor = tactical.safe,
-                                rightColor = tactical.threat,
-                                leftIcon = Icons.Filled.LockOpen,
-                                rightIcon = Icons.Filled.Lock,
-                                hoverActionText = if (rule.bypassLockdown) "${rule.appName} is OPEN in Lockdown — Click to block" else "${rule.appName} is BLOCKED in Lockdown — Click to allow",
-                                onToggle = { blockedInLockdown -> onSetLockdownBypass(rule.packageName, !blockedInLockdown) }
-                            )
+                            if (rule.bypassLockdown) {
+                                Spacer(Modifier.height(7.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TacticalChannelChip(
+                                        label = "LD Foreground",
+                                        allowed = rule.lockdownAllowForeground
+                                    ) {
+                                        onSetLockdownFgBg(rule.packageName, !rule.lockdownAllowForeground, rule.lockdownAllowBackground)
+                                    }
+                                    TacticalChannelChip(
+                                        label = "LD Background",
+                                        allowed = rule.lockdownAllowBackground
+                                    ) {
+                                        onSetLockdownFgBg(rule.packageName, rule.lockdownAllowForeground, !rule.lockdownAllowBackground)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

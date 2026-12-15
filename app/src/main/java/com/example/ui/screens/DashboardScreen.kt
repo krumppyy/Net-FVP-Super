@@ -86,14 +86,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Widgets
 import com.example.R
 import com.example.data.local.AppRuleEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.ActiveTransport
+import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
+import com.example.isolation.IsolationSessionState
 import com.example.ui.PermissionReadinessState
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoMetricLargeStyle
@@ -116,9 +121,12 @@ fun DashboardScreen(
     antiKillState: AntiKillRuntimeState,
     dnsTelemetry: DnsEngineTelemetry,
     deviceSecurityAudit: DeviceSecurityAuditReport,
+    isolationState: IsolationSessionState,
+    deviceHealth: DeviceHealthSnapshot,
     currentPps: Int,
     throughputHistory: List<ThroughputPoint>,
     blockedTotal: Int,
+    adsBlocked: Int,
     bgTrackersBlocked: Int,
     fgTrackersBlocked: Int,
     nearbyBlocked: Int,
@@ -133,7 +141,13 @@ fun DashboardScreen(
     onOpenLockdownManager: () -> Unit,
     onToggleNearbyGlobal: () -> Unit,
     onToggleBgTrackersGlobal: () -> Unit,
+    onToggleAdBlockerGlobal: () -> Unit,
+    onToggleGlobalSim1Lock: () -> Unit,
+    onToggleGlobalSim2Lock: () -> Unit,
+    onToggleGlobalAllMobileLock: () -> Unit,
     onApplyProfile: (TacticalProfile) -> Unit,
+    onStopIsolationBox: () -> Unit,
+    onPinCleanerWidget: () -> Unit,
     onRequestPhonePermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenAlwaysOnVpn: () -> Unit,
@@ -141,7 +155,9 @@ fun DashboardScreen(
     onOpenUsageAccess: () -> Unit,
     onOpenPrivateDnsSettings: () -> Unit,
     onNavigateToShield: () -> Unit,
-    onNavigateToApps: () -> Unit
+    onNavigateToApps: () -> Unit,
+    onOpenToolsSubTab: (Int) -> Unit,
+    onOpenTutorialGuide: () -> Unit
 ) {
     val tactical = LocalTacticalColors.current
     val securityScore = remember(prefs, isVpnRunning, activeNetwork.isWifiUnsecured) {
@@ -166,11 +182,221 @@ fun DashboardScreen(
             )
         }
 
+        // 1-Tap Smart Health & Quick-Fix Bar
+        item {
+            val privateDnsConflict = activeNetwork.isPrivateDnsActive || deviceSecurityAudit.isPrivateDnsActive
+            val highRamOrStorage = deviceHealth.ram.usedPercent >= 80 || deviceHealth.storage.usedPercent >= 85
+            val (bannerTitle, bannerBody, actionLabel, bannerAccent, onFixAction) = when {
+                !isVpnRunning -> SmartBannerSpec(
+                    title = "Firewall Shield Paused",
+                    body = "Tap once to arm local VPN protection, AdBlocker & tracker defense.",
+                    action = "Arm Now",
+                    accent = tactical.warning,
+                    onClick = onToggleShield
+                )
+                privateDnsConflict -> SmartBannerSpec(
+                    title = "Android Private DNS Conflict",
+                    body = "System Private DNS is bypassing local filtering. Set it to Off in Settings.",
+                    action = "Fix DNS",
+                    accent = tactical.warning,
+                    onClick = onOpenPrivateDnsSettings
+                )
+                highRamOrStorage -> SmartBannerSpec(
+                    title = "Memory ${deviceHealth.ram.usedPercent}% · Storage ${deviceHealth.storage.usedPercent}%",
+                    body = "Open Intelligent Cleaner to tick safe items and reclaim RAM & SSD space.",
+                    action = "Inspect",
+                    accent = tactical.warning,
+                    onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_CLEANER) }
+                )
+                else -> SmartBannerSpec(
+                    title = "All Shields Nominal · Device Health ${deviceHealth.healthScore}%",
+                    body = "RAM ${deviceHealth.ram.usedPercent}% · SSD ${deviceHealth.storage.usedPercent}% · Zero Google dependencies.",
+                    action = "Cleaner",
+                    accent = tactical.safe,
+                    onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_CLEANER) }
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = bannerAccent.copy(alpha = 0.13f),
+                border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_smart_health_bar")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (bannerAccent == tactical.safe) Icons.Filled.GppGood else Icons.Filled.Bolt,
+                        contentDescription = null,
+                        tint = bannerAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(bannerTitle, style = MaterialTheme.typography.titleSmall, color = bannerAccent, fontWeight = FontWeight.Bold)
+                        Text(bannerBody, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = onFixAction,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) {
+                        Text(actionLabel, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        // Active Persistent App Isolation Box Banner (Never auto-turns off on app switch!)
+        if (isolationState.isRunning) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = tactical.cyanAccent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.2.dp, tactical.cyanAccent.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_isolation_live_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Inventory2, contentDescription = null, tint = tactical.cyanAccent, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ISOLATION BOX ARMED · ${isolationState.activePackages.size} APPS",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tactical.cyanAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Stays ON across app switches · ${isolationState.leaksBlockedInSession} leak(s) sealed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_ISOLATION) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) { Text("Open", style = MaterialTheme.typography.labelSmall) }
+                        Spacer(Modifier.width(4.dp))
+                        FilledTonalButton(
+                            onClick = onStopIsolationBox,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) { Text("Seal", style = MaterialTheme.typography.labelSmall, color = tactical.threat) }
+                    }
+                }
+            }
+        }
+
         item {
             TacticalProfileStripCard(
                 activeProfile = prefs.activeProfile,
                 onApplyProfile = onApplyProfile
             )
+        }
+
+        // Quick Security Tools, Isolation Box, Cleaner Widget & Multi-SIM Control Strip
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tactical.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "SECURITY SUITE & MULTI-SIM LOCKS",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = prefs.lockSim1Global,
+                            onClick = onToggleGlobalSim1Lock,
+                            label = { Text(if (prefs.lockSim1Global) "SIM 1: LOCKED" else "SIM 1: OPEN", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        FilterChip(
+                            selected = prefs.lockSim2Global,
+                            onClick = onToggleGlobalSim2Lock,
+                            label = { Text(if (prefs.lockSim2Global) "SIM 2: LOCKED" else "SIM 2: OPEN", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        FilterChip(
+                            selected = prefs.lockAllMobileData,
+                            onClick = onToggleGlobalAllMobileLock,
+                            label = { Text(if (prefs.lockAllMobileData) "ALL SIM: LOCKED" else "ALL SIM: OPEN", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        FilterChip(
+                            selected = prefs.adBlockerGlobalEnabled,
+                            onClick = onToggleAdBlockerGlobal,
+                            label = { Text(if (prefs.adBlockerGlobalEnabled) "Ads: BLOCKED" else "Ads: OPEN", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_ISOLATION) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_isolation")
+                        ) {
+                            Icon(Icons.Filled.Inventory2, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Isolation", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_CLEANER) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_cleaner")
+                        ) {
+                            Icon(Icons.Filled.CleaningServices, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("RAM ${deviceHealth.ram.usedPercent}%", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = onPinCleanerWidget,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_pin_widget")
+                        ) {
+                            Icon(Icons.Filled.Widgets, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Widget", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_APPLOCK) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("App Lock", style = MaterialTheme.typography.labelSmall) }
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_UNINSTALLER) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Uninstall", style = MaterialTheme.typography.labelSmall) }
+                        FilledTonalButton(
+                            onClick = onOpenTutorialGuide,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Guidebook", style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+            }
         }
 
         if (activeNetwork.isWifiUnsecured) {
@@ -284,7 +510,7 @@ fun DashboardScreen(
                                 color = tactical.threat
                             )
                             Text(
-                                text = "Proxy, User MITM CA, Spyware Accessibility, or Root/Hook indicator detected. Tap to audit in Shield.",
+                                text = "Proxy, User MITM CA, Spyware Accessibility, Sideload Risk, or Root/Hook detected. Tap to audit.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -363,12 +589,12 @@ fun DashboardScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Lockdown Mode App Whitelist",
+                            text = "Zero-Compromise Lockdown Whitelist (FG / BG)",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "$lockdownAllowedCount apps allowed when Lockdown is active",
+                            text = "$lockdownAllowedCount apps allowed in Lockdown (separate FG/BG rules)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -379,21 +605,23 @@ fun DashboardScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier.height(34.dp)
                     ) {
-                        Text("Add Apps", style = MaterialTheme.typography.labelSmall)
+                        Text("Manage", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
         }
 
-        item {
-            LiveTelemetryWaveformCard(
-                isVpnRunning = isVpnRunning,
-                points = throughputHistory,
-                currentPps = currentPps,
-                dnsTelemetry = dnsTelemetry,
-                engineTitle = prefs.engineMode.title,
-                postureTitle = prefs.posture.title
-            )
+        if (!prefs.isSimpleUiMode) {
+            item {
+                LiveTelemetryWaveformCard(
+                    isVpnRunning = isVpnRunning,
+                    points = throughputHistory,
+                    currentPps = currentPps,
+                    dnsTelemetry = dnsTelemetry,
+                    engineTitle = prefs.engineMode.title,
+                    postureTitle = prefs.posture.title
+                )
+            }
         }
 
         item {
@@ -411,9 +639,9 @@ fun DashboardScreen(
                         onClick = onNavigateToApps
                     )
                     MetricTileCard(
-                        label = "TRACKERS STOPPED",
-                        value = (bgTrackersBlocked + fgTrackersBlocked).toString(),
-                        detail = "BG: $bgTrackersBlocked · FG: $fgTrackersBlocked",
+                        label = "ADS & TRACKERS",
+                        value = (adsBlocked + bgTrackersBlocked + fgTrackersBlocked).toString(),
+                        detail = "Ads: $adsBlocked · BG: $bgTrackersBlocked",
                         accent = tactical.trackerAccent,
                         modifier = Modifier.weight(1f),
                         onClick = onNavigateToShield
@@ -472,6 +700,14 @@ fun DashboardScreen(
         item { Spacer(Modifier.height(12.dp)) }
     }
 }
+
+private data class SmartBannerSpec(
+    val title: String,
+    val body: String,
+    val action: String,
+    val accent: Color,
+    val onClick: () -> Unit
+)
 
 @Composable
 private fun ShieldCoreHeroCard(
