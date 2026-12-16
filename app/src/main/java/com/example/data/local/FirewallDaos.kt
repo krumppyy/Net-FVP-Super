@@ -104,6 +104,15 @@ interface AppRuleDao {
 
     @Query("UPDATE app_rules SET isAppLocked = :locked WHERE packageName != :selfPackage")
     suspend fun setAppLockedForAll(locked: Boolean, selfPackage: String)
+
+    @Query("UPDATE app_rules SET isLivestreamSafe = :streamSafe, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setLivestreamSafe(packageName: String, streamSafe: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET isPaymentApp = :isPayment, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setPaymentApp(packageName: String, isPayment: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockBackgroundTrackers = 1 WHERE packageName != :selfPackage AND (allowBackground = 0 OR allowScreenOff = 0)")
+    suspend fun syncBgTrackersForBlockedApps(selfPackage: String)
 }
 
 @Dao
@@ -218,4 +227,66 @@ interface DnsBlocklistDao {
 
     @Query("DELETE FROM dns_blocklist WHERE domain = :domain")
     suspend fun deleteDomain(domain: String)
+
+    @Query("SELECT COUNT(*) FROM dns_blocklist WHERE category = :category AND isEnabled = 1 AND isAllowException = 0")
+    suspend fun countEnabledByCategory(category: String): Int
 }
+
+@Dao
+interface VaultCredentialDao {
+    @Query("SELECT * FROM vault_credentials ORDER BY isPinned DESC, updatedAtMs DESC")
+    fun observeAll(): Flow<List<VaultCredentialEntity>>
+
+    @Query("SELECT * FROM vault_credentials ORDER BY isPinned DESC, updatedAtMs DESC")
+    suspend fun getAllSnapshot(): List<VaultCredentialEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: VaultCredentialEntity): Long
+
+    @Query("DELETE FROM vault_credentials WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM vault_credentials")
+    suspend fun clearAll()
+}
+
+@Dao
+interface SecureNoteDao {
+    @Query("SELECT * FROM secure_notes ORDER BY isPinned DESC, updatedAtMs DESC")
+    fun observeAll(): Flow<List<SecureNoteEntity>>
+
+    @Query("SELECT * FROM secure_notes ORDER BY isPinned DESC, updatedAtMs DESC")
+    suspend fun getAllSnapshot(): List<SecureNoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(note: SecureNoteEntity): Long
+
+    @Query("DELETE FROM secure_notes WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM secure_notes")
+    suspend fun clearAll()
+}
+
+@Dao
+interface AppPermissionPolicyDao {
+    @Query("SELECT * FROM app_permission_policies")
+    fun observeAll(): Flow<List<AppPermissionPolicyEntity>>
+
+    @Query("SELECT * FROM app_permission_policies")
+    suspend fun getAllSnapshot(): List<AppPermissionPolicyEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(policy: AppPermissionPolicyEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(policies: List<AppPermissionPolicyEntity>)
+
+    @Query("DELETE FROM app_permission_policies WHERE packageName = :packageName")
+    suspend fun deleteForPackage(packageName: String)
+
+    @Query("DELETE FROM app_permission_policies")
+    suspend fun clearAll()
+}
+
+

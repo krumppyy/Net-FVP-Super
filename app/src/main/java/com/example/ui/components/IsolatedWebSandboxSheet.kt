@@ -219,9 +219,19 @@ fun IsolatedWebSandboxDialog(
                                 keyboardActions = KeyboardActions(
                                     onGo = {
                                         val normalized = IsolationBoxRuntime.normalizeUrl(addressInput)
-                                        addressInput = normalized
-                                        IsolationBoxRuntime.updateWebTabMeta(activeTab.id, normalized, normalized)
-                                        webViewRef?.loadUrl(normalized)
+                                        val uri = android.net.Uri.parse(normalized)
+                                        val scheme = uri.scheme?.lowercase().orEmpty()
+                                        val host = uri.host?.lowercase().orEmpty()
+                                        val blockedTarget = (scheme != "https" && scheme != "http") ||
+                                            com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
+                                            com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(normalized) != null
+                                        if (!blockedTarget) {
+                                            addressInput = normalized
+                                            IsolationBoxRuntime.updateWebTabMeta(activeTab.id, normalized, normalized)
+                                            webViewRef?.loadUrl(normalized)
+                                        } else {
+                                            IsolationBoxRuntime.recordWebTrackerBlocked(activeTab.id)
+                                        }
                                     }
                                 ),
                                 shape = RoundedCornerShape(12.dp),
@@ -230,9 +240,19 @@ fun IsolatedWebSandboxDialog(
                             IconButton(
                                 onClick = {
                                     val normalized = IsolationBoxRuntime.normalizeUrl(addressInput)
-                                    addressInput = normalized
-                                    IsolationBoxRuntime.updateWebTabMeta(activeTab.id, normalized, normalized)
-                                    webViewRef?.loadUrl(normalized)
+                                    val uri = android.net.Uri.parse(normalized)
+                                    val scheme = uri.scheme?.lowercase().orEmpty()
+                                    val host = uri.host?.lowercase().orEmpty()
+                                    val blockedTarget = (scheme != "https" && scheme != "http") ||
+                                        com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
+                                        com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(normalized) != null
+                                    if (!blockedTarget) {
+                                        addressInput = normalized
+                                        IsolationBoxRuntime.updateWebTabMeta(activeTab.id, normalized, normalized)
+                                        webViewRef?.loadUrl(normalized)
+                                    } else {
+                                        IsolationBoxRuntime.recordWebTrackerBlocked(activeTab.id)
+                                    }
                                 },
                                 modifier = Modifier.size(44.dp)
                             ) {
@@ -323,23 +343,44 @@ fun IsolatedWebSandboxDialog(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean {
-                                        val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                        val uri = request?.url ?: return true
+                                        val scheme = uri.scheme?.lowercase().orEmpty()
                                         // Only allow safe web schemes inside the isolated sandbox
-                                        return scheme != "https" && scheme != "http"
+                                        if (scheme != "https" && scheme != "http") return true
+                                        val host = uri.host?.lowercase().orEmpty()
+                                        if (host.isNotBlank() && com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host)) {
+                                            IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                            return true
+                                        }
+                                        val exploitSig = com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(uri.toString())
+                                        if (exploitSig != null) {
+                                            IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                            return true
+                                        }
+                                        return false
                                     }
 
                                     override fun shouldInterceptRequest(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): WebResourceResponse? {
-                                        val host = request?.url?.host?.lowercase().orEmpty()
-                                        if (host.isNotBlank() && isBlockedSandboxHost(host, currentBlockedDomains)) {
+                                        val uri = request?.url
+                                        val host = uri?.host?.lowercase().orEmpty()
+                                        val isSsrfHost = host.isNotBlank() && (
+                                            host == "localhost" ||
+                                                com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host)
+                                            )
+                                        val exploitSig = uri?.toString()
+                                            ?.let { com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(it) }
+                                        if (isSsrfHost || exploitSig != null ||
+                                            (host.isNotBlank() && isBlockedSandboxHost(host, currentBlockedDomains))
+                                        ) {
                                             IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
                                             return WebResourceResponse(
                                                 "text/plain",
                                                 "utf-8",
                                                 204,
-                                                "Blocked by Net FVP Isolation Sandbox",
+                                                "Blocked by Net FVP Hardened Isolation Sandbox",
                                                 emptyMap(),
                                                 ByteArrayInputStream(ByteArray(0))
                                             )

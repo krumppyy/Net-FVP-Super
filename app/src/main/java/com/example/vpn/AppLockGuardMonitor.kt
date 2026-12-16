@@ -87,7 +87,8 @@ object AppLockGuardMonitor {
         if (pkg in PROTECTED_SYSTEM_PACKAGES) return
 
         val rule = rulesByPkg[pkg] ?: return
-        if (!rule.isAppLocked) return
+        val lockByPaymentMode = prefs.paymentShieldMode && prefs.paymentAutoAppLock && rule.isPaymentApp
+        if (!rule.isAppLocked && !lockByPaymentMode) return
         if (isAppCurrentlyUnlocked(pkg)) return
 
         val now = System.currentTimeMillis()

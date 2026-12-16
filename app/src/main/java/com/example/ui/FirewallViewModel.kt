@@ -16,9 +16,16 @@ import com.example.data.local.AppRuleEntity
 import com.example.data.local.ConnectionLogEntity
 import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.EndpointRuleEntity
+import com.example.data.local.SecureNoteEntity
 import com.example.data.local.ThreatEventEntity
+import com.example.data.local.VaultCredentialEntity
+import com.example.data.local.VaultCrypto
 import com.example.data.model.ActiveNetworkState
+import com.example.data.model.AppPermissionProfile
+import com.example.data.model.AppStorageUsageInfo
 import com.example.data.model.AppThemeOption
+import com.example.data.model.AvCloudSyncResult
+import com.example.data.model.AvScanReport
 import com.example.data.model.BlocklistCategory
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.DeviceSecurityAuditReport
@@ -40,16 +47,19 @@ import com.example.data.model.ThroughputPoint
 import com.example.data.model.UninstallAppInfo
 import com.example.isolation.IsolationBoxRuntime
 import com.example.isolation.IsolationSessionState
+import com.example.tools.AppPermissionsEngine
 import com.example.tools.AppUninstallerEngine
 import com.example.tools.CleanerAutoScanJobService
 import com.example.tools.SafeStorageCleanerEngine
 import com.example.vpn.AntiKillRuntimeState
 import com.example.vpn.AppLockGuardMonitor
+import com.example.vpn.AvCloudUpdateJobService
 import com.example.widget.NetFvpCleanerWidgetProvider
 import com.example.vpn.DeviceSecurityAuditor
 import com.example.vpn.DnsEngineTelemetry
 import com.example.vpn.FirewallRuntimeHub
 import com.example.vpn.InstalledVpnCompanion
+import com.example.vpn.MalwareAntivirusEngine
 import com.example.vpn.NetworkAndAppMonitor
 import com.example.vpn.ProxyChainEngine
 import com.example.vpn.RuleEvaluator
@@ -127,6 +137,18 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     )
 
     val dnsBlocklist: StateFlow<List<DnsBlocklistEntity>> = repository.dnsBlocklistFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val vaultCredentials: StateFlow<List<VaultCredentialEntity>> = repository.vaultCredentialsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val secureNotes: StateFlow<List<SecureNoteEntity>> = repository.secureNotesFlow.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList()
@@ -216,6 +238,33 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _isSyncingApps = MutableStateFlow(false)
     val isSyncingApps: StateFlow<Boolean> = _isSyncingApps.asStateFlow()
 
+    private val _avScanReport = MutableStateFlow(AvScanReport())
+    val avScanReport: StateFlow<AvScanReport> = _avScanReport.asStateFlow()
+
+    private val _isScanningAv = MutableStateFlow(false)
+    val isScanningAv: StateFlow<Boolean> = _isScanningAv.asStateFlow()
+
+    private val _avCloudSyncResult = MutableStateFlow<AvCloudSyncResult?>(null)
+    val avCloudSyncResult: StateFlow<AvCloudSyncResult?> = _avCloudSyncResult.asStateFlow()
+
+    private val _isSyncingAvCloud = MutableStateFlow(false)
+    val isSyncingAvCloud: StateFlow<Boolean> = _isSyncingAvCloud.asStateFlow()
+
+    private val _avSelfTestStatus = MutableStateFlow<String?>(null)
+    val avSelfTestStatus: StateFlow<String?> = _avSelfTestStatus.asStateFlow()
+
+    private val _permissionProfiles = MutableStateFlow<List<AppPermissionProfile>>(emptyList())
+    val permissionProfiles: StateFlow<List<AppPermissionProfile>> = _permissionProfiles.asStateFlow()
+
+    private val _isLoadingPermissions = MutableStateFlow(false)
+    val isLoadingPermissions: StateFlow<Boolean> = _isLoadingPermissions.asStateFlow()
+
+    private val _appStorageUsage = MutableStateFlow<List<AppStorageUsageInfo>>(emptyList())
+    val appStorageUsage: StateFlow<List<AppStorageUsageInfo>> = _appStorageUsage.asStateFlow()
+
+    private val _antiDisconnectKillers = MutableStateFlow<List<Pair<String, String>>>(emptyList())
+    val antiDisconnectKillers: StateFlow<List<Pair<String, String>>> = _antiDisconnectKillers.asStateFlow()
+
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
@@ -265,6 +314,7 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             val currentPrefs = prefsRepo.getSnapshot()
             IsolationBoxRuntime.syncStoredPackagesOnly(currentPrefs.isolatedPackages)
             CleanerAutoScanJobService.scheduleOrCancel(app, currentPrefs.cleanerDailyAutoCheckEnabled)
+            AvCloudUpdateJobService.scheduleOrCancel(app, currentPrefs.avCloudAutoUpdateDaily)
 
             _installedVpnCompanions.value = ProxyChainEngine.detectInstalledVpnCompanions(app)
             _isSyncingApps.value = true
@@ -274,6 +324,15 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             // Reuse cached app labels to avoid reopening ~120 APK/RRO assets during audit
             val cachedLabels = repository.getAllRulesSnapshot().associate { it.packageName to it.appName }
             _deviceSecurityAudit.value = DeviceSecurityAuditor.runFullAudit(app, cachedLabels)
+            _antiDisconnectKillers.value = MalwareAntivirusEngine.detectCompetingKillerApps(app)
+            if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
+                _appStorageUsage.value = SafeStorageCleanerEngine.queryDeviceAppStorageStats(app)
+            }
+            if (currentPrefs.avCloudAutoUpdateDaily &&
+                (System.currentTimeMillis() - currentPrefs.lastAvCloudSyncMs >= 23L * 60L * 60L * 1000L)
+            ) {
+                syncAvCloudDb(silentAuto = true)
+            }
         }
     }
 
@@ -299,6 +358,10 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             _installedVpnCompanions.value = ProxyChainEngine.detectInstalledVpnCompanions(app)
             val cachedLabels = repository.getAllRulesSnapshot().associate { it.packageName to it.appName }
             _deviceSecurityAudit.value = DeviceSecurityAuditor.runFullAudit(app, cachedLabels)
+            _antiDisconnectKillers.value = MalwareAntivirusEngine.detectCompetingKillerApps(app)
+            if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
+                _appStorageUsage.value = SafeStorageCleanerEngine.queryDeviceAppStorageStats(app)
+            }
             repository.refreshTrafficStatsOnly()
         }
     }
@@ -432,9 +495,74 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
 
     fun updatePreferences(transform: (FirewallPreferences) -> FirewallPreferences) {
         viewModelScope.launch {
-            prefsRepo.update(transform)
+            var strictCoupled = false
+            var avAutoChanged = false
+            var avAutoTarget = false
+            prefsRepo.update { current ->
+                val rawNext = transform(current)
+                if (rawNext.avCloudAutoUpdateDaily != current.avCloudAutoUpdateDaily) {
+                    avAutoChanged = true
+                    avAutoTarget = rawNext.avCloudAutoUpdateDaily
+                }
+                if (rawNext.autoBlockBgTrackersWithStrictMode &&
+                    rawNext.isStrictBlockModeActive() &&
+                    !rawNext.blockBackgroundTrackersGlobal
+                ) {
+                    strictCoupled = true
+                    rawNext.copy(blockBackgroundTrackersGlobal = true)
+                } else {
+                    rawNext
+                }
+            }
+            if (avAutoChanged) {
+                AvCloudUpdateJobService.scheduleOrCancel(app, avAutoTarget)
+            }
+            if (strictCoupled) {
+                repository.syncCoupledBackgroundTrackersIfEnabled()
+            }
             FirewallRuntimeHub.reloadVpnRules(app)
         }
+    }
+
+    fun togglePaymentShieldMode() {
+        val next = !preferences.value.paymentShieldMode
+        updatePreferences { cur ->
+            if (next) {
+                cur.copy(
+                    paymentShieldMode = true,
+                    dohEnabled = true,
+                    dnsRebindingGuardEnabled = true,
+                    antiTapjackingEnabled = true
+                )
+            } else {
+                cur.copy(paymentShieldMode = false)
+            }
+        }
+        emitMessage(
+            if (next) "Payment & Banking Shield ON — UPI/bank apps hardened + auto App-Lock ready"
+            else "Payment & Banking Shield disabled"
+        )
+    }
+
+    fun hardenAllStackGuards() {
+        updatePreferences { cur ->
+            cur.copy(
+                blockPlaintextHttp = true,
+                blockDangerousPorts = true,
+                ipv6LeakProtection = true,
+                blockNearbyLanGlobal = true,
+                blockHomographPhishingDns = true,
+                blockStunWebRtcLeaks = true,
+                dnsRebindingGuardEnabled = true,
+                blockDohCanaryAndResolvers = true,
+                blockCloudC2Abuse = true,
+                exploitPayloadInspectionEnabled = true,
+                antiTapjackingEnabled = true,
+                preventAutoDisconnect = true,
+                autoReconnectOnRevoke = true
+            )
+        }
+        emitMessage("All IPv4, IPv6, Browser, Network, PHP, .NET & Android defenses armed")
     }
 
     fun setEngineMode(mode: EngineMode) {
@@ -569,6 +697,269 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setAppLivestreamSafe(packageName: String, streamSafe: Boolean) {
+        viewModelScope.launch {
+            repository.setLivestreamSafe(packageName, streamSafe)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (streamSafe) "Livestream Anti-Cut enabled — keeps active streams stable"
+                else "Livestream Anti-Cut removed"
+            )
+        }
+    }
+
+    fun setAppPaymentApp(packageName: String, isPayment: Boolean) {
+        viewModelScope.launch {
+            repository.setPaymentApp(packageName, isPayment)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (isPayment) "Tagged as Payment/Banking app for Quick Payment Shield"
+                else "Removed Payment app tag"
+            )
+        }
+    }
+
+    // Lightweight Malware Scanner, Rootkit, AV & Daily Cloud DB Sync
+    fun runAvScan() {
+        if (_isScanningAv.value) return
+        viewModelScope.launch {
+            _isScanningAv.value = true
+            val cachedLabels = appRules.value.associate { it.packageName to it.appName }
+            val malwareDomains = repository.getMalwareDomainsSnapshot()
+            val recentTrafficDomains = repository.getRecentDomainsByPackageSnapshot()
+            val report = MalwareAntivirusEngine.runCustomScan(
+                context = app,
+                prefs = preferences.value,
+                cachedLabels = cachedLabels,
+                malwareDomains = malwareDomains,
+                recentTrafficDomainsByPkg = recentTrafficDomains
+            )
+            _avScanReport.value = report
+            prefsRepo.update { it.copy(lastAvScanMs = report.scannedAtMs) }
+            _isScanningAv.value = false
+            emitMessage(report.summary)
+        }
+    }
+
+    fun runAvSelfTest() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = MalwareAntivirusEngine.verifyAvEngineWithEicarSelfTest(app)
+            _avSelfTestStatus.value = status
+            emitMessage(status)
+        }
+    }
+
+    fun syncAvCloudDb(silentAuto: Boolean = false) {
+        if (_isSyncingAvCloud.value) return
+        viewModelScope.launch {
+            _isSyncingAvCloud.value = true
+            val result = repository.syncCloudThreatDb()
+            _avCloudSyncResult.value = result
+            if (result.success) {
+                prefsRepo.update {
+                    it.copy(
+                        lastAvCloudSyncMs = result.syncedAtMs,
+                        avCloudSignatureCount = result.totalCloudSignatures
+                    )
+                }
+                FirewallRuntimeHub.reloadVpnRules(app)
+            }
+            AvCloudUpdateJobService.scheduleOrCancel(app, preferences.value.avCloudAutoUpdateDaily)
+            _isSyncingAvCloud.value = false
+            if (!silentAuto) {
+                emitMessage(result.summary)
+            }
+        }
+    }
+
+    // Per-App Permissions Manager & 1-Click Cutoff
+    fun refreshPermissionProfiles() {
+        viewModelScope.launch {
+            _isLoadingPermissions.value = true
+            val rulesByPkg = repository.getAllRulesSnapshot().associateBy { it.packageName }
+            val policies = repository.getPermissionPoliciesSnapshot()
+            _permissionProfiles.value = AppPermissionsEngine.loadPermissionProfiles(app, rulesByPkg, policies)
+            _isLoadingPermissions.value = false
+        }
+    }
+
+    fun toggleAppPermissionPolicy(packageName: String, permissionName: String, allowed: Boolean) {
+        viewModelScope.launch {
+            repository.setAppPermissionPolicy(packageName, permissionName, allowed)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshPermissionProfiles()
+            emitMessage(
+                if (allowed) "Permission marked ALLOWED in policy"
+                else "Permission CUT OFF & background exfiltration sealed"
+            )
+        }
+    }
+
+    fun cutOffAppPermissions(profile: AppPermissionProfile, lockFullInternet: Boolean) {
+        if (profile.isCriticalCoreOs) {
+            emitMessage("Protected Core OS service cannot be bulk-cut")
+            return
+        }
+        viewModelScope.launch {
+            captureUndoSnapshot("Cut off permissions for ${profile.appName}")
+            repository.cutOffAllPermissionsForSingleApp(profile, lockFullInternet)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshPermissionProfiles()
+            emitMessage(
+                if (lockFullInternet) "${profile.appName}: all sensitive permissions + full internet CUT OFF"
+                else "${profile.appName}: sensitive permissions CUT OFF & BG sealed"
+            )
+        }
+    }
+
+    fun cutOffAllPermissionsInScope(
+        profiles: List<AppPermissionProfile>,
+        lockFullInternet: Boolean,
+        scopeLabel: String
+    ) {
+        viewModelScope.launch {
+            captureUndoSnapshot("Permission Cutoff: $scopeLabel")
+            val affected = repository.cutOffAllPermissionsBulk(profiles, lockFullInternet)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshPermissionProfiles()
+            emitMessage("1-Click Cutoff sealed $affected app(s) in $scopeLabel")
+        }
+    }
+
+    fun restorePermissionPolicies(packageName: String? = null) {
+        viewModelScope.launch {
+            repository.restorePermissionPolicies(packageName)
+            refreshPermissionProfiles()
+            emitMessage(
+                if (packageName == null) "Restored all permission checkboxes to Android OS state"
+                else "Restored permission checkboxes for app"
+            )
+        }
+    }
+
+    fun openAppOsPermissions(packageName: String, forOverlay: Boolean = false) {
+        val ok = AppPermissionsEngine.openAppPermissionSettings(app, packageName, forOverlay)
+        if (!ok) emitMessage("Could not open Android Permissions settings")
+    }
+
+    fun copyAdbCutoffScript(profiles: List<AppPermissionProfile>): List<String> {
+        val cmds = AppPermissionsEngine.buildAdbRevokeScript(profiles)
+        if (cmds.isNotEmpty()) {
+            val clipboard = app.getSystemService(android.content.ClipboardManager::class.java)
+            val script = cmds.joinToString("\n")
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("NetFVP ADB Revoke Script", script))
+            emitMessage("Copied ${cmds.size} ADB revoke command(s) to clipboard")
+        }
+        return cmds
+    }
+
+    fun ignoreAvTarget(target: String) {
+        updatePreferences { it.copy(ignoredAvPackages = it.ignoredAvPackages + target) }
+        _avScanReport.value = _avScanReport.value.let { report ->
+            report.copy(findings = report.findings.filterNot { it.packageNameOrTarget == target })
+        }
+        emitMessage("Added $target to trusted AV allowlist")
+    }
+
+    fun unignoreAvTarget(target: String) {
+        updatePreferences { it.copy(ignoredAvPackages = it.ignoredAvPackages - target) }
+        emitMessage("Removed $target from AV allowlist")
+    }
+
+    // Encrypted Password Manager & Secure Notepad
+    fun decryptVaultText(cipherText: String): String = VaultCrypto.decrypt(cipherText)
+
+    fun generateStrongVaultPassword(length: Int = 18, includeSymbols: Boolean = true): String =
+        VaultCrypto.generateStrongPassword(length, includeSymbols)
+
+    fun evaluateVaultPasswordStrength(password: String): Int =
+        VaultCrypto.evaluatePasswordStrength(password)
+
+    fun saveVaultCredential(
+        id: Long = 0L,
+        serviceName: String,
+        username: String,
+        rawPassword: String,
+        websiteOrApp: String,
+        rawNotes: String,
+        category: String,
+        isPinned: Boolean
+    ) {
+        if (serviceName.isBlank() || rawPassword.isBlank()) return
+        viewModelScope.launch {
+            repository.saveVaultCredential(
+                id = id,
+                serviceName = serviceName,
+                username = username,
+                rawPassword = rawPassword,
+                websiteOrApp = websiteOrApp,
+                rawNotes = rawNotes,
+                category = category,
+                isPinned = isPinned
+            )
+            emitMessage("Encrypted & saved credential for $serviceName")
+        }
+    }
+
+    fun deleteVaultCredential(id: Long) {
+        viewModelScope.launch {
+            repository.deleteVaultCredential(id)
+            emitMessage("Deleted credential")
+        }
+    }
+
+    fun togglePinVaultCredential(entry: VaultCredentialEntity) {
+        viewModelScope.launch {
+            repository.togglePinVaultCredential(entry)
+        }
+    }
+
+    fun saveSecureNote(
+        id: Long = 0L,
+        title: String,
+        rawBody: String,
+        category: String,
+        isPinned: Boolean
+    ) {
+        if (title.isBlank() && rawBody.isBlank()) return
+        viewModelScope.launch {
+            repository.saveSecureNote(
+                id = id,
+                title = title.ifBlank { "Untitled Note" },
+                rawBody = rawBody,
+                category = category,
+                isPinned = isPinned
+            )
+            emitMessage("Encrypted & saved secure note")
+        }
+    }
+
+    fun deleteSecureNote(id: Long) {
+        viewModelScope.launch {
+            repository.deleteSecureNote(id)
+            emitMessage("Deleted secure note")
+        }
+    }
+
+    fun togglePinSecureNote(note: SecureNoteEntity) {
+        viewModelScope.launch {
+            repository.togglePinSecureNote(note)
+        }
+    }
+
+    fun copyVaultText(label: String, plainText: String) {
+        val clipboard = app.getSystemService(android.content.ClipboardManager::class.java) ?: return
+        val clip = android.content.ClipData.newPlainText(label, plainText).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+            }
+        }
+        clipboard.setPrimaryClip(clip)
+        emitMessage("Copied $label (hidden from clipboard previews)")
+    }
+
     fun resetSingleAppRules(packageName: String) {
         viewModelScope.launch {
             repository.resetSingleAppRules(packageName)
@@ -666,10 +1057,13 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         )
         viewModelScope.launch {
             repository.bulkSetBackgroundForAll(nextAllow)
+            if (!nextAllow && preferences.value.autoBlockBgTrackersWithStrictMode) {
+                prefsRepo.update { it.copy(blockBackgroundTrackersGlobal = true) }
+            }
             FirewallRuntimeHub.reloadVpnRules(app)
             emitMessage(
                 if (nextAllow) "Background (BG) OPENED for ALL apps"
-                else "Background (BG) LOCKED for ALL apps"
+                else "Background (BG) & BG Trackers LOCKED for ALL apps"
             )
         }
     }
@@ -937,6 +1331,9 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             val files = SafeStorageCleanerEngine.scanGrantedTrees(app, uris)
             val snap = withContext(Dispatchers.IO) {
                 SafeStorageCleanerEngine.buildHealthSnapshot(app, files, autoCompleted = true)
+            }
+            if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
+                _appStorageUsage.value = SafeStorageCleanerEngine.queryDeviceAppStorageStats(app)
             }
             _cleanerFiles.value = files
             _storageOverview.value = snap.storage

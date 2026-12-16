@@ -29,6 +29,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
                         context.applicationContext,
                         prefs.cleanerDailyAutoCheckEnabled
                     )
+                    AvCloudUpdateJobService.scheduleOrCancel(
+                        context.applicationContext,
+                        prefs.avCloudAutoUpdateDaily
+                    )
                     com.example.widget.NetFvpCleanerWidgetProvider.refreshAllWidgetsSync(context.applicationContext)
                 }
                 if (prefs.autoStartOnBoot && VpnService.prepare(context) == null) {

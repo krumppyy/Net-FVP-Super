@@ -1,14 +1,22 @@
 package com.example.tools
 
 import android.app.ActivityManager
+import android.app.AppOpsManager
+import android.app.usage.StorageStatsManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Debug
 import android.os.Environment
+import android.os.Process
 import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
+import com.example.data.model.AppStorageUsageInfo
 import com.example.data.model.CleanerCategory
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.RamTelemetry
@@ -22,13 +30,87 @@ import java.security.MessageDigest
 /**
  * Play-Policy compliant Intelligent Storage (SSD) & Memory (RAM) Cleaner Engine.
  * Zero Google dependencies & zero broad storage permissions:
- * uses ActivityManager.MemoryInfo, StatFs, and Android Storage Access Framework (DocumentsContract).
+ * uses ActivityManager.MemoryInfo, StatFs, StorageStatsManager (via Usage Access), and
+ * Android Storage Access Framework (DocumentsContract + guided EXTRA_INITIAL_URI presets).
  */
 object SafeStorageCleanerEngine {
 
     private const val LARGE_FILE_THRESHOLD_BYTES = 10L * 1024L * 1024L // 10 MB
     private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
-    private const val MAX_SCAN_FILES = 1200
+    private const val MAX_SCAN_FILES = 1400
+
+    private val INSPECTABLE_JUNK_HIDDEN_DIRS = setOf(".thumbnails", ".statuses", ".trash", ".tmp")
+
+    fun buildInitialDocumentTreeUri(relativeSubPath: String): Uri {
+        val clean = relativeSubPath.trim().trim('/')
+        return DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            if (clean.isEmpty()) "primary:" else "primary:$clean"
+        )
+    }
+
+    fun hasUsageStatsPermission(context: Context): Boolean = runCatching {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }
+        mode == AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+
+    suspend fun queryDeviceAppStorageStats(context: Context): List<AppStorageUsageInfo> = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !hasUsageStatsPermission(context)) {
+            return@withContext emptyList()
+        }
+        runCatching {
+            val ssm = context.getSystemService(Context.STORAGE_STATS_SERVICE) as? StorageStatsManager
+                ?: return@withContext emptyList()
+            val pm = context.packageManager
+            val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(0)
+            }
+            val userHandle = Process.myUserHandle()
+            val list = mutableListOf<AppStorageUsageInfo>()
+            for (pkgInfo in packages) {
+                val appInfo = pkgInfo.applicationInfo ?: continue
+                val stats = runCatching {
+                    ssm.queryStatsForPackage(StorageManager.UUID_DEFAULT, pkgInfo.packageName, userHandle)
+                }.getOrNull() ?: continue
+                val cache = stats.cacheBytes.coerceAtLeast(0L)
+                val data = stats.dataBytes.coerceAtLeast(0L)
+                val app = stats.appBytes.coerceAtLeast(0L)
+                if (cache >= 64L * 1024L || (app + data) >= 5L * 1024L * 1024L) {
+                    val isSys = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
+                        .getOrDefault(pkgInfo.packageName)
+                    list.add(
+                        AppStorageUsageInfo(
+                            packageName = pkgInfo.packageName,
+                            appName = label,
+                            isSystemApp = isSys,
+                            appBytes = app,
+                            dataBytes = data,
+                            cacheBytes = cache
+                        )
+                    )
+                }
+            }
+            list.sortedByDescending { it.cacheBytes }.take(35)
+        }.getOrElse { emptyList() }
+    }
 
     fun getStorageOverview(context: Context): StorageOverview {
         val stat = runCatching { StatFs(Environment.getDataDirectory().path) }.getOrNull()
@@ -106,7 +188,7 @@ object SafeStorageCleanerEngine {
 
     fun clearSensitiveClipboard(context: Context): Boolean = runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             cm.clearPrimaryClip()
         } else {
             cm.setPrimaryClip(ClipData.newPlainText("", ""))
@@ -115,7 +197,7 @@ object SafeStorageCleanerEngine {
     }.getOrDefault(false)
 
     /**
-     * Scans all user-granted SAF folder trees recursively into categorized files + SHA-256 duplicates.
+     * Scans all user-granted SAF folder trees recursively into categorized files + SHA-256 duplicates + empty folders.
      */
     suspend fun scanGrantedTrees(
         context: Context,
@@ -144,7 +226,7 @@ object SafeStorageCleanerEngine {
 
         // Compute SHA-256 ONLY for files with matching exact byte sizes (> 4 KB) to detect true duplicates fast
         val sizeGroups = collected
-            .filter { it.sizeBytes >= 4096L && it.sizeBytes <= 60L * 1024L * 1024L }
+            .filter { it.category != CleanerCategory.EMPTY_FOLDERS && it.sizeBytes >= 4096L && it.sizeBytes <= 60L * 1024L * 1024L }
             .groupBy { it.sizeBytes }
             .filter { it.value.size >= 2 }
 
@@ -178,7 +260,9 @@ object SafeStorageCleanerEngine {
         val resolver = context.contentResolver
         var deletedCount = 0
         var freedBytes = 0L
-        for (file in files) {
+        // Delete regular files first, then empty folders deepest-first
+        val ordered = files.sortedByDescending { it.category != CleanerCategory.EMPTY_FOLDERS }
+        for (file in ordered) {
             val ok = runCatching {
                 DocumentsContract.deleteDocument(resolver, Uri.parse(file.uriString))
             }.getOrDefault(false)
@@ -198,8 +282,8 @@ object SafeStorageCleanerEngine {
         nowMs: Long,
         depth: Int,
         out: MutableList<SafeCleanerFile>
-    ) {
-        if (depth > 6 || out.size >= MAX_SCAN_FILES) return
+    ): Int {
+        if (depth > 6 || out.size >= MAX_SCAN_FILES) return 1
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -208,6 +292,7 @@ object SafeStorageCleanerEngine {
             DocumentsContract.Document.COLUMN_SIZE,
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
+        var childCount = 0
         runCatching {
             resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
                 val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
@@ -223,18 +308,44 @@ object SafeStorageCleanerEngine {
                     val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
                     val lastMod = if (modIdx >= 0) cursor.getLong(modIdx) else 0L
 
-                    // Never touch hidden system marker files (.nomedia) or private databases
-                    if (name.startsWith(".") || name.endsWith(".db") || name.endsWith(".crypt14") || name.endsWith(".crypt15")) {
+                    childCount++
+                    val lowerName = name.lowercase()
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+
+                    // Never touch protected markers (.nomedia) or messaging crypto databases
+                    if (lowerName == ".nomedia" || lowerName.endsWith(".db") ||
+                        lowerName.endsWith(".crypt14") || lowerName.endsWith(".crypt15")
+                    ) {
+                        continue
+                    }
+                    // Skip hidden entries EXCEPT known thumbnail/cache/status/trash folders
+                    if (lowerName.startsWith(".") && (!isDir || lowerName !in INSPECTABLE_JUNK_HIDDEN_DIRS)) {
                         continue
                     }
 
                     val relPath = "$relativePrefix/$name"
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        walkTree(resolver, treeUri, docId, relPath, nowMs, depth + 1, out)
+                    if (isDir) {
+                        val subChildren = walkTree(resolver, treeUri, docId, relPath, nowMs, depth + 1, out)
+                        if (subChildren == 0 && out.size < MAX_SCAN_FILES) {
+                            val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            out.add(
+                                SafeCleanerFile(
+                                    uriString = dirUri.toString(),
+                                    name = "$name/ (Empty Folder)",
+                                    relativePath = relPath,
+                                    sizeBytes = 0L,
+                                    lastModifiedMs = lastMod,
+                                    mimeType = mime,
+                                    category = CleanerCategory.EMPTY_FOLDERS,
+                                    isProtectedRecentOrDoc = false
+                                )
+                            )
+                        }
                     } else if (size > 0L) {
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         val category = classifyCleanerCategory(relPath, name, size)
-                        val isRecent = lastMod > 0L && (nowMs - lastMod) < SEVEN_DAYS_MS
+                        val isRecent = category != CleanerCategory.THUMBNAILS_TEMP &&
+                            lastMod > 0L && (nowMs - lastMod) < SEVEN_DAYS_MS
                         val isDoc = isProtectedDocument(name, mime)
                         out.add(
                             SafeCleanerFile(
@@ -252,22 +363,26 @@ object SafeStorageCleanerEngine {
                 }
             }
         }
+        return childCount
     }
 
     internal fun classifyCleanerCategory(relativePath: String, fileName: String, sizeBytes: Long): CleanerCategory {
         val lowerPath = relativePath.lowercase()
         val lowerName = fileName.lowercase()
         return when {
-            lowerPath.contains("whatsapp") || lowerName.startsWith("img-") && lowerPath.contains("wa") ||
-                lowerName.startsWith("ptt-") || lowerName.startsWith("vid-") && lowerPath.contains("wa") ->
+            lowerPath.contains(".thumbnails") || lowerPath.contains(".statuses") ||
+                lowerPath.contains(".trash") || lowerName.endsWith(".tmp") ||
+                lowerName.endsWith(".log") || lowerName.endsWith(".bak") ->
+                CleanerCategory.THUMBNAILS_TEMP
+            lowerPath.contains("whatsapp") || (lowerName.startsWith("img-") && lowerPath.contains("wa")) ||
+                lowerName.startsWith("ptt-") || (lowerName.startsWith("vid-") && lowerPath.contains("wa")) ->
                 CleanerCategory.WHATSAPP
             lowerPath.contains("telegram") || lowerPath.contains("instagram") ||
                 lowerPath.contains("facebook") || lowerPath.contains("snapchat") ||
                 lowerPath.contains("tiktok") || lowerPath.contains("twitter") ->
                 CleanerCategory.SOCIAL_MEDIA
             sizeBytes >= LARGE_FILE_THRESHOLD_BYTES -> CleanerCategory.LARGE_FILES
-            lowerPath.contains("download") || lowerName.endsWith(".apk") ||
-                lowerName.endsWith(".tmp") || lowerName.endsWith(".log") || lowerName.endsWith(".zip") ->
+            lowerPath.contains("download") || lowerName.endsWith(".apk") || lowerName.endsWith(".zip") ->
                 CleanerCategory.DOWNLOADS_TEMP
             else -> CleanerCategory.OTHER
         }

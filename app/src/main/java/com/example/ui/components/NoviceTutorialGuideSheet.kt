@@ -311,6 +311,72 @@ private val GUIDEBOOK_CHAPTERS = listOf(
                 safetyTip = "Back up your rules anytime in Settings > JSON Backup & Restore."
             )
         )
+    ),
+    TutorialChapter(
+        number = 11,
+        title = "Payment Shield, Livestream Keep-Alive & Anti-Disconnect",
+        summary = "Harden UPI & banking apps in 1 tap, stop livestreams from cutting, and keep the shield running smoothly.",
+        icon = Icons.Filled.Lock,
+        topics = listOf(
+            TutorialTopic(
+                title = "Quick Payment & Banking Shield Mode",
+                whatItDoes = "Immediately hardens all payment, UPI, wallet, and banking apps by blocking cleartext HTTP (port 80), QUIC UDP/443 bypasses, WebRTC STUN IP leaks, and background traffic — plus optional auto App Lock!",
+                exactButtons = "Tap 'Pay Shield: ON/OFF' right on the Home Dashboard or inside Shield > Ads, DNS & VPN.",
+                realWorldExample = "Before paying on PhonePe, Paytm, GPay, or mobile banking over public Wi-Fi, tap 'Pay Shield: ON' to seal every cleartext or WebRTC leak automatically.",
+                safetyTip = "You can tag or untag any app as 'Payment' inside Apps > Tap App > Payment & Banking Shield Tag."
+            ),
+            TutorialTopic(
+                title = "Livestream Anti-Cut & Anti-Auto-Disconnect Protection",
+                whatItDoes = "Prevents YouTube, Twitch, Kick, TikTok, Instagram Live, Hotstar, or Discord streams from freezing or dropping under strict firewall / DDoS limits, while actively guarding Net FVP Super against task-killers and competing VPN revokes.",
+                exactButtons = "Toggle 'Stream Keep-Alive' on the Home Dashboard, or mark custom streaming apps under Apps > Tap App > Livestream Anti-Cut. Check Shield > DDoS & Audit for competing cleaner/killer radar.",
+                realWorldExample = "Watching a high-bitrate 4K stream while DDoS Rate Limiting is active? Livestream Anti-Cut automatically exempts tagged streaming apps from burst throttling and sudden background cuts.",
+                safetyTip = "Set Battery to Unrestricted and Always-On VPN in Shield > Anti-Auto-Disconnect for rock-solid 24/7 uptime."
+            )
+        )
+    ),
+    TutorialChapter(
+        number = 12,
+        title = "Antivirus Scanner, Cloud Threat DB, Vault & Vulnerability Hub",
+        summary = "Modular malware/rootkit scanning, daily HTTPS threat updates, AES-256 passwords & notes, and stack loophole defense.",
+        icon = Icons.Filled.Security,
+        topics = listOf(
+            TutorialTopic(
+                title = "Modular Malware, Rootkit & Cloud Threat DB",
+                whatItDoes = "Scans installed apps, hidden-icon sideloads, rootkits/Magisk/Frida hooks, MITM CA certificates, and downloaded payloads — with individual checkboxes so you have 100% control — plus optional daily HTTPS cloud threat list updates.",
+                exactButtons = "Open Tools > AV & Vulns. Check only the scan modules you want, tap 'Run Custom AV & Rootkit Scan', or tap 'Update DB' for daily open community malware feeds.",
+                realWorldExample = "Trust a developer tool you installed manually? Tap 'Trust / Ignore' on that finding to keep it allowlisted across future scans.",
+                safetyTip = "Tap 'Harden All' inside the Vulnerability Hub to seal IPv4, IPv6 ::ffff:, Browser XSS/WebRTC, DNS Rebinding, Cloud IMDS SSRF, PHP, and .NET loopholes at once."
+            ),
+            TutorialTopic(
+                title = "AES-256 Password Manager, Secure Notepad & 1-Tap Cleaner Presets",
+                whatItDoes = "Stores passwords (with strong generator & strength bar) and private recovery notes encrypted offline using hardware AndroidKeyStore AES-256-GCM, plus upgraded RAM & SSD Cleaner with 1-tap guided SAF folder presets and per-app cache stats.",
+                exactButtons = "Open Tools > Pass & Notes to save encrypted logins/notes, or Tools > RAM & SSD to tap '+ Downloads / + WhatsApp Media / + Telegram' and 'Grant Usage Access' for per-app cache breakdown.",
+                realWorldExample = "Need to clear heavy WhatsApp thumbnails or leftover empty folders? Tap '+ WhatsApp Media', review the exact items, tick them manually, and clean safely.",
+                safetyTip = "Set up a Vault PIN or 3×3 Pattern in Settings so passwords and notes auto-lock behind Vault authentication."
+            )
+        )
+    ),
+    TutorialChapter(
+        number = 13,
+        title = "Each-App Permissions Manager & Live Cloud AV Feeds",
+        summary = "Select or cut off individual permissions per app across Installed & System tabs, plus verified daily AV feeds.",
+        icon = Icons.Filled.Lock,
+        topics = listOf(
+            TutorialTopic(
+                title = "Individual Checkboxes & 1-Click Permission Cutoff",
+                whatItDoes = "Inspects Camera, Mic, Location, SMS/OTP, Contacts, Files, Nearby & Special Overlay privileges separately for Installed Apps and System Apps, lets you tick/untick each permission individually, and supports 1-Click Cutoff across a whole tab or all non-core apps.",
+                exactButtons = "Open Tools > Permissions (or Command > App Permissions, or tap the shield icon in any app sheet). Uncheck any permission checkbox or tap 'Cutoff Installed' / 'Cutoff ALL Apps' — optional Full Internet cut included.",
+                realWorldExample = "Want a utility app to keep working while never leaking Camera/Location in the background? Uncheck Camera & Location — Net FVP seals Background/Trackers/Nearby immediately, flags 'OS Exposed' drift, and gives 1-tap Settings revocation + ADB batch script.",
+                safetyTip = "Essential CORE OS Android packages are automatically shielded from bulk cutoffs so calling and Android stability stay intact."
+            ),
+            TutorialTopic(
+                title = "5 Free Keyless Cloud Threat Feeds & EICAR Engine Verify",
+                whatItDoes = "Updates malware & phishing domains plus MalwareBazaar SHA-256 hashes daily over HTTPS (HaGeZi TIF, Phishing.Database, OpenPhish, StevenBlack, Abuse.ch MalwareBazaar) with 0 Google dependencies and zero API keys required.",
+                exactButtons = "Open Tools > AV & Vulns. Tap 'Update Cloud DB' to see per-provider sync status, or tap 'Verify Engine' to run the industry-standard EICAR SHA-256 self-test.",
+                realWorldExample = "Newly synced MalwareBazaar digests and phishing domains immediately feed both the local AV APK/file scanner and the VPN DNS sinkhole.",
+                safetyTip = "Keep 'Daily Cloud Threat DB Sync' toggled ON so your phone refreshes threat intelligence automatically every 24 hours."
+            )
+        )
     )
 )
 

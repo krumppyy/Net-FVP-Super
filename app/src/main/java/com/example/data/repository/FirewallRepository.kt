@@ -8,13 +8,17 @@ import android.content.pm.PackageManager
 import android.net.TrafficStats
 import android.net.Uri
 import android.os.Build
+import com.example.data.local.AppPermissionPolicyEntity
 import com.example.data.local.AppRuleEntity
 import com.example.data.local.ConnectionLogEntity
 import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.EndpointRuleEntity
 import com.example.data.local.NetFvpDatabase
 import com.example.data.local.PreferencesRepository
+import com.example.data.local.SecureNoteEntity
 import com.example.data.local.ThreatEventEntity
+import com.example.data.local.VaultCredentialEntity
+import com.example.data.local.VaultCrypto
 import com.example.data.model.AppRowLayoutMode
 import com.example.data.model.AppThemeOption
 import com.example.data.model.BlocklistCategory
@@ -54,6 +58,9 @@ class FirewallRepository(
     private val connectionLogDao = database.connectionLogDao()
     private val threatEventDao = database.threatEventDao()
     private val dnsBlocklistDao = database.dnsBlocklistDao()
+    private val vaultCredentialDao = database.vaultCredentialDao()
+    private val secureNoteDao = database.secureNoteDao()
+    private val appPermissionPolicyDao = database.appPermissionPolicyDao()
     private val logsSinceLastPrune = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val selfTestHttpClient by lazy {
@@ -68,6 +75,9 @@ class FirewallRepository(
     val recentLogsFlow: Flow<List<ConnectionLogEntity>> = connectionLogDao.observeRecentLogs()
     val threatsFlow: Flow<List<ThreatEventEntity>> = threatEventDao.observeThreats()
     val dnsBlocklistFlow: Flow<List<DnsBlocklistEntity>> = dnsBlocklistDao.observeAll()
+    val vaultCredentialsFlow: Flow<List<VaultCredentialEntity>> = vaultCredentialDao.observeAll()
+    val secureNotesFlow: Flow<List<SecureNoteEntity>> = secureNoteDao.observeAll()
+    val appPermissionPoliciesFlow: Flow<List<AppPermissionPolicyEntity>> = appPermissionPolicyDao.observeAll()
 
     val blockedTotalFlow: Flow<Int> = connectionLogDao.observeBlockedTotal()
     val adsBlockedFlow: Flow<Int> = connectionLogDao.observeAdsBlocked()
@@ -159,6 +169,8 @@ class FirewallRepository(
                     formatFallbackLabel(pkgName)
                 }
 
+            val detectedPayment = isKnownPaymentPackage(pkgName, label)
+            val detectedStream = isKnownLivestreamPackage(pkgName, label)
             val resolvedRule = if (existing == null) {
                 AppRuleEntity(
                     packageName = pkgName,
@@ -183,21 +195,29 @@ class FirewallRepository(
                     blockBackgroundTrackers = true,
                     allowLanNearby = !prefs.blockNearbyLanGlobal,
                     bypassLockdown = false,
+                    isLivestreamSafe = detectedStream,
+                    isPaymentApp = detectedPayment,
                     isCustomConfigured = false,
                     bytesRx = rx,
                     bytesTx = tx
                 ).also { rulesToUpsert.add(it) }
             } else {
+                val autoTagPay = !existing.isCustomConfigured && !existing.isPaymentApp && detectedPayment
+                val autoTagStream = !existing.isCustomConfigured && !existing.isLivestreamSafe && detectedStream
                 val changed = existing.uid != appInfo.uid ||
                     existing.bytesRx != rx ||
                     existing.bytesTx != tx ||
                     existing.hasNearbyPermissions != hasNearby ||
-                    existing.hasInternetPermission != hasInternet
+                    existing.hasInternetPermission != hasInternet ||
+                    autoTagPay ||
+                    autoTagStream
                 if (changed) {
                     existing.copy(
                         uid = appInfo.uid,
                         hasInternetPermission = hasInternet,
                         hasNearbyPermissions = hasNearby,
+                        isPaymentApp = existing.isPaymentApp || autoTagPay,
+                        isLivestreamSafe = existing.isLivestreamSafe || autoTagStream,
                         bytesRx = rx,
                         bytesTx = tx
                     ).also { rulesToUpsert.add(it) }
@@ -318,6 +338,8 @@ class FirewallRepository(
             blockBackgroundTrackers = true,
             allowLanNearby = if (quarantine) false else !prefs.blockNearbyLanGlobal,
             bypassLockdown = false,
+            isLivestreamSafe = isKnownLivestreamPackage(packageName, label),
+            isPaymentApp = isKnownPaymentPackage(packageName, label),
             isCustomConfigured = quarantine
         )
         appRuleDao.upsertRule(entity)
@@ -349,10 +371,17 @@ class FirewallRepository(
 
     suspend fun bulkBlockAllApps() = withContext(Dispatchers.IO) {
         appRuleDao.blockAllApps(context.packageName)
+        if (preferences.getSnapshot().autoBlockBgTrackersWithStrictMode) {
+            appRuleDao.syncBgTrackersForBlockedApps(context.packageName)
+            preferences.update { it.copy(blockBackgroundTrackersGlobal = true) }
+        }
     }
 
     suspend fun bulkBlockUserApps() = withContext(Dispatchers.IO) {
         appRuleDao.blockAllUserApps(context.packageName)
+        if (preferences.getSnapshot().autoBlockBgTrackersWithStrictMode) {
+            appRuleDao.syncBgTrackersForBlockedApps(context.packageName)
+        }
     }
 
     suspend fun bulkSetForegroundForAll(allow: Boolean) = withContext(Dispatchers.IO) {
@@ -361,6 +390,10 @@ class FirewallRepository(
 
     suspend fun bulkSetBackgroundForAll(allow: Boolean) = withContext(Dispatchers.IO) {
         appRuleDao.setBackgroundForAll(allow, context.packageName)
+        if (!allow && preferences.getSnapshot().autoBlockBgTrackersWithStrictMode) {
+            appRuleDao.syncBgTrackersForBlockedApps(context.packageName)
+            preferences.update { it.copy(blockBackgroundTrackersGlobal = true) }
+        }
     }
 
     suspend fun bulkSetSim1(allow: Boolean) = withContext(Dispatchers.IO) {
@@ -400,6 +433,302 @@ class FirewallRepository(
 
     suspend fun setAppLockedForAll(locked: Boolean) = withContext(Dispatchers.IO) {
         appRuleDao.setAppLockedForAll(locked, context.packageName)
+    }
+
+    suspend fun setLivestreamSafe(packageName: String, streamSafe: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setLivestreamSafe(packageName, streamSafe)
+    }
+
+    suspend fun setPaymentApp(packageName: String, isPayment: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setPaymentApp(packageName, isPayment)
+    }
+
+    suspend fun syncCoupledBackgroundTrackersIfEnabled() = withContext(Dispatchers.IO) {
+        val prefs = preferences.getSnapshot()
+        if (prefs.autoBlockBgTrackersWithStrictMode) {
+            appRuleDao.syncBgTrackersForBlockedApps(context.packageName)
+            if (prefs.isStrictBlockModeActive() && !prefs.blockBackgroundTrackersGlobal) {
+                preferences.update { it.copy(blockBackgroundTrackersGlobal = true) }
+            }
+        }
+    }
+
+    suspend fun syncCloudThreatDb(): com.example.data.model.AvCloudSyncResult =
+        com.example.vpn.CloudThreatUpdater.syncDailyThreatFeed(context, dnsBlocklistDao)
+
+    suspend fun getMalwareDomainsSnapshot(): Set<String> = withContext(Dispatchers.IO) {
+        dnsBlocklistDao.getEnabledSnapshot()
+            .filter { it.category == BlocklistCategory.MALWARE.name && !it.isAllowException }
+            .mapTo(HashSet()) { it.domain.lowercase() }
+    }
+
+    suspend fun getRecentDomainsByPackageSnapshot(): Map<String, Set<String>> = withContext(Dispatchers.IO) {
+        connectionLogDao.getExportSnapshot()
+            .groupBy { it.packageName }
+            .mapValues { (_, list) ->
+                list.mapNotNullTo(HashSet()) { log ->
+                    log.resolvedDomain.ifBlank { log.reverseResolvedHost }.takeIf { it.isNotBlank() }?.lowercase()
+                }
+            }
+    }
+
+    suspend fun getPermissionPoliciesSnapshot(): List<AppPermissionPolicyEntity> = withContext(Dispatchers.IO) {
+        appPermissionPolicyDao.getAllSnapshot()
+    }
+
+    suspend fun setAppPermissionPolicy(
+        packageName: String,
+        permissionName: String,
+        allowed: Boolean
+    ): Unit = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        appPermissionPolicyDao.upsert(
+            AppPermissionPolicyEntity(
+                packageName = packageName,
+                permissionName = permissionName,
+                userAllowed = allowed,
+                enforcedNetworkCut = !allowed,
+                updatedAtMs = now
+            )
+        )
+        val existingRule = appRuleDao.getRule(packageName) ?: return@withContext
+        when {
+            permissionName == Manifest.permission.INTERNET -> {
+                appRuleDao.upsertRule(
+                    existingRule.copy(
+                        allowWifi = allowed,
+                        allowSim1 = allowed,
+                        allowSim2 = allowed,
+                        allowOtherNetwork = allowed,
+                        allowForeground = allowed,
+                        allowBackground = allowed,
+                        applyRules = true,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = now
+                    )
+                )
+            }
+            !allowed && (permissionName == "android.permission.NEARBY_WIFI_DEVICES" ||
+                permissionName == "android.permission.BLUETOOTH_SCAN") -> {
+                appRuleDao.upsertRule(
+                    existingRule.copy(
+                        allowLanNearby = false,
+                        applyRules = true,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = now
+                    )
+                )
+            }
+            !allowed -> {
+                // Seal background exfiltration & background trackers immediately when sensitive permission is cut off
+                appRuleDao.upsertRule(
+                    existingRule.copy(
+                        allowBackground = false,
+                        allowScreenOff = false,
+                        blockBackgroundTrackers = true,
+                        applyRules = true,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = now
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun cutOffAllPermissionsForSingleApp(
+        profile: com.example.data.model.AppPermissionProfile,
+        lockFullInternet: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val policies = profile.entries
+            .filter { it.isDangerousOrSpecial || (lockFullInternet && it.permissionName == Manifest.permission.INTERNET) }
+            .map { entry ->
+                AppPermissionPolicyEntity(
+                    packageName = profile.packageName,
+                    permissionName = entry.permissionName,
+                    userAllowed = false,
+                    enforcedNetworkCut = true,
+                    updatedAtMs = now
+                )
+            }
+        if (policies.isNotEmpty()) {
+            appPermissionPolicyDao.upsertAll(policies)
+        }
+        val existingRule = appRuleDao.getRule(profile.packageName) ?: return@withContext
+        appRuleDao.upsertRule(
+            if (lockFullInternet) {
+                existingRule.copy(
+                    allowWifi = false,
+                    allowSim1 = false,
+                    allowSim2 = false,
+                    allowOtherNetwork = false,
+                    allowForeground = false,
+                    allowBackground = false,
+                    allowScreenOff = false,
+                    allowLanNearby = false,
+                    blockBackgroundTrackers = true,
+                    applyRules = true,
+                    isCustomConfigured = true,
+                    lastUpdatedMs = now
+                )
+            } else {
+                existingRule.copy(
+                    allowBackground = false,
+                    allowScreenOff = false,
+                    allowLanNearby = false,
+                    blockBackgroundTrackers = true,
+                    applyRules = true,
+                    isCustomConfigured = true,
+                    lastUpdatedMs = now
+                )
+            }
+        )
+    }
+
+    suspend fun cutOffAllPermissionsBulk(
+        profiles: List<com.example.data.model.AppPermissionProfile>,
+        lockFullInternet: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val policies = ArrayList<AppPermissionPolicyEntity>()
+        val existingRulesMap = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
+        val updatedRules = ArrayList<AppRuleEntity>()
+        var affectedApps = 0
+
+        for (profile in profiles) {
+            if (profile.isCriticalCoreOs) continue
+            val targets = profile.entries.filter {
+                it.isDangerousOrSpecial || (lockFullInternet && it.permissionName == Manifest.permission.INTERNET)
+            }
+            if (targets.isEmpty() && !lockFullInternet) continue
+            affectedApps++
+            targets.forEach { entry ->
+                policies.add(
+                    AppPermissionPolicyEntity(
+                        packageName = profile.packageName,
+                        permissionName = entry.permissionName,
+                        userAllowed = false,
+                        enforcedNetworkCut = true,
+                        updatedAtMs = now
+                    )
+                )
+            }
+            val rule = existingRulesMap[profile.packageName] ?: continue
+            updatedRules.add(
+                if (lockFullInternet) {
+                    rule.copy(
+                        allowWifi = false,
+                        allowSim1 = false,
+                        allowSim2 = false,
+                        allowOtherNetwork = false,
+                        allowForeground = false,
+                        allowBackground = false,
+                        allowScreenOff = false,
+                        allowLanNearby = false,
+                        blockBackgroundTrackers = true,
+                        applyRules = true,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = now
+                    )
+                } else {
+                    rule.copy(
+                        allowBackground = false,
+                        allowScreenOff = false,
+                        allowLanNearby = false,
+                        blockBackgroundTrackers = true,
+                        applyRules = true,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = now
+                    )
+                }
+            )
+        }
+        policies.chunked(500).forEach { appPermissionPolicyDao.upsertAll(it) }
+        if (updatedRules.isNotEmpty()) {
+            appRuleDao.upsertRules(updatedRules)
+        }
+        affectedApps
+    }
+
+    suspend fun restorePermissionPolicies(packageName: String? = null) = withContext(Dispatchers.IO) {
+        if (packageName == null) {
+            appPermissionPolicyDao.clearAll()
+        } else {
+            appPermissionPolicyDao.deleteForPackage(packageName)
+        }
+    }
+
+    // Encrypted Password Manager & Secure Notepad
+    suspend fun saveVaultCredential(
+        id: Long = 0L,
+        serviceName: String,
+        username: String,
+        rawPassword: String,
+        websiteOrApp: String = "",
+        rawNotes: String = "",
+        category: String = "General",
+        isPinned: Boolean = false
+    ): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val strength = VaultCrypto.evaluatePasswordStrength(rawPassword)
+        val existingCreated = if (id > 0L) {
+            vaultCredentialDao.getAllSnapshot().firstOrNull { it.id == id }?.createdAtMs ?: now
+        } else now
+        vaultCredentialDao.upsert(
+            VaultCredentialEntity(
+                id = id,
+                serviceName = serviceName.trim(),
+                username = username.trim(),
+                encryptedPassword = VaultCrypto.encrypt(rawPassword),
+                websiteOrApp = websiteOrApp.trim(),
+                encryptedNotes = if (rawNotes.isBlank()) "" else VaultCrypto.encrypt(rawNotes.trim()),
+                category = category.ifBlank { "General" },
+                strengthScore = strength,
+                isPinned = isPinned,
+                createdAtMs = existingCreated,
+                updatedAtMs = now
+            )
+        )
+    }
+
+    suspend fun deleteVaultCredential(id: Long) = withContext(Dispatchers.IO) {
+        vaultCredentialDao.deleteById(id)
+    }
+
+    suspend fun togglePinVaultCredential(entry: VaultCredentialEntity) = withContext(Dispatchers.IO) {
+        vaultCredentialDao.upsert(entry.copy(isPinned = !entry.isPinned, updatedAtMs = System.currentTimeMillis()))
+    }
+
+    suspend fun saveSecureNote(
+        id: Long = 0L,
+        title: String,
+        rawBody: String,
+        category: String = "Private",
+        isPinned: Boolean = false
+    ): Long = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val existingCreated = if (id > 0L) {
+            secureNoteDao.getAllSnapshot().firstOrNull { it.id == id }?.createdAtMs ?: now
+        } else now
+        secureNoteDao.upsert(
+            SecureNoteEntity(
+                id = id,
+                title = title.trim(),
+                encryptedBody = VaultCrypto.encrypt(rawBody),
+                category = category.ifBlank { "Private" },
+                isPinned = isPinned,
+                createdAtMs = existingCreated,
+                updatedAtMs = now
+            )
+        )
+    }
+
+    suspend fun deleteSecureNote(id: Long) = withContext(Dispatchers.IO) {
+        secureNoteDao.deleteById(id)
+    }
+
+    suspend fun togglePinSecureNote(note: SecureNoteEntity) = withContext(Dispatchers.IO) {
+        secureNoteDao.upsert(note.copy(isPinned = !note.isPinned, updatedAtMs = System.currentTimeMillis()))
     }
 
     suspend fun applyTacticalProfile(profile: TacticalProfile) = withContext(Dispatchers.IO) {
@@ -599,7 +928,21 @@ class FirewallRepository(
     suspend fun getEnabledBlocklistSnapshot(): List<DnsBlocklistEntity> = dnsBlocklistDao.getEnabledSnapshot()
 
     suspend fun upsertAppRule(rule: AppRuleEntity) {
-        appRuleDao.upsertRule(rule.copy(isCustomConfigured = true, lastUpdatedMs = System.currentTimeMillis()))
+        val prefs = preferences.getSnapshot()
+        val autoBgTracker = if (prefs.autoBlockBgTrackersWithStrictMode &&
+            (!rule.allowBackground || !rule.allowScreenOff || rule.isAnyNetworkBlocked)
+        ) {
+            true
+        } else {
+            rule.blockBackgroundTrackers
+        }
+        appRuleDao.upsertRule(
+            rule.copy(
+                blockBackgroundTrackers = autoBgTracker,
+                isCustomConfigured = true,
+                lastUpdatedMs = System.currentTimeMillis()
+            )
+        )
     }
 
     suspend fun upsertAppRulesBatch(rules: List<AppRuleEntity>) = withContext(Dispatchers.IO) {
@@ -628,13 +971,19 @@ class FirewallRepository(
                 allowScreenOff = allow,
                 allowLanNearby = if (allow) !prefs.blockNearbyLanGlobal else false,
                 bypassLockdown = if (allow) current.bypassLockdown else false,
+                blockBackgroundTrackers = if (!allow && prefs.autoBlockBgTrackersWithStrictMode) true else current.blockBackgroundTrackers,
                 isCustomConfigured = true,
                 lastUpdatedMs = System.currentTimeMillis()
             )
         )
     }
 
-    suspend fun bulkBlockSystemApps() = appRuleDao.blockAllSystemApps()
+    suspend fun bulkBlockSystemApps() = withContext(Dispatchers.IO) {
+        appRuleDao.blockAllSystemApps()
+        if (preferences.getSnapshot().autoBlockBgTrackersWithStrictMode) {
+            appRuleDao.syncBgTrackersForBlockedApps(context.packageName)
+        }
+    }
     suspend fun bulkForegroundOnlyUserApps() = appRuleDao.enforceForegroundOnlyForUserApps()
     suspend fun bulkResetAllAllow() = appRuleDao.resetAllToAllow()
 
@@ -1272,7 +1621,30 @@ class FirewallRepository(
         else -> perm.substringAfterLast(".")
     }
 
+    private fun isKnownPaymentPackage(packageName: String, appName: String): Boolean {
+        val haystack = "$packageName $appName".lowercase()
+        return PAYMENT_HINTS.any { hint -> haystack.contains(hint) }
+    }
+
+    private fun isKnownLivestreamPackage(packageName: String, appName: String): Boolean {
+        val haystack = "$packageName $appName".lowercase()
+        return LIVESTREAM_HINTS.any { hint -> haystack.contains(hint) }
+    }
+
     companion object {
+        private val PAYMENT_HINTS = listOf(
+            "upi", "paytm", "phonepe", "gpay", "paisa", "bhim", "cred.club", "razorpay",
+            "paypal", "venmo", "cashapp", "squareup", "stripe", "revolut", "wise", "monzo",
+            "chase", "wellsfargo", "bank", "hdfc", "icici", "sbi", "axis", "kotak",
+            "wallet", "binance", "coinbase", "metamask", "trustwallet", "phantom", "exodus"
+        )
+
+        private val LIVESTREAM_HINTS = listOf(
+            "youtube", "twitch", "kick.com", "tv.twitch", "tiktok", "zhiliaoapp", "instagram",
+            "hotstar", "jio", "sonyliv", "zee5", "vimeo", "livestream", "obs", "streamlabs",
+            "prism", "discord", "zoom", "teams", "meet", "vlc", "kodi", "plex", "spotify"
+        )
+
         private val NEARBY_PERMISSION_SET = setOf(
             "android.permission.NEARBY_WIFI_DEVICES",
             "android.permission.BLUETOOTH_SCAN",

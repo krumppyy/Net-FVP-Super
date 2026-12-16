@@ -88,6 +88,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import com.example.tools.SafeStorageCleanerEngine
 import com.example.ui.FirewallViewModel
 import com.example.ui.components.IsolatedWebSandboxDialog
 import com.example.ui.components.LockdownWhitelistSheet
@@ -99,6 +100,7 @@ import com.example.ui.screens.SettingsAndThemesScreen
 import com.example.ui.screens.ShieldDefenseScreen
 import com.example.ui.screens.TOOLS_SUBTAB_CLEANER
 import com.example.ui.screens.TOOLS_SUBTAB_ISOLATION
+import com.example.ui.screens.TOOLS_SUBTAB_PERMISSIONS
 import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.screens.TrafficMonitorScreen
 import com.example.ui.theme.NetFvpSuperTheme
@@ -201,6 +203,7 @@ fun NetFvpSuperAppRoot(
     var showTutorialGuide by remember { mutableStateOf(false) }
     var showWebSandbox by remember { mutableStateOf(false) }
     var toolsInitialSubTab by remember { mutableIntStateOf(TOOLS_SUBTAB_ISOLATION) }
+    var initialPermissionPackage by remember { mutableStateOf<String?>(null) }
     var toolsNavNonce by remember { mutableIntStateOf(0) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -406,7 +409,18 @@ fun NetFvpSuperAppRoot(
 
         val openToolsAt: (Int) -> Unit = { subTab ->
             toolsInitialSubTab = subTab
+            if (subTab != TOOLS_SUBTAB_PERMISSIONS) {
+                initialPermissionPackage = null
+            }
             toolsNavNonce++
+            navigateTopLevel(ROUTE_TOOLS)
+        }
+
+        val openAppPermissionsFor: (String) -> Unit = { pkg ->
+            initialPermissionPackage = pkg
+            toolsInitialSubTab = TOOLS_SUBTAB_PERMISSIONS
+            toolsNavNonce++
+            viewModel.refreshPermissionProfiles()
             navigateTopLevel(ROUTE_TOOLS)
         }
 
@@ -581,6 +595,7 @@ fun NetFvpSuperAppRoot(
                                 val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
                                 val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
                                 val deviceHealth by viewModel.deviceHealth.collectAsStateWithLifecycle()
+                                val antiDisconnectKillers by viewModel.antiDisconnectKillers.collectAsStateWithLifecycle()
 
                                 val topDataApps = remember(appRules) {
                                     appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
@@ -616,6 +631,7 @@ fun NetFvpSuperAppRoot(
                                     lockdownAllowedCount = lockdownAllowedCount,
                                     topDataApps = topDataApps,
                                     permissionReadiness = permissionReadiness,
+                                    antiDisconnectKillers = antiDisconnectKillers,
                                     onToggleShield = requestStartOrStopVpn,
                                     onToggleLockdown = { viewModel.toggleLockdownMode() },
                                     onOpenLockdownManager = { showLockdownSheet = true },
@@ -630,6 +646,10 @@ fun NetFvpSuperAppRoot(
                                             val next = !it.adBlockerGlobalEnabled
                                             it.copy(adBlockerGlobalEnabled = next, categoryAdsEnabled = next)
                                         }
+                                    },
+                                    onTogglePaymentShield = { viewModel.togglePaymentShieldMode() },
+                                    onToggleLivestreamAntiCut = {
+                                        viewModel.updatePreferences { it.copy(livestreamAntiCutEnabled = !it.livestreamAntiCutEnabled) }
                                     },
                                     onToggleGlobalSim1Lock = { viewModel.toggleGlobalSim1Lock() },
                                     onToggleGlobalSim2Lock = { viewModel.toggleGlobalSim2Lock() },
@@ -684,6 +704,8 @@ fun NetFvpSuperAppRoot(
                                     onSetLockdownFgBg = { pkg, fg, bg -> viewModel.setLockdownFgBg(pkg, fg, bg) },
                                     onSetAllowAdsOverride = { pkg, allowAds -> viewModel.setAllowAdsOverride(pkg, allowAds) },
                                     onSetAppLocked = { pkg, locked -> viewModel.setAppLocked(pkg, locked) },
+                                    onSetLivestreamSafe = { pkg, safe -> viewModel.setAppLivestreamSafe(pkg, safe) },
+                                    onSetPaymentApp = { pkg, isPay -> viewModel.setAppPaymentApp(pkg, isPay) },
                                     onToggleAppIsolation = { pkg -> viewModel.toggleAppInIsolationBox(pkg) },
                                     onQuickBlockAllForApp = { rule ->
                                         viewModel.captureUndoSnapshot("Blocked all internet for ${rule.appName}")
@@ -712,6 +734,7 @@ fun NetFvpSuperAppRoot(
                                     onBulkForegroundOnly = { viewModel.bulkForegroundOnlyUserApps() },
                                     onBulkResetAll = { viewModel.bulkResetAllAllow() },
                                     onRescanApps = { viewModel.refreshAppsAndAudit() },
+                                    onManageAppPermissions = { pkg -> openAppPermissionsFor(pkg) },
                                     onUninstallApp = { pkg, isSystem ->
                                         if (isSystem) viewModel.openSystemAppDetails(pkg)
                                         else viewModel.launchUserUninstall(pkg)
@@ -776,6 +799,7 @@ fun NetFvpSuperAppRoot(
                                 val isTestingProxy by viewModel.isTestingProxy.collectAsStateWithLifecycle()
                                 val installedVpnCompanions by viewModel.installedVpnCompanions.collectAsStateWithLifecycle()
                                 val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
+                                val antiDisconnectKillers by viewModel.antiDisconnectKillers.collectAsStateWithLifecycle()
 
                                 ShieldDefenseScreen(
                                     prefs = prefs,
@@ -793,6 +817,7 @@ fun NetFvpSuperAppRoot(
                                     proxyTestResult = proxyTestResult,
                                     isTestingProxy = isTestingProxy,
                                     installedVpnCompanions = installedVpnCompanions,
+                                    antiDisconnectKillers = antiDisconnectKillers,
                                     onRunDnsSelfTest = { viewModel.runDnsSelfTest() },
                                     onTestProxyConnection = { viewModel.testProxyConnection() },
                                     onApplyProxyPreset = { h, p, proto -> viewModel.applyProxyPreset(h, p, proto) },
@@ -804,6 +829,8 @@ fun NetFvpSuperAppRoot(
                                     onBlockAuditApp = { pkg -> viewModel.blockPackageFromAudit(pkg) },
                                     onLockAuditApp = { pkg -> viewModel.setAppLocked(pkg, true) },
                                     onOpenToolsSubTab = openToolsAt,
+                                    onTogglePaymentShield = { viewModel.togglePaymentShieldMode() },
+                                    onHardenAllStacks = { viewModel.hardenAllStackGuards() },
                                     onUpdatePrefs = { viewModel.updatePreferences(it) },
                                     onSetDohProvider = { prov, custom -> viewModel.setDohProvider(prov, custom) },
                                     onAddDnsRule = { dom, allow -> viewModel.addCustomDnsRule(dom, allow) },
@@ -820,10 +847,20 @@ fun NetFvpSuperAppRoot(
                                 val permissionReadiness by viewModel.permissionReadiness.collectAsStateWithLifecycle()
                                 val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
                                 val deviceHealth by viewModel.deviceHealth.collectAsStateWithLifecycle()
+                                val appStorageUsage by viewModel.appStorageUsage.collectAsStateWithLifecycle()
                                 val cleanerFiles by viewModel.cleanerFiles.collectAsStateWithLifecycle()
                                 val isScanningCleaner by viewModel.isScanningCleaner.collectAsStateWithLifecycle()
+                                val avScanReport by viewModel.avScanReport.collectAsStateWithLifecycle()
+                                val isScanningAv by viewModel.isScanningAv.collectAsStateWithLifecycle()
+                                val avCloudSyncResult by viewModel.avCloudSyncResult.collectAsStateWithLifecycle()
+                                val isSyncingAvCloud by viewModel.isSyncingAvCloud.collectAsStateWithLifecycle()
+                                val avSelfTestStatus by viewModel.avSelfTestStatus.collectAsStateWithLifecycle()
+                                val vaultCredentials by viewModel.vaultCredentials.collectAsStateWithLifecycle()
+                                val secureNotes by viewModel.secureNotes.collectAsStateWithLifecycle()
                                 val uninstallApps by viewModel.uninstallApps.collectAsStateWithLifecycle()
                                 val isLoadingUninstallApps by viewModel.isLoadingUninstallApps.collectAsStateWithLifecycle()
+                                val permissionProfiles by viewModel.permissionProfiles.collectAsStateWithLifecycle()
+                                val isLoadingPermissions by viewModel.isLoadingPermissions.collectAsStateWithLifecycle()
 
                                 ToolsHubScreen(
                                     initialSubTab = toolsInitialSubTab,
@@ -833,10 +870,21 @@ fun NetFvpSuperAppRoot(
                                     appRules = appRules,
                                     isolationState = isolationState,
                                     deviceHealth = deviceHealth,
+                                    appStorageUsage = appStorageUsage,
                                     cleanerFiles = cleanerFiles,
                                     isScanningCleaner = isScanningCleaner,
+                                    avScanReport = avScanReport,
+                                    isScanningAv = isScanningAv,
+                                    avCloudSyncResult = avCloudSyncResult,
+                                    isSyncingAvCloud = isSyncingAvCloud,
+                                    avSelfTestStatus = avSelfTestStatus,
+                                    vaultCredentials = vaultCredentials,
+                                    secureNotes = secureNotes,
                                     uninstallApps = uninstallApps,
                                     isLoadingUninstallApps = isLoadingUninstallApps,
+                                    permissionProfiles = permissionProfiles,
+                                    isLoadingPermissions = isLoadingPermissions,
+                                    initialPermissionPackage = initialPermissionPackage,
                                     onUpdatePrefs = { viewModel.updatePreferences(it) },
                                     onToggleAppInIsolationBox = { viewModel.toggleAppInIsolationBox(it) },
                                     onStartIsolationBox = { viewModel.startPersistentIsolationBox() },
@@ -851,10 +899,33 @@ fun NetFvpSuperAppRoot(
                                     onSetDailyCleanerAutoCheck = { enabled -> viewModel.setDailyCleanerAutoCheck(enabled) },
                                     onRequestPinCleanerWidget = { viewModel.requestPinCleanerWidget() },
                                     onPickCleanerFolder = { cleanerTreeLauncher.launch(null) },
+                                    onPickPresetCleanerFolder = { relPath ->
+                                        cleanerTreeLauncher.launch(SafeStorageCleanerEngine.buildInitialDocumentTreeUri(relPath))
+                                    },
                                     onRemoveCleanerFolder = { viewModel.removeCleanerFolderUri(it) },
                                     onPerformSelectedManualClean = { cache, clip, ram, files ->
                                         viewModel.performSelectedManualClean(cache, clip, ram, files)
                                     },
+                                    onRunAvScan = { viewModel.runAvScan() },
+                                    onRunAvSelfTest = { viewModel.runAvSelfTest() },
+                                    onSyncAvCloudDb = { viewModel.syncAvCloudDb() },
+                                    onHardenAllStacks = { viewModel.hardenAllStackGuards() },
+                                    onIgnoreAvTarget = { viewModel.ignoreAvTarget(it) },
+                                    onUnignoreAvTarget = { viewModel.unignoreAvTarget(it) },
+                                    decryptVaultText = { viewModel.decryptVaultText(it) },
+                                    generateStrongPassword = { len, sym -> viewModel.generateStrongVaultPassword(len, sym) },
+                                    evaluatePasswordStrength = { pw -> viewModel.evaluateVaultPasswordStrength(pw) },
+                                    onSaveVaultCredential = { id, svc, usr, pw, site, notes, cat, pin ->
+                                        viewModel.saveVaultCredential(id, svc, usr, pw, site, notes, cat, pin)
+                                    },
+                                    onDeleteVaultCredential = { viewModel.deleteVaultCredential(it) },
+                                    onTogglePinVaultCredential = { viewModel.togglePinVaultCredential(it) },
+                                    onSaveSecureNote = { id, title, body, cat, pin ->
+                                        viewModel.saveSecureNote(id, title, body, cat, pin)
+                                    },
+                                    onDeleteSecureNote = { viewModel.deleteSecureNote(it) },
+                                    onTogglePinSecureNote = { viewModel.togglePinSecureNote(it) },
+                                    onCopyVaultSensitive = { label, text -> viewModel.copyVaultText(label, text) },
                                     onSetAppLocked = { pkg, locked -> viewModel.setAppLocked(pkg, locked) },
                                     onSetAppLockedForGroup = { isSys, locked -> viewModel.setAppLockedForGroup(isSys, locked) },
                                     onSetAppLockedForAll = { locked -> viewModel.setAppLockedForAll(locked) },
@@ -863,7 +934,26 @@ fun NetFvpSuperAppRoot(
                                     onRefreshUninstallApps = { viewModel.refreshUninstallApps() },
                                     onLaunchUserUninstall = { viewModel.launchUserUninstall(it) },
                                     onOpenSystemAppDetails = { viewModel.openSystemAppDetails(it) },
-                                    onQuickBlockNet = { viewModel.blockPackageFromAudit(it) }
+                                    onQuickBlockNet = { viewModel.blockPackageFromAudit(it) },
+                                    onRefreshPermissions = { viewModel.refreshPermissionProfiles() },
+                                    onTogglePermissionPolicy = { pkg, perm, allowed ->
+                                        viewModel.toggleAppPermissionPolicy(pkg, perm, allowed)
+                                    },
+                                    onCutOffSingleAppPermissions = { profile, lockFullNet ->
+                                        viewModel.cutOffAppPermissions(profile, lockFullNet)
+                                    },
+                                    onCutOffBulkPermissions = { targetProfiles, lockFullNet, scopeLbl ->
+                                        viewModel.cutOffAllPermissionsInScope(targetProfiles, lockFullNet, scopeLbl)
+                                    },
+                                    onRestorePermissionPolicies = { pkg ->
+                                        viewModel.restorePermissionPolicies(pkg)
+                                    },
+                                    onOpenOsAppPermissions = { pkg, isOverlay ->
+                                        viewModel.openAppOsPermissions(pkg, isOverlay)
+                                    },
+                                    onCopyAdbPermissionScript = { targetProfiles ->
+                                        viewModel.copyAdbCutoffScript(targetProfiles)
+                                    }
                                 )
                             }
 

@@ -14,9 +14,12 @@ import com.example.data.model.BlocklistCategory
         EndpointRuleEntity::class,
         ConnectionLogEntity::class,
         ThreatEventEntity::class,
-        DnsBlocklistEntity::class
+        DnsBlocklistEntity::class,
+        VaultCredentialEntity::class,
+        SecureNoteEntity::class,
+        AppPermissionPolicyEntity::class
     ],
-    version = 4,
+    version = 6,
     exportSchema = false
 )
 abstract class NetFvpDatabase : RoomDatabase() {
@@ -25,6 +28,9 @@ abstract class NetFvpDatabase : RoomDatabase() {
     abstract fun connectionLogDao(): ConnectionLogDao
     abstract fun threatEventDao(): ThreatEventDao
     abstract fun dnsBlocklistDao(): DnsBlocklistDao
+    abstract fun vaultCredentialDao(): VaultCredentialDao
+    abstract fun secureNoteDao(): SecureNoteDao
+    abstract fun appPermissionPolicyDao(): AppPermissionPolicyDao
 
     companion object {
         @Volatile
@@ -46,6 +52,63 @@ abstract class NetFvpDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN isLivestreamSafe INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN isPaymentApp INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vault_credentials` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `serviceName` TEXT NOT NULL,
+                        `username` TEXT NOT NULL,
+                        `encryptedPassword` TEXT NOT NULL,
+                        `websiteOrApp` TEXT NOT NULL,
+                        `encryptedNotes` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `strengthScore` INTEGER NOT NULL,
+                        `isPinned` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vault_credentials_updatedAtMs` ON `vault_credentials` (`updatedAtMs`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `secure_notes` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `encryptedBody` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `isPinned` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_secure_notes_updatedAtMs` ON `secure_notes` (`updatedAtMs`)")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `app_permission_policies` (
+                        `packageName` TEXT NOT NULL,
+                        `permissionName` TEXT NOT NULL,
+                        `userAllowed` INTEGER NOT NULL,
+                        `enforcedNetworkCut` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`packageName`, `permissionName`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_app_permission_policies_packageName` ON `app_permission_policies` (`packageName`)")
+            }
+        }
+
         fun getInstance(context: Context): NetFvpDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -53,7 +116,7 @@ abstract class NetFvpDatabase : RoomDatabase() {
                     NetFvpDatabase::class.java,
                     "net_fvp_super.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

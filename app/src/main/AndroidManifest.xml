@@ -141,6 +141,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- Zero-Google Daily Cloud Threat Database Sync JobService -->
+        <service
+            android:name=".vpn.AvCloudUpdateJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- One-Click Cleaner & Live RAM/SSD Home Screen Widget -->
         <receiver
             android:name=".widget.NetFvpCleanerWidgetProvider"

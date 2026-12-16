@@ -5,10 +5,15 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -111,6 +116,9 @@ class NetFvpVpnService : VpnService() {
     private val reverseDnsCache = object : LruCache<String, String>(512) {}
     private val inFlightPtrLookups = ConcurrentHashMap.newKeySet<String>()
 
+    private var vpnSlotCallback: ConnectivityManager.NetworkCallback? = null
+    private var wakeReconnectReceiver: BroadcastReceiver? = null
+
     // Every DoH socket is unconditionally protected via VpnService.protect() to prevent routing loops
     private val protectedSocketFactory = object : SocketFactory() {
         private val delegate = getDefault()
@@ -193,6 +201,7 @@ class NetFvpVpnService : VpnService() {
             }
         )
         networkMonitor?.start(serviceScope)
+        registerAntiAutoDisconnectGuards()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -236,12 +245,17 @@ class NetFvpVpnService : VpnService() {
     override fun onRevoke() {
         // Triggered when another app attempts to hijack the VPN slot or forcibly revoke protection
         revokedBySystem = true
+        FirewallRuntimeHub.updateVpnSlotHealth(false)
         if (!userRequestedStop) {
             FirewallRuntimeHub.recordRevokeAlert()
-            val detail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled) {
-                "Another app or system action revoked the VPN slot. Android Kernel Lockdown blocked all traffic to prevent leaks."
-            } else {
-                "Another app or system action revoked Net FVP Super's VPN slot. Enable 'Block connections without VPN' in Android VPN Settings for zero-nanosecond leak protection."
+            val canAutoReconnect = cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke
+            val detail = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled ->
+                    "Another app or system action revoked the VPN slot. Android Kernel Lockdown blocked all traffic to prevent leaks."
+                canAutoReconnect ->
+                    "Another app or system battery cleaner revoked Net FVP Super's VPN slot. Anti-Auto-Disconnect recovery has been armed."
+                else ->
+                    "Another app or system action revoked Net FVP Super's VPN slot. Enable 'Block connections without VPN' in Android VPN Settings for zero-nanosecond leak protection."
             }
             serviceScope.launch {
                 repository.recordThreat(
@@ -251,11 +265,15 @@ class NetFvpVpnService : VpnService() {
                         sourceInfo = "Android VpnService.onRevoke()",
                         category = "ANTI_KILL",
                         severity = ThreatSeverity.CRITICAL.name,
-                        actionTaken = "Revocation alert raised & recovery armed"
+                        actionTaken = if (canAutoReconnect) "Revocation alert raised & auto-reconnect scheduled" else "Revocation alert raised & recovery armed"
                     )
                 )
             }
             postRevokeRecoveryNotification(detail)
+            if (canAutoReconnect) {
+                FirewallRuntimeHub.recordReconnectAttempt()
+                scheduleImmediateSelfResurrection()
+            }
         }
         stopFirewall(intentional = false)
         super.onRevoke()
@@ -265,15 +283,80 @@ class NetFvpVpnService : VpnService() {
         pendingReloadJob?.cancel()
         logFlusherJob?.cancel()
         flushRemainingLogsAsync()
+        unregisterAntiAutoDisconnectGuards()
         networkMonitor?.stop()
         closeTunnel()
         FirewallRuntimeHub.setVpnRunning(false)
-        if (!userRequestedStop && !revokedBySystem && cachedPrefs.isFirewallEnabled) {
-            // Unexpected OS / OOM / task-killer termination while armed -> resurrect immediately
+        FirewallRuntimeHub.updateVpnSlotHealth(false)
+        val shouldResurrect = !userRequestedStop && cachedPrefs.isFirewallEnabled &&
+            (!revokedBySystem || (cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke))
+        if (shouldResurrect) {
+            // Unexpected OS / OOM / task-killer / 3P VPN termination while armed -> resurrect immediately
+            FirewallRuntimeHub.recordReconnectAttempt()
             scheduleImmediateSelfResurrection()
         }
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerAntiAutoDisconnectGuards() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    FirewallRuntimeHub.updateVpnSlotHealth(true)
+                }
+
+                override fun onLost(network: Network) {
+                    FirewallRuntimeHub.updateVpnSlotHealth(false)
+                    if (!userRequestedStop && cachedPrefs.isFirewallEnabled && cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke) {
+                        FirewallRuntimeHub.recordReconnectAttempt()
+                        scheduleImmediateSelfResurrection()
+                    }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            vpnSlotCallback = cb
+        }
+        runCatching {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    if (!userRequestedStop && cachedPrefs.isFirewallEnabled && cachedPrefs.preventAutoDisconnect && !FirewallRuntimeHub.isVpnRunning.value) {
+                        FirewallRuntimeHub.recordReconnectAttempt()
+                        FirewallWatchdogJobService.scheduleImmediateRecovery(applicationContext)
+                    }
+                }
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+            wakeReconnectReceiver = receiver
+        }
+    }
+
+    private fun unregisterAntiAutoDisconnectGuards() {
+        vpnSlotCallback?.let { cb ->
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            }
+            vpnSlotCallback = null
+        }
+        wakeReconnectReceiver?.let { rcv ->
+            runCatching { unregisterReceiver(rcv) }
+            wakeReconnectReceiver = null
+        }
     }
 
     private fun publishKernelAntiKillState() {
@@ -743,14 +826,19 @@ class NetFvpVpnService : VpnService() {
                                         "ISOLATION_BG" -> "Isolation Box Sealed Background Leak"
                                         "ISOLATION_LAN" -> "Isolation Box Blocked Local LAN Probe"
                                         "ISOLATION_PROTOCOL" -> "Isolation Box Blocked Cleartext/QUIC/STUN"
+                                        "METADATA_SSRF" -> "Cloud Metadata / SSRF Probe Blocked"
+                                        "EXPLOIT_PAYLOAD" -> "Web / App Exploit Payload Blocked"
+                                        "PAYMENT_CLEARTEXT" -> "Payment Shield Blocked Insecure HTTP"
+                                        "PAYMENT_QUIC" -> "Payment Shield Forced Audited TLS (Blocked QUIC)"
+                                        "PAYMENT_STUN" -> "Payment Shield Blocked WebRTC/STUN Leak"
                                         else -> "Firewall Threat Mitigated"
                                     },
                                     description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
                                     sourceInfo = pkgName,
                                     category = eval.threatCategory,
                                     severity = when (eval.threatCategory) {
-                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G" -> ThreatSeverity.CRITICAL.name
-                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL" -> ThreatSeverity.HIGH.name
+                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING" -> ThreatSeverity.CRITICAL.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN" -> ThreatSeverity.HIGH.name
                                         else -> ThreatSeverity.MEDIUM.name
                                     },
                                     actionTaken = eval.decision.label
@@ -795,10 +883,38 @@ class NetFvpVpnService : VpnService() {
                 usedFailover = usedFailover
             )
             if (parsed.dnsQueryDomain.isNotBlank()) {
+                val ips = PacketInspector.extractDnsAnswerIps(answer)
+                val queryLower = parsed.dnsQueryDomain.lowercase()
+                val isExplicitLocalSuffix = queryLower.endsWith(".local") ||
+                    queryLower.endsWith(".lan") ||
+                    queryLower.endsWith(".home") ||
+                    queryLower.endsWith(".internal")
+                if (cachedPrefs.dnsRebindingGuardEnabled && !isExplicitLocalSuffix) {
+                    val rebindIp = ips.firstOrNull { PacketInspector.isPrivateOrMetadataIp(it) }
+                    if (rebindIp != null) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            if (shouldLogThreatNow(queryLower, "DNS_REBINDING")) {
+                                repository.recordThreat(
+                                    ThreatEventEntity(
+                                        title = "DNS Rebinding / SSRF IP Response Blocked",
+                                        description = "Public domain $queryLower resolved to private/metadata IP $rebindIp",
+                                        sourceInfo = queryLower,
+                                        category = "DNS_REBINDING",
+                                        severity = ThreatSeverity.CRITICAL.name,
+                                        actionTaken = "DNS Answer Sinkholed (0.0.0.0)"
+                                    )
+                                )
+                            }
+                        }
+                        val sinkholeFull = PacketInspector.buildDnsSinkholeResponse(requestPacket, parsed)
+                        if (sinkholeFull != null && sinkholeFull.size > parsed.payloadOffset) {
+                            return sinkholeFull.copyOfRange(parsed.payloadOffset, sinkholeFull.size)
+                        }
+                    }
+                }
                 synchronized(dnsCache) {
                     dnsCache.put(cacheKey, CachedDnsAnswer(answer.copyOf(), now + 90_000L))
                 }
-                val ips = PacketInspector.extractDnsAnswerIps(answer)
                 for (ip in ips) {
                     if (ipToDomainMap.size > 1800) ipToDomainMap.clear()
                     ipToDomainMap[ip] = parsed.dnsQueryDomain

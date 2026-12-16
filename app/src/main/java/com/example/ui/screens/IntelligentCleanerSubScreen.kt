@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AppStorageUsageInfo
 import com.example.data.model.CleanerCategory
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.FirewallPreferences
@@ -78,6 +79,8 @@ import com.example.ui.theme.MonoTelemetryStyle
 @Composable
 fun IntelligentCleanerSubScreen(
     prefs: FirewallPreferences,
+    hasUsageAccess: Boolean,
+    appStorageUsage: List<AppStorageUsageInfo>,
     deviceHealth: DeviceHealthSnapshot,
     files: List<SafeCleanerFile>,
     isScanning: Boolean,
@@ -86,7 +89,10 @@ fun IntelligentCleanerSubScreen(
     onSetDailyAutoCheck: (Boolean) -> Unit,
     onRequestPinWidget: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickPresetFolder: (String) -> Unit,
     onRemoveFolder: (String) -> Unit,
+    onOpenUsageAccess: () -> Unit,
+    onOpenAppStorageInfo: (String) -> Unit,
     onPerformSelectedManualClean: (
         cleanOwnCache: Boolean,
         wipeClipboard: Boolean,
@@ -132,6 +138,12 @@ fun IntelligentCleanerSubScreen(
                 !it.isProtectedRecentOrDoc
         }
     }
+    val safeThumbnailFiles = remember(files) {
+        files.filter { it.category == CleanerCategory.THUMBNAILS_TEMP && !it.isProtectedRecentOrDoc }
+    }
+    val safeEmptyFolders = remember(files) {
+        files.filter { it.category == CleanerCategory.EMPTY_FOLDERS }
+    }
 
     val tickWhatsAppJunk = safeWhatsappFiles.isNotEmpty() &&
         safeWhatsappFiles.all { it.uriString in manuallyCheckedUris }
@@ -141,6 +153,10 @@ fun IntelligentCleanerSubScreen(
         safeDuplicateFiles.all { it.uriString in manuallyCheckedUris }
     val tickDownloadsLarge = safeDownloadLargeFiles.isNotEmpty() &&
         safeDownloadLargeFiles.all { it.uriString in manuallyCheckedUris }
+    val tickThumbnails = safeThumbnailFiles.isNotEmpty() &&
+        safeThumbnailFiles.all { it.uriString in manuallyCheckedUris }
+    val tickEmptyDirs = safeEmptyFolders.isNotEmpty() &&
+        safeEmptyFolders.all { it.uriString in manuallyCheckedUris }
 
     val toggleCategoryBucket: (List<SafeCleanerFile>, Boolean) -> Unit = { bucket, checked ->
         val uris = bucket.mapTo(HashSet()) { it.uriString }
@@ -380,6 +396,24 @@ fun IntelligentCleanerSubScreen(
                         enabled = safeDownloadLargeFiles.isNotEmpty(),
                         onCheckedChange = { toggleCategoryBucket(safeDownloadLargeFiles, it) }
                     )
+                    ManualCleanTickRow(
+                        title = "Hidden Thumbnails, .Statuses & .tmp Junk",
+                        subtitle = if (safeThumbnailFiles.isEmpty()) "0 hidden thumbnail or temp junk files found"
+                        else "${safeThumbnailFiles.size} non-protected thumbnail/temp files",
+                        badge = formatBytes(safeThumbnailFiles.sumOf { it.sizeBytes }),
+                        checked = tickThumbnails,
+                        enabled = safeThumbnailFiles.isNotEmpty(),
+                        onCheckedChange = { toggleCategoryBucket(safeThumbnailFiles, it) }
+                    )
+                    ManualCleanTickRow(
+                        title = "Leftover 0-Byte Empty Folders",
+                        subtitle = if (safeEmptyFolders.isEmpty()) "0 empty leftover directories found"
+                        else "${safeEmptyFolders.size} empty directories in granted folders",
+                        badge = "${safeEmptyFolders.size} dirs",
+                        checked = tickEmptyDirs,
+                        enabled = safeEmptyFolders.isNotEmpty(),
+                        onCheckedChange = { toggleCategoryBucket(safeEmptyFolders, it) }
+                    )
 
                     Spacer(Modifier.height(8.dp))
 
@@ -457,7 +491,34 @@ fun IntelligentCleanerSubScreen(
                     ) {
                         Icon(Icons.Filled.CreateNewFolder, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Pick Folder (WhatsApp / Telegram / Downloads)")
+                        Text("Pick Any Folder Manually (SAF)")
+                    }
+
+                    Text(
+                        text = "1-Tap Guided Folder Presets (Tap → Press 'Use this folder')",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onPickPresetFolder("Download") },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text("+ Downloads", style = MaterialTheme.typography.labelSmall) }
+                        OutlinedButton(
+                            onClick = { onPickPresetFolder("Pictures") },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text("+ Pictures", style = MaterialTheme.typography.labelSmall) }
+                        OutlinedButton(
+                            onClick = { onPickPresetFolder("Android/media/com.whatsapp/WhatsApp/Media") },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text("+ WhatsApp Media", style = MaterialTheme.typography.labelSmall) }
+                        OutlinedButton(
+                            onClick = { onPickPresetFolder("Pictures/Telegram") },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text("+ Telegram", style = MaterialTheme.typography.labelSmall) }
                     }
 
                     if (prefs.cleanerTreeUris.isNotEmpty()) {
@@ -481,6 +542,76 @@ fun IntelligentCleanerSubScreen(
                                     )
                                     IconButton(onClick = { onRemoveFolder(uriStr) }, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Filled.FolderOff, contentDescription = "Revoke folder", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3b. Per-App Cache & Storage Inspector (StorageStatsManager via Usage Access)
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tactical.cardBorder)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "PER-APP CACHE & STORAGE INSPECTOR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (!hasUsageAccess) {
+                        Text(
+                            text = "Grant Usage Access to measure exact app cache & data usage across every installed app (Android 8+ StorageStatsManager).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = onOpenUsageAccess,
+                            modifier = Modifier.fillMaxWidth().testTag("cleaner_grant_usage_btn")
+                        ) {
+                            Text("Grant Usage Access for App Cache Stats")
+                        }
+                    } else if (appStorageUsage.isEmpty()) {
+                        Text(
+                            text = "Tap Deep Scan above to query top cache-consuming apps.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        appStorageUsage.take(10).forEach { app ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.appName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Cache ${formatBytes(app.cacheBytes)} · Data ${formatBytes(app.dataBytes)} · Total ${formatBytes(app.totalBytes)}",
+                                            style = MonoTelemetryStyle,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onOpenAppStorageInfo(app.packageName) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("App Info", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }

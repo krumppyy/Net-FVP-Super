@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -58,6 +59,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppRuleEntity
+import com.example.data.local.SecureNoteEntity
+import com.example.data.local.VaultCredentialEntity
+import com.example.data.model.AppPermissionProfile
+import com.example.data.model.AppStorageUsageInfo
+import com.example.data.model.AvCloudSyncResult
+import com.example.data.model.AvScanReport
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.SafeCleanerFile
@@ -70,8 +77,11 @@ import com.example.ui.theme.MonoTelemetryStyle
 
 const val TOOLS_SUBTAB_ISOLATION = 0
 const val TOOLS_SUBTAB_CLEANER = 1
-const val TOOLS_SUBTAB_APPLOCK = 2
-const val TOOLS_SUBTAB_UNINSTALLER = 3
+const val TOOLS_SUBTAB_AV = 2
+const val TOOLS_SUBTAB_VAULT = 3
+const val TOOLS_SUBTAB_APPLOCK = 4
+const val TOOLS_SUBTAB_UNINSTALLER = 5
+const val TOOLS_SUBTAB_PERMISSIONS = 6
 
 @Composable
 fun ToolsHubScreen(
@@ -82,10 +92,21 @@ fun ToolsHubScreen(
     appRules: List<AppRuleEntity>,
     isolationState: IsolationSessionState,
     deviceHealth: DeviceHealthSnapshot,
+    appStorageUsage: List<AppStorageUsageInfo>,
     cleanerFiles: List<SafeCleanerFile>,
     isScanningCleaner: Boolean,
+    avScanReport: AvScanReport,
+    isScanningAv: Boolean,
+    avCloudSyncResult: AvCloudSyncResult?,
+    isSyncingAvCloud: Boolean,
+    avSelfTestStatus: String?,
+    vaultCredentials: List<VaultCredentialEntity>,
+    secureNotes: List<SecureNoteEntity>,
     uninstallApps: List<UninstallAppInfo>,
     isLoadingUninstallApps: Boolean,
+    permissionProfiles: List<AppPermissionProfile>,
+    isLoadingPermissions: Boolean,
+    initialPermissionPackage: String? = null,
     onUpdatePrefs: ((FirewallPreferences) -> FirewallPreferences) -> Unit,
     onToggleAppInIsolationBox: (String) -> Unit,
     onStartIsolationBox: () -> Unit,
@@ -97,6 +118,7 @@ fun ToolsHubScreen(
     onSetDailyCleanerAutoCheck: (Boolean) -> Unit,
     onRequestPinCleanerWidget: () -> Unit,
     onPickCleanerFolder: () -> Unit,
+    onPickPresetCleanerFolder: (String) -> Unit,
     onRemoveCleanerFolder: (String) -> Unit,
     onPerformSelectedManualClean: (
         cleanOwnCache: Boolean,
@@ -104,6 +126,22 @@ fun ToolsHubScreen(
         refreshRam: Boolean,
         selectedFiles: List<SafeCleanerFile>
     ) -> Unit,
+    onRunAvScan: () -> Unit,
+    onRunAvSelfTest: () -> Unit,
+    onSyncAvCloudDb: () -> Unit,
+    onHardenAllStacks: () -> Unit,
+    onIgnoreAvTarget: (String) -> Unit,
+    onUnignoreAvTarget: (String) -> Unit,
+    decryptVaultText: (String) -> String,
+    generateStrongPassword: (Int, Boolean) -> String,
+    evaluatePasswordStrength: (String) -> Int,
+    onSaveVaultCredential: (Long, String, String, String, String, String, String, Boolean) -> Unit,
+    onDeleteVaultCredential: (Long) -> Unit,
+    onTogglePinVaultCredential: (VaultCredentialEntity) -> Unit,
+    onSaveSecureNote: (Long, String, String, String, Boolean) -> Unit,
+    onDeleteSecureNote: (Long) -> Unit,
+    onTogglePinSecureNote: (SecureNoteEntity) -> Unit,
+    onCopyVaultSensitive: (String, String) -> Unit,
     onSetAppLocked: (String, Boolean) -> Unit,
     onSetAppLockedForGroup: (Boolean, Boolean) -> Unit,
     onSetAppLockedForAll: (Boolean) -> Unit,
@@ -112,13 +150,22 @@ fun ToolsHubScreen(
     onRefreshUninstallApps: () -> Unit,
     onLaunchUserUninstall: (String) -> Unit,
     onOpenSystemAppDetails: (String) -> Unit,
-    onQuickBlockNet: (String) -> Unit
+    onQuickBlockNet: (String) -> Unit,
+    onRefreshPermissions: () -> Unit,
+    onTogglePermissionPolicy: (String, String, Boolean) -> Unit,
+    onCutOffSingleAppPermissions: (AppPermissionProfile, Boolean) -> Unit,
+    onCutOffBulkPermissions: (List<AppPermissionProfile>, Boolean, String) -> Unit,
+    onRestorePermissionPolicies: (String?) -> Unit,
+    onOpenOsAppPermissions: (String, Boolean) -> Unit,
+    onCopyAdbPermissionScript: (List<AppPermissionProfile>) -> List<String>
 ) {
-    var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 3)) }
+    var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 6)) }
 
     LaunchedEffect(selectedSubTab) {
         if (selectedSubTab == TOOLS_SUBTAB_UNINSTALLER && uninstallApps.isEmpty()) {
             onRefreshUninstallApps()
+        } else if (selectedSubTab == TOOLS_SUBTAB_PERMISSIONS && permissionProfiles.isEmpty()) {
+            onRefreshPermissions()
         }
     }
 
@@ -127,7 +174,7 @@ fun ToolsHubScreen(
             .fillMaxSize()
             .testTag("tools_hub_screen")
     ) {
-        // 4-Segment Security Tools Switcher (Scrollable for crisp finger-friendly labels on all widths)
+        // 6-Segment Security Tools Switcher (Scrollable for crisp finger-friendly labels on all widths)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -155,6 +202,25 @@ fun ToolsHubScreen(
                 modifier = Modifier.testTag("tools_tab_cleaner")
             )
             FilterChip(
+                selected = selectedSubTab == TOOLS_SUBTAB_AV,
+                onClick = { selectedSubTab = TOOLS_SUBTAB_AV },
+                leadingIcon = { Icon(Icons.Filled.Shield, null, Modifier.size(16.dp)) },
+                label = {
+                    Text(
+                        if (avScanReport.findings.isNotEmpty()) "AV (${avScanReport.findings.size})" else "AV & Vulns",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                modifier = Modifier.testTag("tools_tab_av")
+            )
+            FilterChip(
+                selected = selectedSubTab == TOOLS_SUBTAB_VAULT,
+                onClick = { selectedSubTab = TOOLS_SUBTAB_VAULT },
+                leadingIcon = { Icon(Icons.Filled.Lock, null, Modifier.size(16.dp)) },
+                label = { Text("Pass & Notes", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("tools_tab_vault")
+            )
+            FilterChip(
                 selected = selectedSubTab == TOOLS_SUBTAB_APPLOCK,
                 onClick = { selectedSubTab = TOOLS_SUBTAB_APPLOCK },
                 leadingIcon = { Icon(Icons.Filled.Key, null, Modifier.size(16.dp)) },
@@ -167,6 +233,13 @@ fun ToolsHubScreen(
                 leadingIcon = { Icon(Icons.Filled.DeleteSweep, null, Modifier.size(16.dp)) },
                 label = { Text("Uninstall", style = MaterialTheme.typography.labelMedium) },
                 modifier = Modifier.testTag("tools_tab_uninstaller")
+            )
+            FilterChip(
+                selected = selectedSubTab == TOOLS_SUBTAB_PERMISSIONS,
+                onClick = { selectedSubTab = TOOLS_SUBTAB_PERMISSIONS },
+                leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, null, Modifier.size(16.dp)) },
+                label = { Text("Permissions", style = MaterialTheme.typography.labelMedium) },
+                modifier = Modifier.testTag("tools_tab_permissions")
             )
         }
 
@@ -185,6 +258,8 @@ fun ToolsHubScreen(
             )
             TOOLS_SUBTAB_CLEANER -> IntelligentCleanerSubScreen(
                 prefs = prefs,
+                hasUsageAccess = hasUsageAccess,
+                appStorageUsage = appStorageUsage,
                 deviceHealth = deviceHealth,
                 files = cleanerFiles,
                 isScanning = isScanningCleaner,
@@ -193,8 +268,45 @@ fun ToolsHubScreen(
                 onSetDailyAutoCheck = onSetDailyCleanerAutoCheck,
                 onRequestPinWidget = onRequestPinCleanerWidget,
                 onPickFolder = onPickCleanerFolder,
+                onPickPresetFolder = onPickPresetCleanerFolder,
                 onRemoveFolder = onRemoveCleanerFolder,
+                onOpenUsageAccess = onOpenUsageAccess,
+                onOpenAppStorageInfo = onOpenSystemAppDetails,
                 onPerformSelectedManualClean = onPerformSelectedManualClean
+            )
+            TOOLS_SUBTAB_AV -> MalwareAvSubScreen(
+                prefs = prefs,
+                scanReport = avScanReport,
+                isScanning = isScanningAv,
+                cloudSyncResult = avCloudSyncResult,
+                isSyncingCloud = isSyncingAvCloud,
+                avSelfTestStatus = avSelfTestStatus,
+                onRunScan = onRunAvScan,
+                onRunSelfTest = onRunAvSelfTest,
+                onSyncCloudDb = onSyncAvCloudDb,
+                onUpdatePrefs = onUpdatePrefs,
+                onHardenAllStacks = onHardenAllStacks,
+                onBlockPackage = onQuickBlockNet,
+                onLockPackage = { pkg -> onSetAppLocked(pkg, true) },
+                onUninstallPackage = onLaunchUserUninstall,
+                onIgnoreTarget = onIgnoreAvTarget,
+                onUnignoreTarget = onUnignoreAvTarget
+            )
+            TOOLS_SUBTAB_VAULT -> VaultManagerSubScreen(
+                prefs = prefs,
+                credentials = vaultCredentials,
+                notes = secureNotes,
+                decryptText = decryptVaultText,
+                generateStrongPassword = generateStrongPassword,
+                evaluateStrength = evaluatePasswordStrength,
+                onSaveCredential = onSaveVaultCredential,
+                onDeleteCredential = onDeleteVaultCredential,
+                onTogglePinCredential = onTogglePinVaultCredential,
+                onSaveNote = onSaveSecureNote,
+                onDeleteNote = onDeleteSecureNote,
+                onTogglePinNote = onTogglePinSecureNote,
+                onCopySensitive = onCopyVaultSensitive,
+                onOpenSecuritySetup = onOpenVaultSettings
             )
             TOOLS_SUBTAB_APPLOCK -> AppLockSubScreen(
                 prefs = prefs,
@@ -207,7 +319,7 @@ fun ToolsHubScreen(
                 onOpenUsageAccess = onOpenUsageAccess,
                 onOpenVaultSettings = onOpenVaultSettings
             )
-            else -> AppUninstallerSubScreen(
+            TOOLS_SUBTAB_UNINSTALLER -> AppUninstallerSubScreen(
                 apps = uninstallApps,
                 isLoading = isLoadingUninstallApps,
                 onRefresh = onRefreshUninstallApps,
@@ -215,6 +327,20 @@ fun ToolsHubScreen(
                 onOpenSystemAppDetails = onOpenSystemAppDetails,
                 onQuickBlockNet = onQuickBlockNet,
                 onToggleAppLock = onSetAppLocked
+            )
+            else -> PermissionsManagerSubScreen(
+                profiles = permissionProfiles,
+                isLoading = isLoadingPermissions,
+                initialSearchPackage = initialPermissionPackage,
+                onRefresh = onRefreshPermissions,
+                onTogglePermissionPolicy = onTogglePermissionPolicy,
+                onCutOffSingleApp = onCutOffSingleAppPermissions,
+                onCutOffBulk = onCutOffBulkPermissions,
+                onRestorePolicies = onRestorePermissionPolicies,
+                onOpenOsAppPermissions = onOpenOsAppPermissions,
+                onQuickBlockNet = onQuickBlockNet,
+                onToggleAppLock = onSetAppLocked,
+                onCopyAdbScript = onCopyAdbPermissionScript
             )
         }
     }

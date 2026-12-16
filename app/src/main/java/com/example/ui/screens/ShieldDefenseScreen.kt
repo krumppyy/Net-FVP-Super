@@ -108,6 +108,7 @@ fun ShieldDefenseScreen(
     proxyTestResult: ProxyTestResult?,
     isTestingProxy: Boolean,
     installedVpnCompanions: List<InstalledVpnCompanion>,
+    antiDisconnectKillers: List<Pair<String, String>>,
     onRunDnsSelfTest: () -> Unit,
     onTestProxyConnection: () -> Unit,
     onApplyProxyPreset: (String, Int, ProxyProtocol) -> Unit,
@@ -119,6 +120,8 @@ fun ShieldDefenseScreen(
     onBlockAuditApp: (String) -> Unit,
     onLockAuditApp: (String) -> Unit,
     onOpenToolsSubTab: (Int) -> Unit,
+    onTogglePaymentShield: () -> Unit,
+    onHardenAllStacks: () -> Unit,
     onUpdatePrefs: ((FirewallPreferences) -> FirewallPreferences) -> Unit,
     onSetDohProvider: (DohProvider, String) -> Unit,
     onAddDnsRule: (String, Boolean) -> Unit,
@@ -279,10 +282,48 @@ fun ShieldDefenseScreen(
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryMalwareEnabled = it) } }
                             )
                             ShieldSwitchRow(
+                                title = "Auto-Block BG Trackers When Strict Mode Active",
+                                subtitle = "Automatically locks background trackers across apps whenever Lockdown, Zero-Trust, or Block-All is active",
+                                checked = prefs.autoBlockBgTrackersWithStrictMode,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(autoBlockBgTrackersWithStrictMode = it) } }
+                            )
+                            ShieldSwitchRow(
                                 title = "Crypto-Miners Blocker",
                                 subtitle = "Blocks hidden browser/SDK coin-mining pools",
                                 checked = prefs.categoryCryptoEnabled,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(categoryCryptoEnabled = it) } }
+                            )
+                        }
+                    }
+
+                    // Payment Shield Quick Mode + Livestream Anti-Cut Card
+                    item {
+                        ShieldSectionCard(
+                            title = "PAYMENT SHIELD QUICK MODE & LIVESTREAM KEEP-ALIVE",
+                            icon = Icons.Filled.Lock,
+                            accent = if (prefs.paymentShieldMode) tactical.safe else tactical.cyanAccent
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Quick Payment & Banking Shield",
+                                subtitle = "Hardens UPI, banking & wallet apps against cleartext HTTP, QUIC bypasses, WebRTC leaks & background beacons",
+                                checked = prefs.paymentShieldMode,
+                                leftLabel = "STANDARD",
+                                rightLabel = "HARDENED",
+                                leftHint = "Standard rules · Click to engage Payment Shield",
+                                rightHint = "Payment & Banking Apps HARDENED · Click to relax",
+                                onCheckedChange = { onTogglePaymentShield() }
+                            )
+                            ShieldSwitchRow(
+                                title = "Auto App-Lock for Payment Apps",
+                                subtitle = "Requires PIN/Pattern/Biometric when Payment Shield is ON",
+                                checked = prefs.paymentAutoAppLock,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(paymentAutoAppLock = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Livestream Anti-Cut Keep-Alive Guard",
+                                subtitle = "Prevents high-bitrate livestreams (YouTube, Twitch, Kick, TikTok, Discord) from cutting out under burst limits",
+                                checked = prefs.livestreamAntiCutEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(livestreamAntiCutEnabled = it) } }
                             )
                         }
                     }
@@ -935,6 +976,74 @@ fun ShieldDefenseScreen(
                                 checked = prefs.blockHomographPhishingDns,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(blockHomographPhishingDns = it) } }
                             )
+                            ShieldSwitchRow(
+                                title = "DNS Rebinding & Cloud IMDS SSRF Guard",
+                                subtitle = "Sinkholes public domains resolving to private LAN/IPv4-mapped IPv6 ::ffff: & 169.254.169.254 metadata IPs",
+                                checked = prefs.dnsRebindingGuardEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(dnsRebindingGuardEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "PHP / .NET / JNDI & Traversal Exploit Inspector",
+                                subtitle = "Blocks php://filter, phar://, .NET ViewState gadgets, JNDI lookups, and ../ path traversal probes",
+                                checked = prefs.exploitPayloadInspectionEnabled,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(exploitPayloadInspectionEnabled = it) } }
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_AV) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("AV & Vuln Hub", style = MaterialTheme.typography.labelMedium)
+                                }
+                                Button(
+                                    onClick = onHardenAllStacks,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Harden All", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+
+                    // Anti-Auto-Disconnect & Task-Killer Radar Card
+                    item {
+                        ShieldSectionCard(
+                            title = "ANTI-AUTO-DISCONNECT & VPN WATCHDOG",
+                            icon = Icons.Filled.VpnKey,
+                            accent = if (antiDisconnectKillers.isNotEmpty()) tactical.warning else tactical.safe
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Prevent Auto-Disconnect & Keep-Alive Watchdog",
+                                subtitle = "Actively monitors Android VPN transport slot & screen-wake transitions against background killers",
+                                checked = prefs.preventAutoDisconnect,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(preventAutoDisconnect = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Auto-Reconnect on Silent VPN Revoke",
+                                subtitle = "Attempts automatic shield restoration if another app or system optimizer drops the tunnel",
+                                checked = prefs.autoReconnectOnRevoke,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(autoReconnectOnRevoke = it) } }
+                            )
+                            if (antiDisconnectKillers.isNotEmpty()) {
+                                Text(
+                                    text = "Competing Killer / Optimizer Apps Detected (${antiDisconnectKillers.size}): ${antiDisconnectKillers.joinToString { it.second }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tactical.warning
+                                )
+                            } else {
+                                Text(
+                                    text = "0 known aggressive task-killer apps interfering right now.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tactical.safe
+                                )
+                            }
+                            OutlinedButton(onClick = onOpenAlwaysOnVpn, modifier = Modifier.fillMaxWidth()) {
+                                Text("Lock Always-On VPN in Android Settings")
+                            }
                         }
                     }
 

@@ -127,6 +127,27 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_RELOCK_SECS = intPreferencesKey("auto_relock_secs")
         // Safe Cleaner Persisted SAF URIs
         val CLEANER_TREE_URIS = stringSetPreferencesKey("cleaner_tree_uris")
+        // Payment Shield, Livestream Anti-Cut, Coupled BG Tracker, Anti-Disconnect & Hardening
+        val PAYMENT_SHIELD_MODE = booleanPreferencesKey("payment_shield_mode")
+        val PAYMENT_AUTO_APPLOCK = booleanPreferencesKey("payment_auto_applock")
+        val PAYMENT_CLIPBOARD_GUARD = booleanPreferencesKey("payment_clipboard_guard")
+        val LIVESTREAM_ANTI_CUT = booleanPreferencesKey("livestream_anti_cut")
+        val AUTO_BLOCK_BG_TRACKERS_STRICT = booleanPreferencesKey("auto_block_bg_trackers_strict")
+        val PREVENT_AUTO_DISCONNECT = booleanPreferencesKey("prevent_auto_disconnect")
+        val AUTO_RECONNECT_ON_REVOKE = booleanPreferencesKey("auto_reconnect_on_revoke")
+        val DNS_REBINDING_GUARD = booleanPreferencesKey("dns_rebinding_guard")
+        val EXPLOIT_PAYLOAD_INSPECTION = booleanPreferencesKey("exploit_payload_inspection")
+        // Antivirus User-Controlled Modules & Daily Cloud DB Sync
+        val AV_SCAN_INSTALLED = booleanPreferencesKey("av_scan_installed")
+        val AV_SCAN_HIDDEN = booleanPreferencesKey("av_scan_hidden")
+        val AV_SCAN_ROOTKITS = booleanPreferencesKey("av_scan_rootkits")
+        val AV_SCAN_NETWORK_CERTS = booleanPreferencesKey("av_scan_network_certs")
+        val AV_SCAN_DOWNLOADS = booleanPreferencesKey("av_scan_downloads")
+        val AV_CLOUD_AUTO_DAILY = booleanPreferencesKey("av_cloud_auto_daily")
+        val LAST_AV_SCAN_MS = longPreferencesKey("last_av_scan_ms")
+        val LAST_AV_CLOUD_SYNC_MS = longPreferencesKey("last_av_cloud_sync_ms")
+        val AV_CLOUD_SIG_COUNT = intPreferencesKey("av_cloud_sig_count")
+        val IGNORED_AV_PACKAGES = stringSetPreferencesKey("ignored_av_packages")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -228,7 +249,26 @@ class PreferencesRepository(private val context: Context) {
         vaultPatternHash = prefs[Keys.PATTERN_HASH] ?: "",
         vaultHidePatternLine = prefs[Keys.HIDE_PATTERN_LINE] ?: false,
         vaultAutoRelockSeconds = prefs[Keys.AUTO_RELOCK_SECS] ?: 30,
-        cleanerTreeUris = prefs[Keys.CLEANER_TREE_URIS] ?: emptySet()
+        cleanerTreeUris = prefs[Keys.CLEANER_TREE_URIS] ?: emptySet(),
+        paymentShieldMode = prefs[Keys.PAYMENT_SHIELD_MODE] ?: false,
+        paymentAutoAppLock = prefs[Keys.PAYMENT_AUTO_APPLOCK] ?: true,
+        paymentClipboardGuard = prefs[Keys.PAYMENT_CLIPBOARD_GUARD] ?: true,
+        livestreamAntiCutEnabled = prefs[Keys.LIVESTREAM_ANTI_CUT] ?: true,
+        autoBlockBgTrackersWithStrictMode = prefs[Keys.AUTO_BLOCK_BG_TRACKERS_STRICT] ?: true,
+        preventAutoDisconnect = prefs[Keys.PREVENT_AUTO_DISCONNECT] ?: true,
+        autoReconnectOnRevoke = prefs[Keys.AUTO_RECONNECT_ON_REVOKE] ?: true,
+        dnsRebindingGuardEnabled = prefs[Keys.DNS_REBINDING_GUARD] ?: true,
+        exploitPayloadInspectionEnabled = prefs[Keys.EXPLOIT_PAYLOAD_INSPECTION] ?: true,
+        avScanInstalledApps = prefs[Keys.AV_SCAN_INSTALLED] ?: true,
+        avScanHiddenApps = prefs[Keys.AV_SCAN_HIDDEN] ?: true,
+        avScanRootkits = prefs[Keys.AV_SCAN_ROOTKITS] ?: true,
+        avScanNetworkCerts = prefs[Keys.AV_SCAN_NETWORK_CERTS] ?: true,
+        avScanDownloadsFiles = prefs[Keys.AV_SCAN_DOWNLOADS] ?: true,
+        avCloudAutoUpdateDaily = prefs[Keys.AV_CLOUD_AUTO_DAILY] ?: true,
+        lastAvScanMs = prefs[Keys.LAST_AV_SCAN_MS] ?: 0L,
+        lastAvCloudSyncMs = prefs[Keys.LAST_AV_CLOUD_SYNC_MS] ?: 0L,
+        avCloudSignatureCount = prefs[Keys.AV_CLOUD_SIG_COUNT] ?: 0,
+        ignoredAvPackages = prefs[Keys.IGNORED_AV_PACKAGES] ?: emptySet()
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -325,6 +365,25 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.HIDE_PATTERN_LINE] = updated.vaultHidePatternLine
             prefs[Keys.AUTO_RELOCK_SECS] = updated.vaultAutoRelockSeconds
             prefs[Keys.CLEANER_TREE_URIS] = updated.cleanerTreeUris
+            prefs[Keys.PAYMENT_SHIELD_MODE] = updated.paymentShieldMode
+            prefs[Keys.PAYMENT_AUTO_APPLOCK] = updated.paymentAutoAppLock
+            prefs[Keys.PAYMENT_CLIPBOARD_GUARD] = updated.paymentClipboardGuard
+            prefs[Keys.LIVESTREAM_ANTI_CUT] = updated.livestreamAntiCutEnabled
+            prefs[Keys.AUTO_BLOCK_BG_TRACKERS_STRICT] = updated.autoBlockBgTrackersWithStrictMode
+            prefs[Keys.PREVENT_AUTO_DISCONNECT] = updated.preventAutoDisconnect
+            prefs[Keys.AUTO_RECONNECT_ON_REVOKE] = updated.autoReconnectOnRevoke
+            prefs[Keys.DNS_REBINDING_GUARD] = updated.dnsRebindingGuardEnabled
+            prefs[Keys.EXPLOIT_PAYLOAD_INSPECTION] = updated.exploitPayloadInspectionEnabled
+            prefs[Keys.AV_SCAN_INSTALLED] = updated.avScanInstalledApps
+            prefs[Keys.AV_SCAN_HIDDEN] = updated.avScanHiddenApps
+            prefs[Keys.AV_SCAN_ROOTKITS] = updated.avScanRootkits
+            prefs[Keys.AV_SCAN_NETWORK_CERTS] = updated.avScanNetworkCerts
+            prefs[Keys.AV_SCAN_DOWNLOADS] = updated.avScanDownloadsFiles
+            prefs[Keys.AV_CLOUD_AUTO_DAILY] = updated.avCloudAutoUpdateDaily
+            prefs[Keys.LAST_AV_SCAN_MS] = updated.lastAvScanMs
+            prefs[Keys.LAST_AV_CLOUD_SYNC_MS] = updated.lastAvCloudSyncMs
+            prefs[Keys.AV_CLOUD_SIG_COUNT] = updated.avCloudSignatureCount
+            prefs[Keys.IGNORED_AV_PACKAGES] = updated.ignoredAvPackages
         }
     }
 

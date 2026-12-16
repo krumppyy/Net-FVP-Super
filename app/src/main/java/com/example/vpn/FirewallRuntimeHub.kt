@@ -17,7 +17,9 @@ data class AntiKillRuntimeState(
     val isAlwaysOnActive: Boolean = false,
     val isKernelLockdownActive: Boolean = false,
     val watchdogRecoveries: Int = 0,
-    val lastRevokeAlertMs: Long = 0L
+    val lastRevokeAlertMs: Long = 0L,
+    val lastReconnectAttemptMs: Long = 0L,
+    val vpnSlotHealthy: Boolean = false
 )
 
 data class DnsEngineTelemetry(
@@ -86,7 +88,15 @@ object FirewallRuntimeHub {
     }
 
     fun recordRevokeAlert() {
-        _antiKillState.update { it.copy(lastRevokeAlertMs = System.currentTimeMillis()) }
+        _antiKillState.update { it.copy(lastRevokeAlertMs = System.currentTimeMillis(), vpnSlotHealthy = false) }
+    }
+
+    fun updateVpnSlotHealth(healthy: Boolean) {
+        _antiKillState.update { it.copy(vpnSlotHealthy = healthy) }
+    }
+
+    fun recordReconnectAttempt() {
+        _antiKillState.update { it.copy(lastReconnectAttemptMs = System.currentTimeMillis()) }
     }
 
     fun recordDnsResolution(fromCache: Boolean, latencyMs: Long, usedFailover: Boolean = false) {

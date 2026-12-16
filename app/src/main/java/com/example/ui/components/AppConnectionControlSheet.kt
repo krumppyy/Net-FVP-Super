@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
@@ -129,7 +130,10 @@ fun AppFirewallInspectorSheet(
     onSetLockdownFgBg: (String, Boolean, Boolean) -> Unit,
     onSetAllowAdsOverride: (String, Boolean) -> Unit,
     onSetAppLocked: (String, Boolean) -> Unit,
+    onSetLivestreamSafe: (String, Boolean) -> Unit,
+    onSetPaymentApp: (String, Boolean) -> Unit,
     onResetAppRules: (String) -> Unit,
+    onManagePermissions: () -> Unit,
     onUninstallApp: () -> Unit,
     onAddEndpointRule: (String, String, Int, EndpointAction) -> Unit,
     onDeleteEndpointRule: (Long) -> Unit,
@@ -223,6 +227,13 @@ fun AppFirewallInspectorSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onManagePermissions) {
+                    Icon(
+                        Icons.Filled.AdminPanelSettings,
+                        contentDescription = "Manage app permissions",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
                 OutlinedButton(
@@ -382,6 +393,32 @@ fun AppFirewallInspectorSheet(
                             leftStatusHint = "App is UNLOCKED · Click to lock with Vault",
                             rightStatusHint = "App is LOCKED (Secured) · Click to unlock",
                             onToggle = { locked -> onSetAppLocked(rule.packageName, locked) }
+                        )
+                        HorizontalDivider(color = tactical.cardBorder)
+                        TacticalSwitchRow(
+                            title = "Livestream Anti-Cut & Keep-Alive",
+                            subtitle = "Prevents video streams from cutting out during high-bitrate UDP/QUIC bursts or Night Guard.",
+                            isRightSelected = rule.isLivestreamSafe,
+                            leftLabel = "STANDARD",
+                            rightLabel = "STREAM SAFE",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.cyanAccent,
+                            leftStatusHint = "Standard firewall limits · Click for Livestream Anti-Cut",
+                            rightStatusHint = "Stream Keep-Alive ARMED · Click for standard limits",
+                            onToggle = { safe -> onSetLivestreamSafe(rule.packageName, safe) }
+                        )
+                        HorizontalDivider(color = tactical.cardBorder)
+                        TacticalSwitchRow(
+                            title = "Payment & Banking Shield Tag",
+                            subtitle = "Hardens ${rule.appName} when Payment Shield Quick Mode is ON (blocks HTTP/QUIC/STUN/BG leaks).",
+                            isRightSelected = rule.isPaymentApp,
+                            leftLabel = "STANDARD",
+                            rightLabel = "PAYMENT",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "Standard app profile · Click to mark as Payment/Banking app",
+                            rightStatusHint = "Payment App HARDENED when Pay Shield ON · Click to unmark",
+                            onToggle = { pay -> onSetPaymentApp(rule.packageName, pay) }
                         )
                     }
                 }

@@ -30,7 +30,8 @@ data class ParsedPacket(
     val dnsTransactionId: Int = 0,
     val tlsSniDomain: String = "",
     val isTcpSynOnly: Boolean = false,
-    val nearbyType: NearbyProtocolType = NearbyProtocolType.NONE
+    val nearbyType: NearbyProtocolType = NearbyProtocolType.NONE,
+    val exploitSignature: String = ""
 ) {
     val resolvedDomain: String
         get() = dnsQueryDomain.ifBlank { tlsSniDomain }
@@ -94,6 +95,9 @@ object PacketInspector {
         }
 
         val nearby = classifyNearbyIpv4(packet, dstPort)
+        val exploitSig = if (protocolNum == 6 && dstPort in EXPLOIT_INSPECTION_PORTS && payloadLen > 8) {
+            detectExploitSignature(packet, payloadOffset, payloadLen).orEmpty()
+        } else ""
         val displayProto = if (protocolNum == 17 && dstPort == 53) "DNS" else protocolName
 
         return ParsedPacket(
@@ -112,7 +116,8 @@ object PacketInspector {
             dnsTransactionId = dnsTxId,
             tlsSniDomain = tlsSni,
             isTcpSynOnly = isSynOnly,
-            nearbyType = nearby
+            nearbyType = nearby,
+            exploitSignature = exploitSig
         )
     }
 
@@ -161,6 +166,9 @@ object PacketInspector {
         }
 
         val nearby = classifyNearbyIpv6(dstBytes, dstPort)
+        val exploitSig = if (nextHeader == 6 && dstPort in EXPLOIT_INSPECTION_PORTS && payloadLen > 8) {
+            detectExploitSignature(packet, payloadOffset, payloadLen).orEmpty()
+        } else ""
         return ParsedPacket(
             ipVersion = 6,
             protocolNumber = nextHeader,
@@ -177,7 +185,8 @@ object PacketInspector {
             dnsTransactionId = dnsTxId,
             tlsSniDomain = tlsSni,
             isTcpSynOnly = isSynOnly,
-            nearbyType = nearby
+            nearbyType = nearby,
+            exploitSignature = exploitSig
         )
     }
 
@@ -208,6 +217,15 @@ object PacketInspector {
             5355, 137, 138, 139 -> return NearbyProtocolType.NETBIOS_LLMNR
             8008, 8009, 7000 -> return NearbyProtocolType.CAST_AIRPLAY
         }
+        // Close IPv4-mapped IPv6 (::ffff:a.b.c.d) firewall bypass loophole
+        if (isIpv4MappedIpv6(dstBytes)) {
+            val v4 = ByteArray(20)
+            v4[16] = dstBytes[12]
+            v4[17] = dstBytes[13]
+            v4[18] = dstBytes[14]
+            v4[19] = dstBytes[15]
+            return classifyNearbyIpv4(v4, dstPort)
+        }
         val first = dstBytes[0].toInt() and 0xFF
         val second = dstBytes[1].toInt() and 0xFF
         // Exclude our local TUN IPv6 subnet fd00:10:215:173::/64 and unit-test loopback fd00::2
@@ -224,6 +242,98 @@ object PacketInspector {
         if ((first and 0xFE) == 0xFC) return NearbyProtocolType.PRIVATE_LAN // RFC 4193 IPv6 ULA
         return NearbyProtocolType.NONE
     }
+
+    private fun isIpv4MappedIpv6(addrBytes: ByteArray): Boolean {
+        if (addrBytes.size != 16) return false
+        for (i in 0 until 10) {
+            if (addrBytes[i].toInt() != 0) return false
+        }
+        return (addrBytes[10].toInt() and 0xFF) == 0xFF && (addrBytes[11].toInt() and 0xFF) == 0xFF
+    }
+
+    /**
+     * Detects IPv4/IPv6 loopback, RFC1918, Link-Local/Cloud Metadata (169.254.169.254), ULA,
+     * and IPv4-mapped IPv6 (::ffff:...) private targets to defeat DNS Rebinding & SSRF attacks.
+     */
+    fun isPrivateOrMetadataIp(ip: String): Boolean {
+        val bytes = parseLiteralIpBytes(ip) ?: return false
+        if (bytes.size == 4) {
+            return isPrivateOrMetadataIpv4Bytes(bytes[0].toInt() and 0xFF, bytes[1].toInt() and 0xFF, bytes[2].toInt() and 0xFF, bytes[3].toInt() and 0xFF)
+        }
+        if (bytes.size == 16) {
+            if (isIpv4MappedIpv6(bytes)) {
+                return isPrivateOrMetadataIpv4Bytes(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF,
+                    bytes[14].toInt() and 0xFF,
+                    bytes[15].toInt() and 0xFF
+                )
+            }
+            val isAllZero = bytes.all { it.toInt() == 0 }
+            val isLoopback = (0 until 15).all { bytes[it].toInt() == 0 } && (bytes[15].toInt() and 0xFF) == 1
+            if (isAllZero || isLoopback) return true
+            val first = bytes[0].toInt() and 0xFF
+            val second = bytes[1].toInt() and 0xFF
+            if (first == 0xFE && (second and 0xC0) == 0x80) return true // fe80::/10 link-local
+            if ((first and 0xFE) == 0xFC) return true // fc00::/7 ULA
+            if (first == 0xFD && second == 0x00 && (bytes[2].toInt() and 0xFF) == 0x0E && (bytes[3].toInt() and 0xFF) == 0xC2) return true // fd00:ec2::254 AWS IPv6 metadata
+        }
+        return false
+    }
+
+    fun isCloudMetadataIp(ip: String): Boolean {
+        val clean = ip.trim().lowercase()
+        return clean == "169.254.169.254" ||
+            clean == "100.100.100.200" ||
+            clean == "::ffff:169.254.169.254" ||
+            clean == "::ffff:a9fe:a9fe" ||
+            clean == "fd00:ec2::254"
+    }
+
+    private fun isPrivateOrMetadataIpv4Bytes(b0: Int, b1: Int, b2: Int, b3: Int): Boolean {
+        if (b0 == 0 || b0 == 127) return true
+        if (b0 == 10) return true
+        if (b0 == 172 && b1 in 16..31) return true
+        if (b0 == 192 && b1 == 168) return true
+        if (b0 == 169 && b1 == 254) return true
+        if (b0 == 100 && b1 == 100 && b2 == 100 && b3 == 200) return true
+        if (b0 >= 224) return true
+        return false
+    }
+
+    fun detectExploitSignature(packet: ByteArray, offset: Int, payloadLen: Int): String? {
+        if (payloadLen <= 8 || offset < 0 || offset >= packet.size) return null
+        val inspectLen = payloadLen.coerceAtMost(packet.size - offset).coerceAtMost(640)
+        val text = String(packet, offset, inspectLen, Charsets.ISO_8859_1)
+        return inspectUrlOrPayloadForExploit(text)
+    }
+
+    fun inspectUrlOrPayloadForExploit(text: String): String? {
+        if (text.length < 4) return null
+        val lower = text.lowercase()
+        for ((needle, label) in EXPLOIT_SIGNATURES) {
+            if (lower.contains(needle)) return label
+        }
+        return null
+    }
+
+    private val EXPLOIT_INSPECTION_PORTS = setOf(80, 8080, 8000, 8888, 21, 25)
+    private val EXPLOIT_SIGNATURES = listOf(
+        "../.." to "Path Traversal (LFI)",
+        "..%2f" to "Encoded Path Traversal",
+        "%2e%2e%2f" to "Double-Encoded Path Traversal",
+        "/etc/passwd" to "Unix /etc/passwd Read Probe",
+        "php://filter" to "PHP Stream Wrapper Exploit",
+        "php://input" to "PHP Input Execution Probe",
+        "phar://" to "PHP PHAR Deserialization Probe",
+        "\${jndi:" to "Log4j / JNDI Injection Probe",
+        "__viewstate" to ".NET ViewState Deserialization Probe",
+        "objectdataprovider" to ".NET Gadget Deserialization Probe",
+        "losformatter" to ".NET LosFormatter Gadget Probe",
+        "union select" to "SQL Injection Probe",
+        "169.254.169.254/latest" to "Cloud IMDS Metadata SSRF",
+        "cmd.exe" to "OS Command Injection Probe"
+    )
 
     fun extractDnsQueryName(packet: ByteArray, dnsStart: Int, packetLen: Int): String {
         var pos = dnsStart + 12

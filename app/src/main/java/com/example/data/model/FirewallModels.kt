@@ -313,29 +313,68 @@ data class FirewallPreferences(
     val vaultHidePatternLine: Boolean = false,
     val vaultAutoRelockSeconds: Int = 30,
     // Persisted SAF folder grants for Safe Deep Cleaner
-    val cleanerTreeUris: Set<String> = emptySet()
+    val cleanerTreeUris: Set<String> = emptySet(),
+    // Quick Payment Shield Mode (hardens UPI / Banking / Checkout apps)
+    val paymentShieldMode: Boolean = false,
+    val paymentAutoAppLock: Boolean = true,
+    val paymentClipboardGuard: Boolean = true,
+    // Livestream App Anti-Cut / Stream Keep-Alive Guard
+    val livestreamAntiCutEnabled: Boolean = true,
+    // Auto-Block Background Trackers automatically when Strict / Block mode is active
+    val autoBlockBgTrackersWithStrictMode: Boolean = true,
+    // Anti-Auto-Disconnect Protection (prevents other apps/VPNs/system optimizers from silently killing shield)
+    val preventAutoDisconnect: Boolean = true,
+    val autoReconnectOnRevoke: Boolean = true,
+    // IPv4 / IPv6 / Browser / Network / PHP / .NET / Android Hardening Guards
+    val dnsRebindingGuardEnabled: Boolean = true,
+    val exploitPayloadInspectionEnabled: Boolean = true,
+    // Granular Antivirus / Rootkit / Malware Scanner User Freedom Controls & Daily Cloud DB Sync
+    val avScanInstalledApps: Boolean = true,
+    val avScanHiddenApps: Boolean = true,
+    val avScanRootkits: Boolean = true,
+    val avScanNetworkCerts: Boolean = true,
+    val avScanDownloadsFiles: Boolean = true,
+    val avCloudAutoUpdateDaily: Boolean = true,
+    val lastAvScanMs: Long = 0L,
+    val lastAvCloudSyncMs: Long = 0L,
+    val avCloudSignatureCount: Int = 0,
+    val ignoredAvPackages: Set<String> = emptySet()
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||
             (vaultPatternEnabled && vaultPatternHash.isNotBlank())
 
+    fun isStrictBlockModeActive(): Boolean {
+        return isLockdownMode ||
+            posture == FirewallPosture.ZERO_TRUST ||
+            lockAllMobileData ||
+            (adBlockerGlobalEnabled && blockNearbyLanGlobal && blockDnsBypassPorts && blockDangerousPorts)
+    }
+
+    fun isEffectiveBgTrackersBlocked(): Boolean {
+        return blockBackgroundTrackersGlobal ||
+            (autoBlockBgTrackersWithStrictMode && isStrictBlockModeActive())
+    }
+
     fun computeSecurityScore(isVpnRunning: Boolean, isWifiUnsecured: Boolean): Int {
         var score = 0
         if (isVpnRunning) score += 20
-        if (dohEnabled) score += 9
+        if (dohEnabled) score += 8
         if (adBlockerGlobalEnabled) score += 6
-        if (blockBackgroundTrackersGlobal) score += 8
+        if (isEffectiveBgTrackersBlocked()) score += 8
         if (blockNearbyLanGlobal && blockMdns && blockSsdpUpnp) score += 8
-        if (ddosProtectionEnabled && portScanDetectionEnabled) score += 8
+        if (ddosProtectionEnabled && portScanDetectionEnabled) score += 7
         if (ipv6LeakProtection) score += 6
         if (blockDnsBypassPorts && blockDangerousPorts) score += 6
-        if (blockQuicUdp443 && blockDohCanaryAndResolvers) score += 6
-        if (blockStunWebRtcLeaks && blockCloudC2Abuse) score += 6
+        if (blockQuicUdp443 && blockDohCanaryAndResolvers) score += 5
+        if (blockStunWebRtcLeaks && blockCloudC2Abuse) score += 5
         if (blockHomographPhishingDns && block2gDowngradeGlobal) score += 4
+        if (dnsRebindingGuardEnabled && exploitPayloadInspectionEnabled) score += 4
         if (antiTapjackingEnabled) score += 4
-        if (autoStartOnBoot) score += 3
+        if (autoStartOnBoot && preventAutoDisconnect) score += 3
         if (quarantineNewInstalledApps) score += 3
         if (hasVaultLockConfigured || appLockEngineEnabled) score += 3
+        if (paymentShieldMode) score += 2
         if (isWifiUnsecured && !isLockdownMode) score = (score - 12).coerceAtLeast(0)
         return score.coerceIn(0, 100)
     }
@@ -438,9 +477,11 @@ data class DeviceSecurityAuditReport(
 enum class CleanerCategory(val displayName: String, val hint: String) {
     WHATSAPP("WhatsApp Media", "Voice notes, videos, images, stickers & sent copies"),
     SOCIAL_MEDIA("Social & Telegram", "Telegram, Instagram, Facebook & X media folders"),
+    THUMBNAILS_TEMP("Thumbnails & Temp", "Hidden .thumbnails, .Statuses, .trash, .tmp & log junk"),
     LARGE_FILES("Large Files (>10 MB)", "Heavy videos, archives & APKs taking space"),
     DUPLICATES("Exact Duplicates (SHA-256)", "Identical copies verified by content hash"),
-    DOWNLOADS_TEMP("Downloads & Temp", "APKs, temp archives & old downloads"),
+    DOWNLOADS_TEMP("Downloads & APKs", "APKs, installers, archives & old downloads"),
+    EMPTY_FOLDERS("Empty Folders", "Leftover 0-byte empty directories from uninstalled apps"),
     OTHER("Other Selected Files", "Files inside your granted folders")
 }
 
@@ -455,6 +496,17 @@ data class SafeCleanerFile(
     val duplicateGroupHash: String = "",
     val isProtectedRecentOrDoc: Boolean = false
 )
+
+data class AppStorageUsageInfo(
+    val packageName: String,
+    val appName: String,
+    val isSystemApp: Boolean,
+    val appBytes: Long,
+    val dataBytes: Long,
+    val cacheBytes: Long
+) {
+    val totalBytes: Long get() = appBytes + dataBytes + cacheBytes
+}
 
 data class StorageOverview(
     val totalBytes: Long = 0L,
@@ -540,3 +592,104 @@ data class IsolatedWebTab(
     val createdAtMs: Long = System.currentTimeMillis()
 )
 
+enum class AvModuleType(val label: String, val description: String) {
+    INSTALLED_APPS("Malware & Spyware APKs", "Banking trojans, stalkerware triads, cleartext/debuggable APKs"),
+    HIDDEN_APPS("Hidden-Icon & Sideloads", "Zero-launcher stealth apps & unknown-source installers"),
+    ROOTKIT_HOOKS("Rootkit, Magisk & Hooks", "su/Magisk/KernelSU/APatch, Frida/LSPosed, SELinux & ADB checks"),
+    NETWORK_MITM("Network MITM & Certs", "Rogue User CA certs, HTTP proxies, Private DNS overrides"),
+    STORAGE_FILES("Downloaded Payloads", "Suspicious .apk/.sh/.dex/.exe files in granted folders")
+}
+
+data class AvThreatFinding(
+    val id: String,
+    val module: AvModuleType,
+    val title: String,
+    val packageNameOrTarget: String,
+    val severity: ThreatSeverity,
+    val summary: String,
+    val recommendation: String,
+    val isWhitelistable: Boolean = false,
+    val isBlockableApp: Boolean = false
+)
+
+data class AvScanReport(
+    val scannedAtMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val appsScanned: Int = 0,
+    val filesScanned: Int = 0,
+    val modulesRun: Set<AvModuleType> = emptySet(),
+    val findings: List<AvThreatFinding> = emptyList(),
+    val summary: String = "Ready — choose your modules and run scan."
+) {
+    val criticalCount: Int get() = findings.count { it.severity == ThreatSeverity.CRITICAL }
+    val highCount: Int get() = findings.count { it.severity == ThreatSeverity.HIGH }
+}
+
+data class CloudFeedStatus(
+    val providerName: String,
+    val feedType: String,
+    val ok: Boolean,
+    val entriesLoaded: Int,
+    val detail: String
+)
+
+data class AvCloudSyncResult(
+    val syncedAtMs: Long = 0L,
+    val addedDomains: Int = 0,
+    val addedHashes: Int = 0,
+    val totalCloudSignatures: Int = 0,
+    val success: Boolean = false,
+    val summary: String = "",
+    val feedStatuses: List<CloudFeedStatus> = emptyList()
+)
+
+data class VulnerabilityBrief(
+    val stackName: String,
+    val loopholeTitle: String,
+    val attackMechanism: String,
+    val defenseInNetFvp: String,
+    val isMitigated: Boolean
+)
+
+enum class PermissionDomain(val label: String, val isSensitive: Boolean) {
+    CAMERA_MIC("Camera & Mic", true),
+    LOCATION("Location", true),
+    SMS_CALL_LOG("SMS & Call Logs", true),
+    CONTACTS_PHONE("Contacts & Phone", true),
+    STORAGE_MEDIA("Files & Media", true),
+    SENSORS_NEARBY("Nearby & Sensors", true),
+    SPECIAL_ELEVATED("Special Privileges", true),
+    NETWORK_IDENTITY("Network", false)
+}
+
+data class AppPermissionEntry(
+    val permissionName: String,
+    val shortLabel: String,
+    val description: String,
+    val domain: PermissionDomain,
+    val isOsGranted: Boolean,
+    val userAllowed: Boolean,
+    val isDangerousOrSpecial: Boolean,
+    val isSpecialAppOp: Boolean
+) {
+    val hasOsDrift: Boolean
+        get() = isOsGranted && !userAllowed
+}
+
+data class AppPermissionProfile(
+    val packageName: String,
+    val appName: String,
+    val isSystemApp: Boolean,
+    val isCriticalCoreOs: Boolean,
+    val installerLabel: String,
+    val isSideloaded: Boolean,
+    val isNetworkBlocked: Boolean,
+    val isAppLocked: Boolean,
+    val privacyRiskScore: Int,
+    val entries: List<AppPermissionEntry>
+) {
+    val osGrantedSensitiveCount: Int get() = entries.count { it.isDangerousOrSpecial && it.isOsGranted }
+    val cutOffCount: Int get() = entries.count { !it.userAllowed }
+    val driftExposedCount: Int get() = entries.count { it.hasOsDrift }
+    val heldDomains: Set<PermissionDomain> get() = entries.filter { it.isDangerousOrSpecial }.mapTo(HashSet()) { it.domain }
+}

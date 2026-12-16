@@ -132,6 +132,8 @@ private enum class AppFilterTab(val label: String) {
     LOCKED_APPS("App Locked"),
     ADS_ALLOWED("Ads Allowed"),
     LOCKDOWN("Lockdown OK"),
+    PAYMENT("Payment"),
+    LIVESTREAM("Livestream"),
     FG_BLOCKED("FG Blocked"),
     BG_BLOCKED("BG Blocked")
 }
@@ -175,6 +177,8 @@ fun AppsFirewallScreen(
     onSetLockdownFgBg: (String, Boolean, Boolean) -> Unit,
     onSetAllowAdsOverride: (String, Boolean) -> Unit,
     onSetAppLocked: (String, Boolean) -> Unit,
+    onSetLivestreamSafe: (String, Boolean) -> Unit,
+    onSetPaymentApp: (String, Boolean) -> Unit,
     onToggleAppIsolation: (String) -> Unit,
     onQuickBlockAllForApp: (AppRuleEntity) -> Unit,
     onUndoLastChange: () -> Unit,
@@ -192,6 +196,7 @@ fun AppsFirewallScreen(
     onBulkForegroundOnly: () -> Unit,
     onBulkResetAll: () -> Unit,
     onRescanApps: () -> Unit,
+    onManageAppPermissions: (String) -> Unit,
     onUninstallApp: (String, Boolean) -> Unit,
     observeEndpointsForApp: (String) -> Flow<List<EndpointRuleEntity>>,
     observeLogsForApp: (String) -> Flow<List<ConnectionLogEntity>>,
@@ -230,6 +235,8 @@ fun AppsFirewallScreen(
                 AppFilterTab.LOCKED_APPS -> rule.isAppLocked
                 AppFilterTab.ADS_ALLOWED -> rule.allowAdsOverride
                 AppFilterTab.LOCKDOWN -> rule.bypassLockdown
+                AppFilterTab.PAYMENT -> rule.isPaymentApp
+                AppFilterTab.LIVESTREAM -> rule.isLivestreamSafe
                 AppFilterTab.FG_BLOCKED -> !rule.allowForeground
                 AppFilterTab.BG_BLOCKED -> !rule.allowBackground || !rule.allowScreenOff
             }
@@ -898,7 +905,14 @@ fun AppsFirewallScreen(
             onSetLockdownFgBg = onSetLockdownFgBg,
             onSetAllowAdsOverride = onSetAllowAdsOverride,
             onSetAppLocked = onSetAppLocked,
+            onSetLivestreamSafe = onSetLivestreamSafe,
+            onSetPaymentApp = onSetPaymentApp,
             onResetAppRules = onResetAppRules,
+            onManagePermissions = {
+                val pkg = activeRule.packageName
+                inspectingPackage = null
+                onManageAppPermissions(pkg)
+            },
             onUninstallApp = { onUninstallApp(activeRule.packageName, activeRule.isSystemApp) },
             onAddEndpointRule = onAddEndpointRule,
             onDeleteEndpointRule = onDeleteEndpointRule,
@@ -1197,6 +1211,14 @@ private fun AppHeaderLine(
                 text = if (isIsolationLive) "BOX ON" else "BOX",
                 color = tactical.cyanAccent
             )
+        }
+        if (rule.isPaymentApp) {
+            Spacer(Modifier.width(4.dp))
+            TinyTag("PAY", tactical.safe)
+        }
+        if (rule.isLivestreamSafe) {
+            Spacer(Modifier.width(4.dp))
+            TinyTag("STREAM", tactical.cyanAccent)
         }
         if (rule.isSystemApp) {
             Spacer(Modifier.width(4.dp))

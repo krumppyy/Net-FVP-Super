@@ -101,8 +101,16 @@ class RuleEvaluator {
             }
         }
 
-        // 3. Scheduled Night Lockdown (blocks background & screen-off unless whitelisted)
-        if (isNightScheduleActive(prefs, hourOfDay) &&
+        // 2c. Payment Shield Quick Mode (background leak seal for UPI / banking apps)
+        if (prefs.paymentShieldMode && rule.isPaymentApp && execState != AppExecutionState.FOREGROUND && !rule.lockdownAllowBackground) {
+            return true to "Payment Shield: Background sealed"
+        }
+
+        val isStreamSafe = prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe
+
+        // 3. Scheduled Night Lockdown (blocks background & screen-off unless whitelisted or livestream-safe)
+        if (!isStreamSafe &&
+            isNightScheduleActive(prefs, hourOfDay) &&
             !rule.bypassLockdown &&
             execState != AppExecutionState.FOREGROUND
         ) {
@@ -114,11 +122,11 @@ class RuleEvaluator {
             return true to "Zero-Trust default block"
         }
 
-        // 5. App Execution State (Screen-Off / Background / Foreground)
-        if (execState == AppExecutionState.SCREEN_OFF && !rule.allowScreenOff) {
+        // 5. App Execution State (Screen-Off / Background / Foreground; Livestream-Safe keeps PiP/audio alive)
+        if (execState == AppExecutionState.SCREEN_OFF && !rule.allowScreenOff && !isStreamSafe) {
             return true to "Blocked while Screen-Off"
         }
-        if (execState == AppExecutionState.BACKGROUND && !rule.allowBackground) {
+        if (execState == AppExecutionState.BACKGROUND && !rule.allowBackground && !isStreamSafe) {
             return true to "Blocked in Background"
         }
         if (execState == AppExecutionState.FOREGROUND && !rule.allowForeground) {
@@ -299,8 +307,12 @@ class RuleEvaluator {
             }
         }
 
-        // 2. Scheduled Night Lockdown
-        if (isNightScheduleActive(prefs, hourOfDay) &&
+        val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
+        val isPaymentHardened = prefs.paymentShieldMode && rule?.isPaymentApp == true
+
+        // 2. Scheduled Night Lockdown (Livestream-Safe keeps live audio/PiP stream alive)
+        if (!isStreamSafe &&
+            isNightScheduleActive(prefs, hourOfDay) &&
             rule?.bypassLockdown != true &&
             execState != AppExecutionState.FOREGROUND
         ) {
@@ -311,11 +323,52 @@ class RuleEvaluator {
             )
         }
 
-        // 3. DDoS Flood & Port-Scan Intrusion Shield
+        // 2b. Quick Payment Shield Mode Hardening (UPI / Banking / Checkout apps)
+        if (isPaymentHardened) {
+            if (execState != AppExecutionState.FOREGROUND && !rule!!.lockdownAllowBackground) {
+                return EvaluationResult(
+                    decision = PacketDecision.BLOCKED,
+                    reason = "Payment Shield: Background leak blocked for ${rule.appName}",
+                    executionState = execState
+                )
+            }
+            if (packet.protocolNumber == 6 && packet.destPort == 80) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "Payment Shield: Cleartext HTTP blocked for financial app",
+                    executionState = execState,
+                    threatCategory = "PAYMENT_CLEARTEXT"
+                )
+            }
+            if (packet.protocolNumber == 17 && packet.destPort == 443) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "Payment Shield: Uninspected QUIC blocked for financial app",
+                    executionState = execState,
+                    threatCategory = "PAYMENT_QUIC"
+                )
+            }
+            if (packet.protocolNumber == 17 && packet.destPort in STUN_WEBRTC_PORTS) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "Payment Shield: WebRTC/STUN IP-leak blocked for financial app",
+                    executionState = execState,
+                    threatCategory = "PAYMENT_STUN"
+                )
+            }
+        }
+
+        // 3. DDoS Flood & Port-Scan Intrusion Shield (Livestream Anti-Cut uses high burst ceiling to prevent stream freezes!)
         if (prefs.ddosProtectionEnabled || prefs.portScanDetectionEnabled) {
+            val effectivePpsLimit = if (isStreamSafe) {
+                maxOf(prefs.ddosPpsThreshold * 10, 3200)
+            } else {
+                prefs.ddosPpsThreshold
+            }
+            val effectivePortScanLimit = if (isStreamSafe) 32 else 18
             val window = rateTrackers.getOrPut(uid) { RateWindow(windowStartMs = nowMs) }
             synchronized(window) {
-                if (nowMs < window.quarantineUntilMs) {
+                if (!isStreamSafe && nowMs < window.quarantineUntilMs) {
                     return EvaluationResult(
                         decision = PacketDecision.RATE_LIMITED,
                         reason = "Host/UID quarantined for DDoS burst",
@@ -331,16 +384,16 @@ class RuleEvaluator {
                 window.packetCount++
                 if (packet.destPort > 0) window.recentPorts.add(packet.destPort)
 
-                if (prefs.ddosProtectionEnabled && window.packetCount > prefs.ddosPpsThreshold) {
+                if (prefs.ddosProtectionEnabled && window.packetCount > effectivePpsLimit) {
                     window.quarantineUntilMs = nowMs + 15_000L
                     return EvaluationResult(
                         decision = PacketDecision.RATE_LIMITED,
-                        reason = "DDoS PPS flood detected (${window.packetCount} pkt/s > ${prefs.ddosPpsThreshold})",
+                        reason = "DDoS PPS flood detected (${window.packetCount} pkt/s > $effectivePpsLimit)",
                         executionState = execState,
                         threatCategory = "DDOS_FLOOD"
                     )
                 }
-                if (prefs.portScanDetectionEnabled && window.recentPorts.size >= 18 && packet.isTcpSynOnly) {
+                if (prefs.portScanDetectionEnabled && window.recentPorts.size >= effectivePortScanLimit && packet.isTcpSynOnly) {
                     window.quarantineUntilMs = nowMs + 15_000L
                     return EvaluationResult(
                         decision = PacketDecision.RATE_LIMITED,
@@ -349,6 +402,30 @@ class RuleEvaluator {
                         threatCategory = "PORT_SCAN"
                     )
                 }
+            }
+        }
+
+        val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
+
+        // 3b. Cloud Metadata SSRF & Cleartext Exploit Payload Shield (IPv4/IPv6/PHP/.NET/LFI/JNDI)
+        if (prefs.exploitPayloadInspectionEnabled) {
+            if (PacketInspector.isCloudMetadataIp(packet.destIp) ||
+                inspectedDomain.lowercase() in CLOUD_METADATA_DOMAINS
+            ) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "Cloud Metadata SSRF target blocked (${inspectedDomain.ifBlank { packet.destIp }})",
+                    executionState = execState,
+                    threatCategory = "METADATA_SSRF"
+                )
+            }
+            if (packet.exploitSignature.isNotBlank()) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "Exploit payload blocked: ${packet.exploitSignature}",
+                    executionState = execState,
+                    threatCategory = "EXPLOIT_PAYLOAD"
+                )
             }
         }
 
@@ -381,7 +458,6 @@ class RuleEvaluator {
             )
         }
 
-        val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
         val explicitEndpointAllow = endpoints.any { ep ->
             ep.packageName == pkgName &&
                 ep.action == EndpointAction.ALLOW.name &&
@@ -395,8 +471,8 @@ class RuleEvaluator {
                 targetMatches(inspectedDomain.ifBlank { reversePtrHost }, packet.destIp, entry.domain)
         }
 
-        // 4b. QUIC / HTTP3 / DoH3 Anti-Bypass Guard (UDP 443 -> forces clean fallback to inspectable TCP 443)
-        if (prefs.blockQuicUdp443 && !explicitEndpointAllow && packet.protocolNumber == 17 && packet.destPort == 443) {
+        // 4b. QUIC / HTTP3 / DoH3 Anti-Bypass Guard (Livestream-Safe keeps low-latency UDP 443 media flowing!)
+        if (prefs.blockQuicUdp443 && !isStreamSafe && !explicitEndpointAllow && packet.protocolNumber == 17 && packet.destPort == 443) {
             return EvaluationResult(
                 decision = PacketDecision.PORT_HARDENING_BLOCKED,
                 reason = "QUIC/HTTP3 (UDP 443) blocked to prevent firewall/SNI bypass",
@@ -430,8 +506,8 @@ class RuleEvaluator {
             }
         }
 
-        // 4d. STUN / TURN / WebRTC IP-Leak & Covert UDP Tunneling Guard
-        if (prefs.blockStunWebRtcLeaks && !explicitEndpointAllow && !explicitDnsAllow) {
+        // 4d. STUN / TURN / WebRTC IP-Leak Guard (Livestream-Safe permits live WebRTC media streams unless Payment-locked)
+        if (prefs.blockStunWebRtcLeaks && !isStreamSafe && !explicitEndpointAllow && !explicitDnsAllow) {
             val isStunPort = packet.protocolNumber == 17 && packet.destPort in STUN_WEBRTC_PORTS
             val isStunDomain = inspectedDomain.startsWith("stun.") || inspectedDomain.startsWith("turn.") ||
                 inspectedDomain.contains(".stun.") || inspectedDomain.contains("stunprotocol.org")
@@ -571,7 +647,13 @@ class RuleEvaluator {
                     match.category == BlocklistCategory.TELEMETRY.name
 
                 if (isTrackerCategory) {
-                    val blockBg = prefs.blockBackgroundTrackersGlobal || (rule?.blockBackgroundTrackers == true)
+                    val coupledStrictBg = prefs.autoBlockBgTrackersWithStrictMode && (
+                        prefs.isStrictBlockModeActive() ||
+                            (rule != null && (!rule.allowBackground || !rule.allowScreenOff || rule.isAnyNetworkBlocked))
+                        )
+                    val blockBg = prefs.blockBackgroundTrackersGlobal ||
+                        coupledStrictBg ||
+                        (rule?.blockBackgroundTrackers == true)
                     val blockFg = prefs.blockForegroundTrackersGlobal || (rule?.blockForegroundTrackers == true)
                     if (execState != AppExecutionState.FOREGROUND && blockBg) {
                         return EvaluationResult(
@@ -765,6 +847,13 @@ class RuleEvaluator {
         private val PHISHING_BRAND_KEYWORDS = setOf(
             "paypal", "bank", "login", "verify", "wallet", "secure",
             "apple", "google", "whatsapp", "upi", "paytm", "binance", "coinbase"
+        )
+
+        private val CLOUD_METADATA_DOMAINS = setOf(
+            "metadata.google.internal",
+            "metadata.aws.internal",
+            "metadata.azure.internal",
+            "instance-data"
         )
     }
 }

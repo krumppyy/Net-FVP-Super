@@ -45,6 +45,10 @@ data class AppRuleEntity(
     val allowAdsOverride: Boolean = false,
     // Per-app App Lock enrollment (Biometric / Pattern / PIN)
     val isAppLocked: Boolean = false,
+    // Livestream Anti-Cut exemption (prevents false DDoS/QUIC/STUN/BG drops on active streams)
+    val isLivestreamSafe: Boolean = false,
+    // Financial / UPI / Banking App quick-mode hardening marker
+    val isPaymentApp: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,
@@ -128,3 +132,50 @@ data class DnsBlocklistEntity(
     val isUserCustom: Boolean = false,
     val isAllowException: Boolean = false
 )
+
+@Entity(
+    tableName = "vault_credentials",
+    indices = [Index(value = ["updatedAtMs"])]
+)
+data class VaultCredentialEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val serviceName: String,
+    val username: String,
+    val encryptedPassword: String,
+    val websiteOrApp: String = "",
+    val encryptedNotes: String = "",
+    val category: String = "General",
+    val strengthScore: Int = 80,
+    val isPinned: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "secure_notes",
+    indices = [Index(value = ["updatedAtMs"])]
+)
+data class SecureNoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val encryptedBody: String,
+    val category: String = "Private",
+    val isPinned: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "app_permission_policies",
+    primaryKeys = ["packageName", "permissionName"],
+    indices = [Index(value = ["packageName"])]
+)
+data class AppPermissionPolicyEntity(
+    val packageName: String,
+    val permissionName: String,
+    val userAllowed: Boolean,
+    val enforcedNetworkCut: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+

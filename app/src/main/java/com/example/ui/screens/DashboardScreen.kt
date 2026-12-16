@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Widgets
@@ -136,12 +137,15 @@ fun DashboardScreen(
     lockdownAllowedCount: Int,
     topDataApps: List<AppRuleEntity>,
     permissionReadiness: PermissionReadinessState,
+    antiDisconnectKillers: List<Pair<String, String>>,
     onToggleShield: () -> Unit,
     onToggleLockdown: () -> Unit,
     onOpenLockdownManager: () -> Unit,
     onToggleNearbyGlobal: () -> Unit,
     onToggleBgTrackersGlobal: () -> Unit,
     onToggleAdBlockerGlobal: () -> Unit,
+    onTogglePaymentShield: () -> Unit,
+    onToggleLivestreamAntiCut: () -> Unit,
     onToggleGlobalSim1Lock: () -> Unit,
     onToggleGlobalSim2Lock: () -> Unit,
     onToggleGlobalAllMobileLock: () -> Unit,
@@ -342,6 +346,28 @@ fun DashboardScreen(
                             onClick = onToggleAdBlockerGlobal,
                             label = { Text(if (prefs.adBlockerGlobalEnabled) "Ads: BLOCKED" else "Ads: OPEN", style = MaterialTheme.typography.labelSmall) }
                         )
+                        FilterChip(
+                            selected = prefs.paymentShieldMode,
+                            onClick = onTogglePaymentShield,
+                            label = {
+                                Text(
+                                    if (prefs.paymentShieldMode) "Pay Shield: ON" else "Pay Shield: OFF",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.testTag("dashboard_payment_shield_chip")
+                        )
+                        FilterChip(
+                            selected = prefs.livestreamAntiCutEnabled,
+                            onClick = onToggleLivestreamAntiCut,
+                            label = {
+                                Text(
+                                    if (prefs.livestreamAntiCutEnabled) "Stream Keep-Alive: ON" else "Stream Guard: OFF",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            modifier = Modifier.testTag("dashboard_livestream_guard_chip")
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -366,12 +392,41 @@ fun DashboardScreen(
                             Text("RAM ${deviceHealth.ram.usedPercent}%", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                         FilledTonalButton(
-                            onClick = onPinCleanerWidget,
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_AV) },
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_av")
+                        ) {
+                            Icon(Icons.Filled.Shield, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("AV & Vulns", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_VAULT) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_vault")
+                        ) { Text("Pass & Notes", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_APPLOCK) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("App Lock", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_UNINSTALLER) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Uninstall", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                        FilledTonalButton(
+                            onClick = onPinCleanerWidget,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f).testTag("dashboard_pin_widget")
                         ) {
                             Icon(Icons.Filled.Widgets, null, Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(3.dp))
                             Text("Widget", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
@@ -380,20 +435,38 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_APPLOCK) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            modifier = Modifier.weight(1f)
-                        ) { Text("App Lock", style = MaterialTheme.typography.labelSmall) }
-                        FilledTonalButton(
-                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_UNINSTALLER) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Uninstall", style = MaterialTheme.typography.labelSmall) }
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_PERMISSIONS) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_permissions")
+                        ) {
+                            Icon(Icons.Filled.AdminPanelSettings, null, Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("App Permissions", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
                         FilledTonalButton(
                             onClick = onOpenTutorialGuide,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Guidebook", style = MaterialTheme.typography.labelSmall) }
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1.3f)
+                        ) { Text("Novice Tutorial & Guide", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                    }
+                    if (antiDisconnectKillers.isNotEmpty() || prefs.preventAutoDisconnect) {
+                        val killerWarn = antiDisconnectKillers.isNotEmpty()
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = (if (killerWarn) tactical.warning else tactical.safe).copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (killerWarn) {
+                                    "Anti-Disconnect Armor Active · ${antiDisconnectKillers.size} background killer app(s) detected: ${antiDisconnectKillers.take(2).joinToString { it.second }}"
+                                } else {
+                                    "Anti-Auto-Disconnect Armor: Watching VPN slot + auto-reconnecting on revoke"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (killerWarn) tactical.warning else tactical.safe,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -549,12 +622,17 @@ fun DashboardScreen(
                         .testTag("dashboard_nearby_toggle"),
                     onClick = onToggleNearbyGlobal
                 )
+                val effectiveBgBlocked = prefs.isEffectiveBgTrackersBlocked()
                 QuickDefensePill(
                     title = "BG Trackers",
-                    stateBadge = if (prefs.blockBackgroundTrackersGlobal) "BLOCKED" else "OPEN",
-                    actionHint = if (prefs.blockBackgroundTrackersGlobal) "Click to open" else "Click to block",
+                    stateBadge = if (effectiveBgBlocked) "BLOCKED" else "OPEN",
+                    actionHint = if (effectiveBgBlocked) {
+                        if (!prefs.blockBackgroundTrackersGlobal && prefs.autoBlockBgTrackersWithStrictMode) {
+                            "Auto-coupled to Strict Mode"
+                        } else "Click to open"
+                    } else "Click to block",
                     icon = Icons.Filled.Shield,
-                    isSecured = prefs.blockBackgroundTrackersGlobal,
+                    isSecured = effectiveBgBlocked,
                     securedColor = tactical.trackerAccent,
                     modifier = Modifier
                         .weight(1f)
