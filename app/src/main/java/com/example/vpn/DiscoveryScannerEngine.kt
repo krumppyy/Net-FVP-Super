@@ -74,14 +74,18 @@ object DiscoveryScannerEngine {
                     reason = "Livestream SDK analytics/telemetry endpoint (safe to block without cutting media)"
                 )
             }
-            if (RuleEvaluator.isPushControlHost(cleanDomain)) {
+            if (RuleEvaluator.isPushControlHost(cleanDomain) || RuleEvaluator.isInAppPromptHost(cleanDomain)) {
                 return DiscoveryHit(
                     packageName = packageName,
                     appName = appName,
                     hostOrIp = cleanDomain,
                     category = DiscoveryCategory.PUSH_CONTROL,
                     modeSeen = modeSeen,
-                    reason = "Push/control signaling endpoint (can deliver overlay prompts or room events)"
+                    reason = if (RuleEvaluator.isInAppPromptHost(cleanDomain)) {
+                        "In-app popup / overlay prompt signaling endpoint"
+                    } else {
+                        "Push/control signaling endpoint (can deliver overlay prompts or room events)"
+                    }
                 )
             }
             if (RuleEvaluator.isLocationEndpointHost(cleanDomain)) {
@@ -124,6 +128,17 @@ object DiscoveryScannerEngine {
                     reason = "Behavioral tracker or telemetry host detected"
                 )
             }
+        }
+
+        if (destPort in RuleEvaluator.PUSH_SIGNALING_PORTS) {
+            return DiscoveryHit(
+                packageName = packageName,
+                appName = appName,
+                hostOrIp = "$hostOrIp:$destPort",
+                category = DiscoveryCategory.PUSH_CONTROL,
+                modeSeen = modeSeen,
+                reason = "Persistent push/MQTT signaling port $destPort observed (FCM/MiPush/Broker)"
+            )
         }
 
         if (RuleEvaluator.isIpSharingHostOrPort("", protocolNumber, destPort)) {

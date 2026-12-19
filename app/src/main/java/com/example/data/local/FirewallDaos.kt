@@ -146,6 +146,15 @@ interface AppRuleDao {
     @Query("UPDATE app_rules SET blockLocationSharing = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun setBlockLocationSharing(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE app_rules SET blockPushForeground = :fg, blockPushBackground = :bg, blockPushInApp = :inApp, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setPushControls(packageName: String, fg: Boolean, bg: Boolean, inApp: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockOverlayTriggers = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockOverlayTriggers(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET streamMediaOnlyMode = :enabled, streamHoldEnabled = CASE WHEN :enabled = 1 THEN 1 ELSE streamHoldEnabled END, isLivestreamSafe = CASE WHEN :enabled = 1 THEN 1 ELSE isLivestreamSafe END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setStreamMediaOnlyMode(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE app_rules SET applyRules = 1, lastUpdatedMs = :now WHERE applyRules = 0 AND packageName != :selfPackage")
     suspend fun applyRulesToAllBypassed(selfPackage: String, now: Long = System.currentTimeMillis())
 }

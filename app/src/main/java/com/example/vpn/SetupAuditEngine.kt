@@ -11,6 +11,7 @@ import com.example.data.model.SetupFixAction
 import com.example.data.model.SetupFlawCategory
 import com.example.data.model.SetupFlawItem
 import com.example.data.model.SetupFlawSeverity
+import com.example.data.model.SetupSecurityScore
 import com.example.ui.PermissionReadinessState
 
 /**
@@ -205,7 +206,7 @@ object SetupAuditEngine {
         }
 
         // 6. Livestream vs Kill-Switch Conflicts
-        val streamAppsWithoutHold = appRules.filter { it.isLivestreamSafe && !it.streamHoldEnabled }
+        val streamAppsWithoutHold = appRules.filter { it.isLivestreamSafe && !it.streamHoldEnabled && !it.streamMediaOnlyMode }
         if (streamAppsWithoutHold.isNotEmpty()) {
             flaws.add(
                 SetupFlawItem(
@@ -234,6 +235,47 @@ object SetupAuditEngine {
                     fixLabel = "Preserve Streams",
                     action = SetupFixAction.FIX_STREAM_LOCKDOWN_CONFLICT,
                     isAutoFixable = true
+                )
+            )
+        }
+
+        // 6b. Push Messaging & Livestream Overlay Permission Exposure
+        if (!prefs.blockPushGlobal) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "push_messaging_open",
+                    title = "Global push messaging blocker is OFF",
+                    severity = SetupFlawSeverity.TIP,
+                    category = SetupFlawCategory.PROTECTION,
+                    explanation = "Apps can receive background push/MQTT notifications and in-app popup triggers (FCM, OneSignal, MiPush, JPush, Braze) unless blocked per-app or globally.",
+                    howToFix = "Enable Global Push Blocker or set per-app FG/BG/In-App push blocks in App Matrix.",
+                    fixLabel = "Block Push Globally",
+                    action = SetupFixAction.ENABLE_GLOBAL_PUSH_BLOCK,
+                    isAutoFixable = true
+                )
+            )
+        }
+
+        val streamPackages = appRules.filter { it.isLivestreamSafe || it.streamHoldEnabled || it.streamMediaOnlyMode }
+            .mapTo(HashSet()) { it.packageName }
+        val streamOverlayProfile = permissionProfiles.firstOrNull { profile ->
+            profile.packageName in streamPackages && profile.entries.any {
+                it.permissionName == android.Manifest.permission.SYSTEM_ALERT_WINDOW && it.isOsGranted
+            }
+        }
+        if (streamOverlayProfile != null) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "livestream_overlay_active",
+                    title = "${streamOverlayProfile.appName} holds Draw Over Apps permission",
+                    severity = SetupFlawSeverity.WARNING,
+                    category = SetupFlawCategory.LIVESTREAM,
+                    explanation = "Overlay permission lets a livestream app render floating popups/lock screens over other content. Non-root Android cannot strip this automatically.",
+                    howToFix = "Open Android's Overlay Settings for ${streamOverlayProfile.appName} and toggle 'Allow display over other apps' OFF.",
+                    fixLabel = "Disable Overlay",
+                    action = SetupFixAction.DISABLE_STREAM_OVERLAY_PERM,
+                    isAutoFixable = false,
+                    targetPackage = streamOverlayProfile.packageName
                 )
             )
         }
@@ -453,8 +495,30 @@ object SetupAuditEngine {
             )
         }
 
-        // Verify strictly zero-log DoH suggestion helper referenced
         return flaws.sortedWith(compareBy<SetupFlawItem> { it.severity.rank }.thenBy { it.category.ordinal })
+    }
+
+    fun computeSecurityScore(flaws: List<SetupFlawItem>): SetupSecurityScore {
+        val critical = flaws.count { it.severity == SetupFlawSeverity.CRITICAL }
+        val warning = flaws.count { it.severity == SetupFlawSeverity.WARNING }
+        val tip = flaws.count { it.severity == SetupFlawSeverity.TIP }
+        val penalty = (critical * 12) + (warning * 5) + (tip * 2)
+        val rawScore = (100 - penalty).coerceIn(0, 100)
+        val grade = when {
+            rawScore >= 95 -> "A+"
+            rawScore >= 85 -> "A"
+            rawScore >= 72 -> "B"
+            rawScore >= 55 -> "C"
+            else -> "D"
+        }
+        return SetupSecurityScore(
+            score = rawScore,
+            maxScore = 100,
+            criticalCount = critical,
+            warningCount = warning,
+            tipCount = tip,
+            gradeLabel = grade
+        )
     }
 
     fun recommendedZeroLogDoh(): DohProvider = DohProvider.MULLVAD_ADBLOCK

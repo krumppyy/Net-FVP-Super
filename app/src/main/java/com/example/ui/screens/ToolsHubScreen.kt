@@ -63,6 +63,7 @@ import com.example.data.local.AppRuleEntity
 import com.example.data.local.SecureNoteEntity
 import com.example.data.local.VaultCredentialEntity
 import com.example.data.model.AppPermissionProfile
+import com.example.data.model.PermissionBulkPreset
 import com.example.data.model.AppStorageUsageInfo
 import com.example.data.model.AvCloudSyncResult
 import com.example.data.model.AvScanReport
@@ -165,7 +166,8 @@ fun ToolsHubScreen(
     onRefreshSetupAudit: () -> Unit = {},
     onApplySetupFlawFix: (SetupFlawItem) -> Unit = {},
     onApplyAllSafeSetupFixes: () -> Unit = {},
-    onOpenLocationSettings: () -> Unit = {}
+    onOpenLocationSettings: () -> Unit = {},
+    onApplyPermissionPresetBulk: (List<AppPermissionProfile>, PermissionBulkPreset, String) -> Unit = { _, _, _ -> }
 ) {
     var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 7)) }
 
@@ -363,7 +365,8 @@ fun ToolsHubScreen(
                 onOpenOsAppPermissions = onOpenOsAppPermissions,
                 onQuickBlockNet = onQuickBlockNet,
                 onToggleAppLock = onSetAppLocked,
-                onCopyAdbScript = onCopyAdbPermissionScript
+                onCopyAdbScript = onCopyAdbPermissionScript,
+                onApplyPresetBulk = onApplyPermissionPresetBulk
             )
             else -> SetupAdvisorSubScreen(
                 flaws = setupFlaws,

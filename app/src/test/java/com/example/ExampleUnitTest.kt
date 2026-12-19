@@ -1733,6 +1733,280 @@ class ExampleUnitTest {
         assertTrue(flawIds.contains("permission_drift"))
         assertEquals(DohProvider.MULLVAD_ADBLOCK, com.example.vpn.SetupAuditEngine.recommendedZeroLogDoh())
     }
+
+    @Test
+    fun v7_pushBlocker_streamMediaOnly_permAll_and_securityScore() {
+        val evaluator = RuleEvaluator()
+        val wifiFgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            foregroundPackage = "com.test.pushapp"
+        )
+        val wifiBgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            foregroundPackage = "com.android.launcher"
+        )
+        fun tcpPacket(domain: String, destPort: Int, proto: Int = 6, destIp: String = "93.184.216.34") = ParsedPacket(
+            ipVersion = 4,
+            protocolNumber = proto,
+            protocolName = if (proto == 17) "UDP" else "TCP",
+            sourceIp = "10.215.173.1",
+            destIp = destIp,
+            sourcePort = 52001,
+            destPort = destPort,
+            headerLength = 20,
+            payloadOffset = 40,
+            payloadLength = 32,
+            totalLength = 72,
+            dnsQueryDomain = domain
+        )
+
+        // 1. Per-app FG push blocker blocks FCM & port 5228 in FG, allows in BG when BG push toggle is OFF
+        val fgPushRule = AppRuleEntity(
+            packageName = "com.test.pushapp",
+            uid = 10401,
+            appName = "Push Test",
+            isSystemApp = false,
+            blockPushForeground = true,
+            blockPushBackground = false,
+            blockPushInApp = false,
+            blockOverlayTriggers = false
+        )
+        val basePrefs = FirewallPreferences(
+            adBlockerGlobalEnabled = false,
+            blockPushGlobal = false,
+            blockPushMqttPorts = true,
+            blockOverlaySignalingGlobal = false
+        )
+        val fgFcmEval = evaluator.evaluatePacket(
+            uid = 10401,
+            rule = fgPushRule,
+            packet = tcpPacket("fcm.googleapis.com", 443),
+            prefs = basePrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PUSH_BLOCKED, fgFcmEval.decision)
+
+        val fgPort5228Eval = evaluator.evaluatePacket(
+            uid = 10401,
+            rule = fgPushRule,
+            packet = tcpPacket("", 5228),
+            prefs = basePrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PUSH_BLOCKED, fgPort5228Eval.decision)
+
+        val bgFcmAllowed = evaluator.evaluatePacket(
+            uid = 10401,
+            rule = fgPushRule,
+            packet = tcpPacket("fcm.googleapis.com", 443),
+            prefs = basePrefs,
+            net = wifiBgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, bgFcmAllowed.decision)
+
+        // 2. Per-app BG push blocker blocks OneSignal & MQTT port 1883 in BG
+        val bgPushRule = fgPushRule.copy(blockPushForeground = false, blockPushBackground = true)
+        val bgOneSignalEval = evaluator.evaluatePacket(
+            uid = 10401,
+            rule = bgPushRule,
+            packet = tcpPacket("api.onesignal.com", 443),
+            prefs = basePrefs,
+            net = wifiBgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PUSH_BLOCKED, bgOneSignalEval.decision)
+
+        val bgMqttEval = evaluator.evaluatePacket(
+            uid = 10401,
+            rule = bgPushRule,
+            packet = tcpPacket("", 1883),
+            prefs = basePrefs,
+            net = wifiBgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PUSH_BLOCKED, bgMqttEval.decision)
+
+        // 3. Per-app In-App prompt & overlay trigger blockers
+        val inAppRule = fgPushRule.copy(blockPushForeground = false, blockPushInApp = true, blockOverlayTriggers = true)
+        val fiamEval = evaluator.evaluatePacket(
+            uid = 10401,
+            rule = inAppRule,
+            packet = tcpPacket("firebaseinappmessaging.googleapis.com", 443),
+            prefs = basePrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PUSH_BLOCKED, fiamEval.decision)
+
+        val popupOverlayEval = evaluator.evaluatePacket(
+            uid = 10401,
+            rule = inAppRule,
+            packet = tcpPacket("popup.bigo.tv", 443),
+            prefs = basePrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.PUSH_BLOCKED, popupOverlayEval.decision)
+
+        // 4. streamMediaOnlyMode pins media socket across Lockdown while blocking push, overlay, and telemetry
+        val mediaOnlyRule = AppRuleEntity(
+            packageName = "sg.bigo.live",
+            uid = 10402,
+            appName = "Bigo Live",
+            isSystemApp = false,
+            isLivestreamSafe = true,
+            streamMediaOnlyMode = true
+        )
+        val lockdownStreamPrefs = basePrefs.copy(
+            isLockdownMode = true,
+            streamHoldPreserveMediaOnKillSwitch = true,
+            streamBlockPushAndTelemetry = true
+        )
+        val bigoNet = wifiFgNet.copy(foregroundPackage = "sg.bigo.live")
+        assertEquals(
+            PacketDecision.ALLOWED,
+            evaluator.evaluatePacket(10402, mediaOnlyRule, tcpPacket("live-media.bigo.tv", 443), lockdownStreamPrefs, bigoNet, emptyList(), emptyList()).decision
+        )
+        assertEquals(
+            PacketDecision.PUSH_BLOCKED,
+            evaluator.evaluatePacket(10402, mediaOnlyRule, tcpPacket("push.bigo.tv", 443), lockdownStreamPrefs, bigoNet, emptyList(), emptyList()).decision
+        )
+        assertEquals(
+            PacketDecision.PUSH_BLOCKED,
+            evaluator.evaluatePacket(10402, mediaOnlyRule, tcpPacket("popup.bigo.tv", 443), lockdownStreamPrefs, bigoNet, emptyList(), emptyList()).decision
+        )
+        assertEquals(
+            PacketDecision.BG_TRACKER_BLOCKED,
+            evaluator.evaluatePacket(10402, mediaOnlyRule, tcpPacket("log.bigo.tv", 443), lockdownStreamPrefs, bigoNet, emptyList(), emptyList()).decision
+        )
+
+        // 5. DiscoveryScannerEngine tags popup.bigo.tv and ports 5228/1883 as PUSH_CONTROL
+        assertEquals(
+            com.example.data.model.DiscoveryCategory.PUSH_CONTROL,
+            com.example.vpn.DiscoveryScannerEngine.classifyObservation("sg.bigo.live", "Bigo Live", "popup.bigo.tv", "1.2.3.4", 6, 443, PacketDecision.ALLOWED, "OPEN")?.category
+        )
+        assertEquals(
+            com.example.data.model.DiscoveryCategory.PUSH_CONTROL,
+            com.example.vpn.DiscoveryScannerEngine.classifyObservation("com.chat.app", "Chat", "", "1.2.3.5", 6, 5228, PacketDecision.ALLOWED, "OPEN")?.category
+        )
+        assertEquals(
+            com.example.data.model.DiscoveryCategory.PUSH_CONTROL,
+            com.example.vpn.DiscoveryScannerEngine.classifyObservation("com.chat.app", "Chat", "", "1.2.3.6", 6, 1883, PacketDecision.ALLOWED, "OPEN")?.category
+        )
+
+        // 6. AppPermissionsEngine.buildAdbRevokeScript emits pm revoke + appops POST_NOTIFICATION and skips Core OS
+        val notifEntry = com.example.data.model.AppPermissionEntry(
+            permissionName = "android.permission.POST_NOTIFICATIONS",
+            shortLabel = "Post Notifications",
+            description = "Alerts",
+            domain = com.example.data.model.PermissionDomain.SPECIAL_ELEVATED,
+            isOsGranted = true,
+            userAllowed = false,
+            isDangerousOrSpecial = true,
+            isSpecialAppOp = false
+        )
+        val userNotifProfile = com.example.data.model.AppPermissionProfile(
+            packageName = "com.example.noisy",
+            appName = "Noisy App",
+            isSystemApp = false,
+            isCriticalCoreOs = false,
+            installerLabel = "Store",
+            isSideloaded = false,
+            isNetworkBlocked = false,
+            isAppLocked = false,
+            privacyRiskScore = 20,
+            entries = listOf(notifEntry)
+        )
+        val coreOsProfile = userNotifProfile.copy(
+            packageName = "com.android.systemui",
+            appName = "System UI",
+            isSystemApp = true,
+            isCriticalCoreOs = true
+        )
+        val adbScript = com.example.tools.AppPermissionsEngine.buildAdbRevokeScript(listOf(userNotifProfile, coreOsProfile))
+        assertTrue(adbScript.contains("adb shell pm revoke com.example.noisy android.permission.POST_NOTIFICATIONS"))
+        assertTrue(adbScript.contains("adb shell appops set com.example.noisy POST_NOTIFICATION ignore"))
+        assertFalse(adbScript.any { it.contains("com.android.systemui") })
+
+        // 7. SetupAuditEngine emits push_messaging_open & livestream_overlay_active and scores accurately
+        val overlayProfile = com.example.data.model.AppPermissionProfile(
+            packageName = "sg.bigo.live",
+            appName = "Bigo Live",
+            isSystemApp = false,
+            isCriticalCoreOs = false,
+            installerLabel = "Store",
+            isSideloaded = false,
+            isNetworkBlocked = false,
+            isAppLocked = false,
+            privacyRiskScore = 40,
+            entries = listOf(
+                com.example.data.model.AppPermissionEntry(
+                    permissionName = android.Manifest.permission.SYSTEM_ALERT_WINDOW,
+                    shortLabel = "Draw Over Apps",
+                    description = "Overlay",
+                    domain = com.example.data.model.PermissionDomain.SPECIAL_ELEVATED,
+                    isOsGranted = true,
+                    userAllowed = true,
+                    isDangerousOrSpecial = true,
+                    isSpecialAppOp = true
+                )
+            )
+        )
+        val flaws = com.example.vpn.SetupAuditEngine.analyze(
+            isVpnRunning = true,
+            prefs = basePrefs.copy(
+                vpnStrictZeroLogMode = true,
+                dohEnabled = true,
+                dohProvider = DohProvider.MULLVAD_ADBLOCK,
+                allowPlaintextDnsFallback = false,
+                disableSystemPtrLookups = true,
+                blockIpSharingGlobal = true,
+                blockLocationEndpointsGlobal = true,
+                ipv6LeakProtection = true,
+                blockQuicUdp443 = true,
+                blockStunWebRtcLeaks = true,
+                backgroundDiscoveryScanEnabled = true,
+                preventAutoDisconnect = true,
+                autoReconnectOnRevoke = true,
+                pinVaultEnabled = true,
+                pinHash = "sha256_configured_hash"
+            ),
+            net = wifiFgNet,
+            audit = com.example.data.model.DeviceSecurityAuditReport(),
+            readiness = com.example.ui.PermissionReadinessState(
+                hasPhoneState = true,
+                hasNotifications = true,
+                hasUsageAccess = true,
+                isBatteryUnrestricted = true
+            ),
+            appRules = listOf(mediaOnlyRule),
+            permissionProfiles = listOf(overlayProfile),
+            antiDisconnectKillers = emptyList()
+        )
+        val ids = flaws.map { it.id }.toSet()
+        assertTrue(ids.contains("push_messaging_open"))
+        assertTrue(ids.contains("livestream_overlay_active"))
+
+        val score = com.example.vpn.SetupAuditEngine.computeSecurityScore(flaws)
+        val expectedPenalty = score.criticalCount * 12 + score.warningCount * 5 + score.tipCount * 2
+        assertEquals((100 - expectedPenalty).coerceIn(0, 100), score.score)
+        assertEquals(1, score.warningCount)
+        assertEquals(1, score.tipCount)
+        assertEquals(0, score.criticalCount)
+        assertEquals(93, score.score)
+        assertEquals("A", score.gradeLabel)
+    }
 }
+
 
 

@@ -160,6 +160,9 @@ class PreferencesRepository(private val context: Context) {
         val LOCKDOWN_ESSENTIAL_DEFAULT = booleanPreferencesKey("lockdown_essential_default")
         val ISOLATION_SESSION_ACTIVE = booleanPreferencesKey("isolation_session_active")
         val ISOLATION_BLOCK_IP_LOC = booleanPreferencesKey("isolation_block_ip_loc")
+        val BLOCK_PUSH_GLOBAL = booleanPreferencesKey("block_push_global")
+        val BLOCK_PUSH_MQTT_PORTS = booleanPreferencesKey("block_push_mqtt_ports")
+        val BLOCK_OVERLAY_SIGNALING_GLOBAL = booleanPreferencesKey("block_overlay_signaling_global")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -291,7 +294,10 @@ class PreferencesRepository(private val context: Context) {
         streamBlockPushAndTelemetry = prefs[Keys.STREAM_BLOCK_PUSH_TELEMETRY] ?: true,
         lockdownEssentialOnlyDefault = prefs[Keys.LOCKDOWN_ESSENTIAL_DEFAULT] ?: true,
         isolationSessionActive = prefs[Keys.ISOLATION_SESSION_ACTIVE] ?: false,
-        isolationBlockIpAndLocation = prefs[Keys.ISOLATION_BLOCK_IP_LOC] ?: true
+        isolationBlockIpAndLocation = prefs[Keys.ISOLATION_BLOCK_IP_LOC] ?: true,
+        blockPushGlobal = prefs[Keys.BLOCK_PUSH_GLOBAL] ?: false,
+        blockPushMqttPorts = prefs[Keys.BLOCK_PUSH_MQTT_PORTS] ?: true,
+        blockOverlaySignalingGlobal = prefs[Keys.BLOCK_OVERLAY_SIGNALING_GLOBAL] ?: false
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -418,6 +424,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LOCKDOWN_ESSENTIAL_DEFAULT] = updated.lockdownEssentialOnlyDefault
             prefs[Keys.ISOLATION_SESSION_ACTIVE] = updated.isolationSessionActive
             prefs[Keys.ISOLATION_BLOCK_IP_LOC] = updated.isolationBlockIpAndLocation
+            prefs[Keys.BLOCK_PUSH_GLOBAL] = updated.blockPushGlobal
+            prefs[Keys.BLOCK_PUSH_MQTT_PORTS] = updated.blockPushMqttPorts
+            prefs[Keys.BLOCK_OVERLAY_SIGNALING_GLOBAL] = updated.blockOverlaySignalingGlobal
         }
     }
 

@@ -84,6 +84,19 @@ object AppPermissionsEngine {
         Manifest.permission.ACCESS_WIFI_STATE to PermMeta("Wi-Fi SSID / Info", "Read Wi-Fi router & link metadata", PermissionDomain.NETWORK_IDENTITY, false, riskWeight = 4)
     )
 
+    private val VPN_ENFORCEABLE_PERMS: Set<String> = setOf(
+        Manifest.permission.INTERNET,
+        Manifest.permission.ACCESS_NETWORK_STATE,
+        Manifest.permission.ACCESS_WIFI_STATE,
+        Manifest.permission.ACCESS_FINE_LOCATION,
+        Manifest.permission.ACCESS_COARSE_LOCATION,
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.NEARBY_WIFI_DEVICES",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.POST_NOTIFICATIONS",
+        Manifest.permission.SYSTEM_ALERT_WINDOW
+    )
+
     private val CRITICAL_CORE_OS_PREFIXES = listOf(
         "com.android.systemui",
         "com.android.phone",
@@ -133,7 +146,7 @@ object AppPermissionsEngine {
                 val grantedByFlag = i < reqFlags.size && (reqFlags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
                 val known = KNOWN_PERMS[permName]
 
-                val meta = known ?: resolveFallbackDangerousMeta(pm, permName) ?: continue
+                val meta = known ?: resolveFallbackMeta(pm, permName)
                 val savedPolicy = policyMap["$pkg|$permName"]
                 val userAllowed = savedPolicy?.userAllowed ?: grantedByFlag
 
@@ -146,7 +159,8 @@ object AppPermissionsEngine {
                         isOsGranted = grantedByFlag,
                         userAllowed = userAllowed,
                         isDangerousOrSpecial = meta.isDangerousOrSpecial,
-                        isSpecialAppOp = meta.isSpecialAppOp
+                        isSpecialAppOp = meta.isSpecialAppOp,
+                        isVpnEnforceable = permName in VPN_ENFORCEABLE_PERMS
                     )
                 )
             }
@@ -209,28 +223,47 @@ object AppPermissionsEngine {
         return score.coerceIn(0, 100)
     }
 
-    private fun resolveFallbackDangerousMeta(pm: PackageManager, permName: String): PermMeta? {
-        if (!permName.startsWith("android.permission.")) return null
-        val info = runCatching { pm.getPermissionInfo(permName, 0) }.getOrNull() ?: return null
-        val prot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.protection
+    private fun resolveFallbackMeta(pm: PackageManager, permName: String): PermMeta {
+        val info = runCatching { pm.getPermissionInfo(permName, 0) }.getOrNull()
+        val prot = if (info != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.protection
+            } else {
+                @Suppress("DEPRECATION")
+                info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE
+            }
         } else {
-            @Suppress("DEPRECATION")
-            info.protectionLevel and PermissionInfo.PROTECTION_MASK_BASE
+            PermissionInfo.PROTECTION_NORMAL
         }
-        if (prot != PermissionInfo.PROTECTION_DANGEROUS) return null
-        val cleanName = permName.removePrefix("android.permission.")
+        val isDangerous = prot == PermissionInfo.PROTECTION_DANGEROUS
+        val cleanName = permName.substringAfterLast('.')
             .lowercase()
             .split('_')
+            .filter { it.isNotBlank() }
             .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+            .ifBlank { permName }
         return PermMeta(
             shortLabel = cleanName,
-            description = "Runtime permission ($permName)",
-            domain = PermissionDomain.SPECIAL_ELEVATED,
-            isDangerousOrSpecial = true,
-            riskWeight = 10
+            description = if (isDangerous) "Runtime permission ($permName)" else "Declared permission ($permName)",
+            domain = if (isDangerous) PermissionDomain.SPECIAL_ELEVATED else PermissionDomain.NETWORK_IDENTITY,
+            isDangerousOrSpecial = isDangerous,
+            riskWeight = if (isDangerous) 10 else 0
         )
     }
+
+    fun hasOverlayPermissionGranted(context: Context, packageName: String): Boolean = runCatching {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+        }
+        val req = info.requestedPermissions ?: return@runCatching false
+        val flags = info.requestedPermissionsFlags ?: return@runCatching false
+        val idx = req.indexOf(Manifest.permission.SYSTEM_ALERT_WINDOW)
+        idx >= 0 && idx < flags.size && (flags[idx] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+    }.getOrDefault(false)
 
     fun openAppPermissionSettings(context: Context, packageName: String, forOverlay: Boolean = false): Boolean {
         val intent = if (forOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -277,12 +310,15 @@ object AppPermissionsEngine {
                         if (opName != null) {
                             cmds.add("adb shell appops set ${app.packageName} $opName deny")
                         }
-                    } else {
+                    } else if (entry.isDangerousOrSpecial) {
                         cmds.add("adb shell pm revoke ${app.packageName} ${entry.permissionName}")
+                        if (entry.permissionName == "android.permission.POST_NOTIFICATIONS") {
+                            cmds.add("adb shell appops set ${app.packageName} POST_NOTIFICATION ignore")
+                        }
                     }
                 }
             }
         }
-        return cmds
+        return cmds.distinct()
     }
 }

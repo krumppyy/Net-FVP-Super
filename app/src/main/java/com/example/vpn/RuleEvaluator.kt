@@ -55,7 +55,7 @@ class RuleEvaluator {
     ): Pair<Boolean, String> {
         val execState = resolveExecutionState(rule.packageName, net)
 
-        val isStreamHoldActive = (rule.streamHoldEnabled || (prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe)) &&
+        val isStreamHoldActive = (rule.streamHoldEnabled || rule.streamMediaOnlyMode || (prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe)) &&
             prefs.streamHoldPreserveMediaOnKillSwitch
 
         // 1. Lockdown Kill-Switch (Stream-Hold apps survive Kill-Switch toggling automatically!)
@@ -202,14 +202,15 @@ class RuleEvaluator {
 
         val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
         val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
-        val isStreamHoldActive = (rule?.streamHoldEnabled == true || isStreamSafe) &&
+        val isStreamMediaOnly = rule?.streamMediaOnlyMode == true
+        val isStreamHoldActive = (rule?.streamHoldEnabled == true || isStreamMediaOnly || isStreamSafe) &&
             prefs.streamHoldPreserveMediaOnKillSwitch
         val isEssentialOnlyInLockdown = prefs.isLockdownMode &&
             rule?.bypassLockdown == true &&
             rule.lockdownEssentialOnly
 
         // 1. Zero-Compromise Lockdown Kill-Switch
-        // Stream-Hold apps stay alive on their stream media/core plane even if Kill-Switch is toggled ON/OFF.
+        // Stream-Hold / Media-Only apps stay alive on their stream media/core plane even if Kill-Switch is toggled ON/OFF.
         // Essential-Only Lockdown apps stay usable with only necessary connections (ads/trackers/LAN/IP/loc stripped below).
         if (prefs.isLockdownMode) {
             if (!isStreamHoldActive && rule?.bypassLockdown != true) {
@@ -235,6 +236,38 @@ class RuleEvaluator {
             }
         }
 
+        // 1-push. Per-App & Global Push Messaging / In-App Prompt / Overlay-Trigger Blocker (FG / BG / In-App)
+        // Runs BEFORE stream media pass-through so side-channel push/overlay prompts stay blocked even during Stream Hold!
+        val checkDomainForPush = inspectedDomain.ifBlank { reversePtrHost }
+        val isPushEndpoint = isPushControlHost(checkDomainForPush) ||
+            (prefs.blockPushMqttPorts && packet.destPort in PUSH_SIGNALING_PORTS)
+        val isInAppOverlayEndpoint = isInAppPromptHost(checkDomainForPush)
+        val pushBlockedForState = prefs.blockPushGlobal ||
+            (execState == AppExecutionState.FOREGROUND && rule?.blockPushForeground == true) ||
+            (execState != AppExecutionState.FOREGROUND && rule?.blockPushBackground == true) ||
+            (isStreamMediaOnly && prefs.streamBlockPushAndTelemetry)
+        val inAppBlocked = prefs.blockOverlaySignalingGlobal ||
+            rule?.blockPushInApp == true ||
+            rule?.blockOverlayTriggers == true ||
+            isStreamMediaOnly
+
+        if (isPushEndpoint && pushBlockedForState) {
+            return EvaluationResult(
+                decision = PacketDecision.PUSH_BLOCKED,
+                reason = "Push Messaging blocked (${execState.shortLabel}): ${checkDomainForPush.ifBlank { "port ${packet.destPort}" }}",
+                executionState = execState,
+                threatCategory = "PUSH_BLOCKED"
+            )
+        }
+        if (isInAppOverlayEndpoint && inAppBlocked) {
+            return EvaluationResult(
+                decision = PacketDecision.PUSH_BLOCKED,
+                reason = "In-app prompt / overlay trigger blocked: $checkDomainForPush",
+                executionState = execState,
+                threatCategory = "IN_APP_OVERLAY_BLOCKED"
+            )
+        }
+
         // 1-stream. Separate Livestream Telemetry / Analytics / Ad / Optional Push trackers BEFORE media pass-through!
         if (isStreamHoldActive && inspectedDomain.isNotBlank()) {
             if (isLivestreamTelemetryHost(inspectedDomain)) {
@@ -245,9 +278,9 @@ class RuleEvaluator {
                     threatCategory = "LIVESTREAM_TELEMETRY"
                 )
             }
-            if (prefs.streamBlockPushAndTelemetry && isPushControlHost(inspectedDomain)) {
+            if ((prefs.streamBlockPushAndTelemetry || isStreamMediaOnly) && isPushControlHost(inspectedDomain)) {
                 return EvaluationResult(
-                    decision = PacketDecision.BG_TRACKER_BLOCKED,
+                    decision = PacketDecision.PUSH_BLOCKED,
                     reason = "Stream Hold: Blocked push/overlay telemetry ($inspectedDomain) to protect active room",
                     executionState = execState,
                     threatCategory = "STREAM_PUSH_CONTROL"
@@ -1022,16 +1055,63 @@ class RuleEvaluator {
             "weblogger.zego.im"
         )
 
+        val PUSH_SIGNALING_PORTS = setOf(1883, 8883, 5228, 5229, 5230)
+
         val PUSH_CONTROL_DOMAINS = setOf(
             "push.bigo.tv",
             "fcm.googleapis.com",
             "firebaseinstallations.googleapis.com",
+            "mtalk.google.com",
             "api.onesignal.com",
             "onesignal.com",
             "push.jpush.cn",
+            "jpush.io",
             "api.push.apple.com",
             "sdk.pushy.me",
-            "push.getui.com"
+            "push.getui.com",
+            "sdk.open.talk.igexin.com",
+            "push-api.cloud.huawei.com",
+            "api.xmpush.xiaomi.com",
+            "register.xmpush.xiaomi.com",
+            "push.heytapmobi.com",
+            "push.vivo.com.cn",
+            "adm.amazon.com",
+            "device-messaging-na.amazon.com",
+            "device-api.urbanairship.com",
+            "combine.urbanairship.com",
+            "sdk.iad-01.braze.com",
+            "sdk.iad-03.braze.com",
+            "braze.com",
+            "api.clevertap.com",
+            "in1.clevertap-prod.com",
+            "api.moengage.com",
+            "sdk-01.moengage.com",
+            "api.leanplum.com",
+            "ws.batch.com",
+            "sockjs.pusher.com",
+            "realtime.ably.io",
+            "ps.pndsn.com",
+            "push.papaya.live",
+            "push.happs.tv"
+        )
+
+        val IN_APP_PROMPT_DOMAINS = setOf(
+            "firebaseinappmessaging.googleapis.com",
+            "inapp.onesignal.com",
+            "popup.bigo.tv",
+            "notice.bigo.tv",
+            "event.bigo.tv",
+            "inapp.braze.com",
+            "inapp.clevertap.com",
+            "inapp.moengage.com",
+            "api.appboy.com",
+            "api.intercom.io",
+            "widget.intercom.io",
+            "api.iterable.com",
+            "inapp.airship.com",
+            "api.pendo.io",
+            "sdk.userpilot.io",
+            "api.walkme.com"
         )
 
         val LIVESTREAM_MEDIA_HOST_HINTS = listOf(
@@ -1065,13 +1145,26 @@ class RuleEvaluator {
         fun isPushControlHost(domain: String): Boolean {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
+            if (d.startsWith("push.") || d.contains(".push.") || d.contains("xmpush") || d.contains("fcm.")) return true
             return PUSH_CONTROL_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        fun isInAppPromptHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (d.startsWith("inapp.") || d.contains("inappmessaging") || d.contains(".popup.") || d.startsWith("popup.")) return true
+            return IN_APP_PROMPT_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        fun isPushMessagingEndpoint(domain: String, destPort: Int): Boolean {
+            return destPort in PUSH_SIGNALING_PORTS || isPushControlHost(domain) || isInAppPromptHost(domain)
         }
 
         fun isLivestreamMediaHostOrPort(domain: String, destPort: Int): Boolean {
             if (destPort == 1935 || destPort in 4700..5000 || destPort in 8000..8009 || destPort == 16285) return true
             val d = domain.lowercase()
-            return d.isNotBlank() && !isLivestreamTelemetryHost(d) && LIVESTREAM_MEDIA_HOST_HINTS.any { d.contains(it) }
+            return d.isNotBlank() && !isLivestreamTelemetryHost(d) && !isPushControlHost(d) && !isInAppPromptHost(d) &&
+                LIVESTREAM_MEDIA_HOST_HINTS.any { d.contains(it) }
         }
     }
 }

@@ -56,6 +56,13 @@ data class AppRuleEntity(
     // Per-app IP sharing (STUN/TURN/WebRTC/IP-lookup) and live/precise location endpoint blocking
     val blockIpSharing: Boolean = false,
     val blockLocationSharing: Boolean = false,
+    // Per-app Push Messaging & In-App Overlay/Prompt blockers (FG / BG / In-App)
+    val blockPushForeground: Boolean = false,
+    val blockPushBackground: Boolean = false,
+    val blockPushInApp: Boolean = false,
+    val blockOverlayTriggers: Boolean = false,
+    // Livestream media-only hold: pins media stream sockets across toggles while blocking push/overlay/telemetry
+    val streamMediaOnlyMode: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,

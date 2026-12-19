@@ -209,7 +209,10 @@ fun AppsFirewallScreen(
     onSetLockdownEssentialOnly: (String, Boolean) -> Unit = { _, _ -> },
     onSetStreamHold: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockIpSharing: (String, Boolean) -> Unit = { _, _ -> },
-    onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> }
+    onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> },
+    onSetPushControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onSetBlockOverlayTriggers: (String, Boolean) -> Unit = { _, _ -> },
+    onSetStreamMediaOnlyMode: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val tactical = LocalTacticalColors.current
     val listState = rememberLazyListState()
@@ -937,7 +940,10 @@ fun AppsFirewallScreen(
             onSetLockdownEssentialOnly = onSetLockdownEssentialOnly,
             onSetStreamHold = onSetStreamHold,
             onSetBlockIpSharing = onSetBlockIpSharing,
-            onSetBlockLocationSharing = onSetBlockLocationSharing
+            onSetBlockLocationSharing = onSetBlockLocationSharing,
+            onSetPushControls = onSetPushControls,
+            onSetBlockOverlayTriggers = onSetBlockOverlayTriggers,
+            onSetStreamMediaOnlyMode = onSetStreamMediaOnlyMode
         )
     }
 }
@@ -1239,12 +1245,16 @@ private fun AppHeaderLine(
             Spacer(Modifier.width(4.dp))
             TinyTag("LD-E", tactical.safe)
         }
-        if (rule.streamHoldEnabled) {
+        if (rule.streamHoldEnabled || rule.streamMediaOnlyMode) {
             Spacer(Modifier.width(4.dp))
-            TinyTag("HOLD", tactical.cyanAccent)
+            TinyTag(if (rule.streamMediaOnlyMode) "MEDIA" else "HOLD", tactical.cyanAccent)
         } else if (rule.isLivestreamSafe) {
             Spacer(Modifier.width(4.dp))
             TinyTag("STREAM", tactical.cyanAccent)
+        }
+        if (rule.blockPushForeground || rule.blockPushBackground || rule.blockPushInApp) {
+            Spacer(Modifier.width(4.dp))
+            TinyTag("PUSH", tactical.trackerAccent)
         }
         if (rule.isSystemApp) {
             Spacer(Modifier.width(4.dp))

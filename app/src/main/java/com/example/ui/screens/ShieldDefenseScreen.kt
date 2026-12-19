@@ -409,6 +409,36 @@ fun ShieldDefenseScreen(
                                 rightHint = "Scanning trackers & changes continuously",
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(backgroundDiscoveryScanEnabled = it) } }
                             )
+                            ShieldSwitchRow(
+                                title = "Global Push Messaging Blocker",
+                                subtitle = "Blocks FCM, OneSignal, MiPush, JPush, HMS, Braze & CleverTap push channels globally (override per app in App Matrix)",
+                                checked = prefs.blockPushGlobal,
+                                leftLabel = "OPEN",
+                                rightLabel = "BLOCKED",
+                                leftHint = "Push allowed unless blocked per app",
+                                rightHint = "Push messaging blocked globally",
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockPushGlobal = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block Push / MQTT Ports (1883/8883/5228-5230)",
+                                subtitle = "Seals persistent broker sockets used by push & remote room-control daemons",
+                                checked = prefs.blockPushMqttPorts,
+                                leftLabel = "OPEN",
+                                rightLabel = "SEALED",
+                                leftHint = "MQTT/push ports allowed",
+                                rightHint = "MQTT/push ports blocked when push block is ON",
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockPushMqttPorts = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Global In-App Popup & Overlay Trigger Blocker",
+                                subtitle = "Blocks known in-app messaging, popup banner & overlay signaling domains",
+                                checked = prefs.blockOverlaySignalingGlobal,
+                                leftLabel = "OPEN",
+                                rightLabel = "BLOCKED",
+                                leftHint = "In-app prompt domains open",
+                                rightHint = "In-app prompt domains blocked globally",
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockOverlaySignalingGlobal = it) } }
+                            )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1142,17 +1172,22 @@ fun ShieldDefenseScreen(
                             )
                             if (antiDisconnectKillers.isNotEmpty()) {
                                 Text(
-                                    text = "Competing Killer / Optimizer Apps Detected (${antiDisconnectKillers.size}): ${antiDisconnectKillers.joinToString { it.second }}",
+                                    text = "System Power Managers / Competing VPNs Detected (${antiDisconnectKillers.size}): ${antiDisconnectKillers.joinToString { it.second }}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tactical.warning
                                 )
                             } else {
                                 Text(
-                                    text = "0 known aggressive task-killer apps interfering right now.",
+                                    text = "0 known aggressive task-killer or competing VPN apps detected right now.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tactical.safe
                                 )
                             }
+                            Text(
+                                text = "Strongest OS protection: Enable Android 'Always-On VPN' + 'Block connections without VPN' and set Battery to Unrestricted. Android forbids any non-root app from overriding user VPN revocations.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             OutlinedButton(onClick = onOpenAlwaysOnVpn, modifier = Modifier.fillMaxWidth()) {
                                 Text("Lock Always-On VPN in Android Settings")
                             }

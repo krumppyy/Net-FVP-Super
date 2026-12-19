@@ -655,6 +655,21 @@ class FirewallRepository(
         discoveredTrackerDao.clearAll()
     }
 
+    suspend fun setPushControls(packageName: String, fg: Boolean, bg: Boolean, inApp: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setPushControls(packageName, fg, bg, inApp)
+        }
+
+    suspend fun setBlockOverlayTriggers(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockOverlayTriggers(packageName, enabled)
+        }
+
+    suspend fun setStreamMediaOnlyMode(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setStreamMediaOnlyMode(packageName, enabled)
+        }
+
     suspend fun cutOffAllPermissionsForSingleApp(
         profile: com.example.data.model.AppPermissionProfile,
         lockFullInternet: Boolean = false
@@ -762,6 +777,108 @@ class FirewallRepository(
                     )
                 }
             )
+        }
+        policies.chunked(500).forEach { appPermissionPolicyDao.upsertAll(it) }
+        if (updatedRules.isNotEmpty()) {
+            appRuleDao.upsertRules(updatedRules)
+        }
+        affectedApps
+    }
+
+    suspend fun cutOffPermissionsWithPreset(
+        profiles: List<com.example.data.model.AppPermissionProfile>,
+        preset: com.example.data.model.PermissionBulkPreset
+    ): Int = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val policies = ArrayList<AppPermissionPolicyEntity>()
+        val existingRulesMap = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
+        val updatedRules = ArrayList<AppRuleEntity>()
+        var affectedApps = 0
+
+        for (profile in profiles) {
+            if (profile.isCriticalCoreOs) continue
+            val targets = when (preset) {
+                com.example.data.model.PermissionBulkPreset.ALL_SENSITIVE ->
+                    profile.entries.filter { it.isDangerousOrSpecial }
+                com.example.data.model.PermissionBulkPreset.TRACKERS_LOC_OVERLAY ->
+                    profile.entries.filter {
+                        it.domain == com.example.data.model.PermissionDomain.LOCATION ||
+                            it.domain == com.example.data.model.PermissionDomain.SENSORS_NEARBY ||
+                            it.permissionName == Manifest.permission.SYSTEM_ALERT_WINDOW
+                    }
+                com.example.data.model.PermissionBulkPreset.PUSH_AND_BG ->
+                    profile.entries.filter { it.permissionName == "android.permission.POST_NOTIFICATIONS" }
+                com.example.data.model.PermissionBulkPreset.FULL_LOCKDOWN ->
+                    profile.entries.filter { it.isDangerousOrSpecial || it.permissionName == Manifest.permission.INTERNET }
+            }
+            if (targets.isEmpty() && preset != com.example.data.model.PermissionBulkPreset.FULL_LOCKDOWN &&
+                preset != com.example.data.model.PermissionBulkPreset.PUSH_AND_BG
+            ) continue
+            affectedApps++
+            targets.forEach { entry ->
+                policies.add(
+                    AppPermissionPolicyEntity(
+                        packageName = profile.packageName,
+                        permissionName = entry.permissionName,
+                        userAllowed = false,
+                        enforcedNetworkCut = true,
+                        updatedAtMs = now
+                    )
+                )
+            }
+            val rule = existingRulesMap[profile.packageName] ?: continue
+            val nextRule = when (preset) {
+                com.example.data.model.PermissionBulkPreset.ALL_SENSITIVE -> rule.copy(
+                    allowBackground = false,
+                    allowScreenOff = false,
+                    allowLanNearby = false,
+                    blockBackgroundTrackers = true,
+                    applyRules = true,
+                    isCustomConfigured = true,
+                    lastUpdatedMs = now
+                )
+                com.example.data.model.PermissionBulkPreset.TRACKERS_LOC_OVERLAY -> rule.copy(
+                    blockLocationSharing = true,
+                    blockIpSharing = true,
+                    allowLanNearby = false,
+                    blockOverlayTriggers = true,
+                    blockBackgroundTrackers = true,
+                    applyRules = true,
+                    isCustomConfigured = true,
+                    lastUpdatedMs = now
+                )
+                com.example.data.model.PermissionBulkPreset.PUSH_AND_BG -> rule.copy(
+                    allowBackground = false,
+                    allowScreenOff = false,
+                    blockPushForeground = true,
+                    blockPushBackground = true,
+                    blockPushInApp = true,
+                    blockOverlayTriggers = true,
+                    blockBackgroundTrackers = true,
+                    applyRules = true,
+                    isCustomConfigured = true,
+                    lastUpdatedMs = now
+                )
+                com.example.data.model.PermissionBulkPreset.FULL_LOCKDOWN -> rule.copy(
+                    allowWifi = false,
+                    allowSim1 = false,
+                    allowSim2 = false,
+                    allowOtherNetwork = false,
+                    allowForeground = false,
+                    allowBackground = false,
+                    allowScreenOff = false,
+                    allowLanNearby = false,
+                    blockPushForeground = true,
+                    blockPushBackground = true,
+                    blockPushInApp = true,
+                    blockOverlayTriggers = true,
+                    blockBackgroundTrackers = true,
+                    applyRules = true,
+                    isCustomConfigured = true,
+                    lastUpdatedMs = now
+                )
+            }
+            updatedRules.add(nextRule)
         }
         policies.chunked(500).forEach { appPermissionPolicyDao.upsertAll(it) }
         if (updatedRules.isNotEmpty()) {

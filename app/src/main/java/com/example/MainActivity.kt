@@ -725,6 +725,9 @@ fun NetFvpSuperAppRoot(
                                     onSetStreamHold = { pkg, enabled -> viewModel.setStreamHold(pkg, enabled) },
                                     onSetBlockIpSharing = { pkg, enabled -> viewModel.setBlockIpSharing(pkg, enabled) },
                                     onSetBlockLocationSharing = { pkg, enabled -> viewModel.setBlockLocationSharing(pkg, enabled) },
+                                    onSetPushControls = { pkg, fg, bg, inApp -> viewModel.setPushControls(pkg, fg, bg, inApp) },
+                                    onSetBlockOverlayTriggers = { pkg, enabled -> viewModel.setBlockOverlayTriggers(pkg, enabled) },
+                                    onSetStreamMediaOnlyMode = { pkg, enabled -> viewModel.setStreamMediaOnlyMode(pkg, enabled) },
                                     onSetPaymentApp = { pkg, isPay -> viewModel.setAppPaymentApp(pkg, isPay) },
                                     onToggleAppIsolation = { pkg -> viewModel.toggleAppInIsolationBox(pkg) },
                                     onQuickBlockAllForApp = { rule ->
@@ -985,6 +988,9 @@ fun NetFvpSuperAppRoot(
                                     onCopyAdbPermissionScript = { targetProfiles ->
                                         viewModel.copyAdbCutoffScript(targetProfiles)
                                     },
+                                    onApplyPermissionPresetBulk = { targetProfiles, preset, scopeLbl ->
+                                        viewModel.cutOffPermissionsWithPreset(targetProfiles, preset, scopeLbl)
+                                    },
                                     setupFlaws = setupFlaws,
                                     onRefreshSetupAudit = { viewModel.refreshSetupAudit() },
                                     onApplyAllSafeSetupFixes = { viewModel.applyAllSafeSetupFixes() },
@@ -993,6 +999,7 @@ fun NetFvpSuperAppRoot(
                                         when (flaw.action) {
                                             SetupFixAction.START_VPN -> requestStartOrStopVpn()
                                             SetupFixAction.OPEN_ALWAYS_ON_VPN -> openAlwaysOnVpnSettings()
+                                            SetupFixAction.OPEN_ANTI_KILL_SETTINGS -> openAlwaysOnVpnSettings()
                                             SetupFixAction.OPEN_PRIVATE_DNS_SETTINGS -> openPrivateDnsSettings()
                                             SetupFixAction.OPEN_BATTERY_OPTIMIZATION -> openBatteryOptimizationSettings()
                                             SetupFixAction.OPEN_USAGE_ACCESS -> openUsageAccessSettings()
@@ -1000,6 +1007,11 @@ fun NetFvpSuperAppRoot(
                                             SetupFixAction.OPEN_PERMISSIONS_MANAGER -> openToolsAt(TOOLS_SUBTAB_PERMISSIONS)
                                             SetupFixAction.OPEN_APPS_MATRIX -> navigateTopLevel(ROUTE_APPS)
                                             SetupFixAction.OPEN_SETTINGS_VAULT -> navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                                            SetupFixAction.DISABLE_STREAM_OVERLAY_PERM -> {
+                                                val target = flaw.targetPackage
+                                                if (target != null) viewModel.openAppOsPermissions(target, true)
+                                                else openToolsAt(TOOLS_SUBTAB_PERMISSIONS)
+                                            }
                                             else -> viewModel.applySetupFlawFix(flaw)
                                         }
                                     }

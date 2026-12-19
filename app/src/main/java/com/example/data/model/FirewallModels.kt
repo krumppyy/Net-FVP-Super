@@ -266,7 +266,8 @@ enum class PacketDecision(val label: String) {
     ISOLATION_BLOCKED("ISOLATED"),
     IP_SHARING_BLOCKED("IP SHIELD"),
     LOCATION_BLOCKED("LOC SHIELD"),
-    ESSENTIAL_ONLY_BLOCKED("ESSENTIAL")
+    ESSENTIAL_ONLY_BLOCKED("ESSENTIAL"),
+    PUSH_BLOCKED("PUSH BLOCK")
 }
 
 enum class EndpointAction(val label: String) {
@@ -467,6 +468,10 @@ data class FirewallPreferences(
     val vpnStrictZeroLogMode: Boolean = false,
     val allowPlaintextDnsFallback: Boolean = false,
     val disableSystemPtrLookups: Boolean = true,
+    // Global Push Messaging & In-App Overlay Signaling Blockers
+    val blockPushGlobal: Boolean = false,
+    val blockPushMqttPorts: Boolean = true,
+    val blockOverlaySignalingGlobal: Boolean = false,
     // IP Sharing & Live/Precise Location Endpoint Blocking
     val blockIpSharingGlobal: Boolean = false,
     val blockLocationEndpointsGlobal: Boolean = false,
@@ -810,10 +815,18 @@ data class AppPermissionEntry(
     val isOsGranted: Boolean,
     val userAllowed: Boolean,
     val isDangerousOrSpecial: Boolean,
-    val isSpecialAppOp: Boolean
+    val isSpecialAppOp: Boolean,
+    val isVpnEnforceable: Boolean = false
 ) {
     val hasOsDrift: Boolean
         get() = isOsGranted && !userAllowed
+}
+
+enum class PermissionBulkPreset(val label: String, val description: String) {
+    ALL_SENSITIVE("All Sensitive", "Cut all dangerous & special permissions"),
+    TRACKERS_LOC_OVERLAY("Loc + Overlay", "Cut GPS/location, overlays & nearby scans"),
+    PUSH_AND_BG("Push & BG", "Cut notifications, background data & push"),
+    FULL_LOCKDOWN("Full Lockdown", "Cut sensitive permissions + block all internet")
 }
 
 data class AppPermissionProfile(
@@ -895,7 +908,10 @@ enum class SetupFixAction {
     OPEN_LOCATION_SETTINGS,
     OPEN_PERMISSIONS_MANAGER,
     OPEN_APPS_MATRIX,
-    OPEN_SETTINGS_VAULT
+    OPEN_SETTINGS_VAULT,
+    ENABLE_GLOBAL_PUSH_BLOCK,
+    DISABLE_STREAM_OVERLAY_PERM,
+    OPEN_ANTI_KILL_SETTINGS
 }
 
 data class SetupFlawItem(
@@ -909,5 +925,15 @@ data class SetupFlawItem(
     val action: SetupFixAction,
     val isAutoFixable: Boolean,
     val targetPackage: String? = null
+)
+
+data class SetupSecurityScore(
+    val score: Int = 100,
+    val maxScore: Int = 100,
+    val criticalCount: Int = 0,
+    val warningCount: Int = 0,
+    val tipCount: Int = 0,
+    val gradeLabel: String = "A+",
+    val nonRootCeilingNote: String = "Rootless Android caps OS-level toggles (revoking another app's permissions, disabling system Always-On UI, or stripping TLS commands inside a remote server's video socket)."
 )
 

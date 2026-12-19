@@ -512,6 +512,7 @@ private fun TrafficLogCard(
         PacketDecision.NEARBY_BLOCKED -> tactical.nearbyAccent
         PacketDecision.IP_SHARING_BLOCKED, PacketDecision.LOCATION_BLOCKED -> tactical.cyanAccent
         PacketDecision.ESSENTIAL_ONLY_BLOCKED -> tactical.warning
+        PacketDecision.PUSH_BLOCKED -> tactical.trackerAccent
         PacketDecision.RATE_LIMITED, PacketDecision.PORT_HARDENING_BLOCKED, PacketDecision.SCHEDULE_LOCKED -> tactical.warning
         else -> tactical.threat
     }
@@ -532,6 +533,7 @@ private fun TrafficLogCard(
         PacketDecision.IP_SHARING_BLOCKED -> "Blocked IP-sharing/STUN probe $destination from ${log.appName}."
         PacketDecision.LOCATION_BLOCKED -> "Blocked live/Geo-IP location endpoint $destination from ${log.appName}."
         PacketDecision.ESSENTIAL_ONLY_BLOCKED -> "Essential-Only Lockdown blocked non-essential endpoint $destination from ${log.appName}."
+        PacketDecision.PUSH_BLOCKED -> "Blocked push/in-app overlay signaling $destination from ${log.appName} $stateWord."
         else -> "Blocked ${log.appName} from contacting $destination $stateWord."
     }
 

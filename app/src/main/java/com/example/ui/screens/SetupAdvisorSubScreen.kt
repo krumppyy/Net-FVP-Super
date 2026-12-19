@@ -30,6 +30,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -44,10 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import com.example.data.model.SetupFlawCategory
 import com.example.data.model.SetupFlawItem
 import com.example.data.model.SetupFlawSeverity
 import com.example.ui.theme.LocalTacticalColors
+import com.example.vpn.SetupAuditEngine
 
 /**
  * Intelligent Setup Flaws Analyzer & Rectification Menu.
@@ -69,6 +72,7 @@ fun SetupAdvisorSubScreen(
     val warningCount = remember(flaws) { flaws.count { it.severity == SetupFlawSeverity.WARNING } }
     val tipCount = remember(flaws) { flaws.count { it.severity == SetupFlawSeverity.TIP } }
     val autoFixCount = remember(flaws) { flaws.count { it.isAutoFixable } }
+    val scoreInfo = remember(flaws) { SetupAuditEngine.computeSecurityScore(flaws) }
 
     val filtered = remember(flaws, selectedSeverity, selectedCategory) {
         flaws.filter { item ->
@@ -110,7 +114,7 @@ fun SetupAdvisorSubScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Setup Advisor & Flaw Inspector", style = MaterialTheme.typography.titleMedium)
+                            Text("Setup Advisor · Score ${scoreInfo.score}/100 (${scoreInfo.gradeLabel})", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 text = if (flaws.isEmpty()) {
                                     "Your current firewall, Zero-Log, leak, and anti-kill setup looks clean."
@@ -122,6 +126,23 @@ fun SetupAdvisorSubScreen(
                             )
                         }
                     }
+
+                    LinearProgressIndicator(
+                        progress = { scoreInfo.score / 100f },
+                        color = accent,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .testTag("advisor_security_score_bar")
+                    )
+
+                    Text(
+                        text = scoreInfo.nonRootCeilingNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.LruCache
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -861,6 +862,8 @@ class NetFvpVpnService : VpnService() {
                                         "LOCATION_BLOCK" -> "Live / Geo-IP Location Endpoint Blocked"
                                         "LIVESTREAM_TELEMETRY" -> "Livestream SDK Telemetry Blocked (Media Preserved)"
                                         "STREAM_PUSH_CONTROL" -> "Livestream Push/Control Telemetry Blocked"
+                                        "PUSH_BLOCKED" -> "Push Messaging Endpoint Blocked"
+                                        "IN_APP_OVERLAY_BLOCKED" -> "In-App Overlay / Prompt Trigger Blocked"
                                         "ISOLATION_TRACKER_AD" -> "Isolation Box Stripped Ad / Tracker"
                                         else -> "Firewall Threat Mitigated"
                                     },
@@ -1239,6 +1242,14 @@ class NetFvpVpnService : VpnService() {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val openVpnSettingsIntent = PendingIntent.getActivity(
+            this,
+            9108,
+            Intent(Settings.ACTION_VPN_SETTINGS).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val notif = NotificationCompat.Builder(this, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_tile_shield)
             .setContentTitle("ALERT: Firewall Interrupted / Revoked")
@@ -1248,6 +1259,7 @@ class NetFvpVpnService : VpnService() {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setContentIntent(openAppIntent)
             .addAction(0, "Re-Arm Shield", openAppIntent)
+            .addAction(0, "Lock Always-On VPN", openVpnSettingsIntent)
             .setAutoCancel(true)
             .build()
         runCatching {

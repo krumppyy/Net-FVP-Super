@@ -23,8 +23,10 @@ import com.example.data.local.VaultCredentialEntity
 import com.example.data.local.VaultCrypto
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.AppPermissionProfile
+import com.example.data.model.PermissionBulkPreset
 import com.example.data.model.SetupFixAction
 import com.example.data.model.SetupFlawItem
+import com.example.data.model.SetupSecurityScore
 import com.example.vpn.DiscoveryScannerEngine
 import com.example.vpn.SetupAuditEngine
 import com.example.data.model.AppStorageUsageInfo
@@ -950,11 +952,47 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                     prefsRepo.update { it.copy(backgroundDiscoveryScanEnabled = true) }
                     emitMessage("Background Discovery Scanner enabled")
                 }
+                SetupFixAction.ENABLE_GLOBAL_PUSH_BLOCK -> {
+                    prefsRepo.update { it.copy(blockPushGlobal = true, blockPushMqttPorts = true, blockOverlaySignalingGlobal = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Global Push & In-App Overlay Signaling Blocker enabled")
+                }
                 else -> Unit
             }
             refreshSetupAudit()
         }
     }
+
+    fun setPushControls(packageName: String, fg: Boolean, bg: Boolean, inApp: Boolean) {
+        viewModelScope.launch {
+            repository.setPushControls(packageName, fg, bg, inApp)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Updated Push blocker (FG:${if (fg) "BLK" else "ON"} · BG:${if (bg) "BLK" else "ON"} · In-App:${if (inApp) "BLK" else "ON"})")
+        }
+    }
+
+    fun setBlockOverlayTriggers(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockOverlayTriggers(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "In-app overlay trigger blocker ON" else "In-app overlay trigger blocker OFF")
+        }
+    }
+
+    fun setStreamMediaOnlyMode(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setStreamMediaOnlyMode(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage(
+                if (enabled) "Stream Media-Only Hold ON (push/overlay/telemetry blocked, media pinned)"
+                else "Stream Media-Only Hold OFF"
+            )
+        }
+    }
+
+    fun computeSetupSecurityScore(flaws: List<SetupFlawItem>): SetupSecurityScore =
+        SetupAuditEngine.computeSecurityScore(flaws)
 
     fun applyAllSafeSetupFixes() {
         val fixables = _setupFlaws.value.filter { it.isAutoFixable }
@@ -1072,6 +1110,21 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             FirewallRuntimeHub.reloadVpnRules(app)
             refreshPermissionProfiles()
             emitMessage("1-Click Cutoff sealed $affected app(s) in $scopeLabel")
+        }
+    }
+
+    fun cutOffPermissionsWithPreset(
+        profiles: List<AppPermissionProfile>,
+        preset: PermissionBulkPreset,
+        scopeLabel: String
+    ) {
+        viewModelScope.launch {
+            captureUndoSnapshot("${preset.label}: $scopeLabel")
+            val affected = repository.cutOffPermissionsWithPreset(profiles, preset)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshPermissionProfiles()
+            refreshSetupAudit()
+            emitMessage("${preset.label} applied to $affected app(s) in $scopeLabel")
         }
     }
 

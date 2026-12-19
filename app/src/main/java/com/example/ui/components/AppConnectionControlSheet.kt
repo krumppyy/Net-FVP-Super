@@ -144,7 +144,10 @@ fun AppFirewallInspectorSheet(
     onSetLockdownEssentialOnly: (String, Boolean) -> Unit = { _, _ -> },
     onSetStreamHold: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockIpSharing: (String, Boolean) -> Unit = { _, _ -> },
-    onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> }
+    onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> },
+    onSetPushControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onSetBlockOverlayTriggers: (String, Boolean) -> Unit = { _, _ -> },
+    onSetStreamMediaOnlyMode: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tactical = LocalTacticalColors.current
@@ -447,20 +450,93 @@ fun AppFirewallInspectorSheet(
                             rightStatusHint = "Live media HELD across Kill-Switch · Trackers blocked",
                             onToggle = { hold -> onSetStreamHold(rule.packageName, hold) }
                         )
-                        if (rule.streamHoldEnabled || rule.isLivestreamSafe) {
+                        TacticalSwitchRow(
+                            title = "Stream Media-Only Hold (Strict)",
+                            subtitle = "Pins media/core stream sockets across Kill-Switch/Night Guard while sealing push, overlay triggers, and telemetry.",
+                            isRightSelected = rule.streamMediaOnlyMode,
+                            leftLabel = "STANDARD",
+                            rightLabel = "MEDIA ONLY",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "Normal stream hold rules · Click for Media-Only mode",
+                            rightStatusHint = "Media-Only PINNED · Push, overlays & telemetry sealed",
+                            onToggle = { enabled -> onSetStreamMediaOnlyMode(rule.packageName, enabled) }
+                        )
+                        if (rule.streamHoldEnabled || rule.isLivestreamSafe || rule.streamMediaOnlyMode) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Non-root boundary: Net FVP blocks separate SDK telemetry, ad, and push/control domains without modifying the app APK. It cannot strip server-side encrypted TLS PIN-lock dialogs or in-app UI overlays sent inside the main media socket.",
+                                    text = "Non-root boundary: Net FVP blocks separate push, overlay-trigger, ad, and SDK telemetry channels without modifying the app APK. If the remote host/server closes the live room or sends an encrypted PIN/password lock inside the same TLS video socket, no Android VPN can keep receiving stopped video or bypass server auth.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(8.dp)
                                 )
                             }
                         }
+                        HorizontalDivider(color = tactical.cardBorder)
+                        Text(
+                            text = "PUSH MESSAGING & IN-APP OVERLAY BLOCKER",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        TacticalSwitchRow(
+                            title = "Block Push in Foreground (FG)",
+                            subtitle = "Blocks FCM, OneSignal, MiPush, JPush & MQTT push ports (1883/8883/5228-5230) while ${rule.appName} is open.",
+                            isRightSelected = rule.blockPushForeground,
+                            leftLabel = "ALLOW",
+                            rightLabel = "BLOCKED",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.threat,
+                            leftStatusHint = "FG push allowed · Click to block",
+                            rightStatusHint = "FG push BLOCKED for this app",
+                            onToggle = { blk ->
+                                onSetPushControls(rule.packageName, blk, rule.blockPushBackground, rule.blockPushInApp)
+                            }
+                        )
+                        TacticalSwitchRow(
+                            title = "Block Push in Background (BG)",
+                            subtitle = "Stops silent background wakeups, push pings & notification brokers when ${rule.appName} is minimized.",
+                            isRightSelected = rule.blockPushBackground,
+                            leftLabel = "ALLOW",
+                            rightLabel = "BLOCKED",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.threat,
+                            leftStatusHint = "BG push allowed · Click to block",
+                            rightStatusHint = "BG push BLOCKED for this app",
+                            onToggle = { blk ->
+                                onSetPushControls(rule.packageName, rule.blockPushForeground, blk, rule.blockPushInApp)
+                            }
+                        )
+                        TacticalSwitchRow(
+                            title = "Block In-App Push / Popups",
+                            subtitle = "Blocks Firebase In-App Messaging, Braze, CleverTap, MoEngage, Intercom & popup notice domains.",
+                            isRightSelected = rule.blockPushInApp,
+                            leftLabel = "ALLOW",
+                            rightLabel = "BLOCKED",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.threat,
+                            leftStatusHint = "In-app push prompts allowed",
+                            rightStatusHint = "In-app push prompts BLOCKED",
+                            onToggle = { blk ->
+                                onSetPushControls(rule.packageName, rule.blockPushForeground, rule.blockPushBackground, blk)
+                            }
+                        )
+                        TacticalSwitchRow(
+                            title = "Block Overlay Trigger Domains",
+                            subtitle = "Blocks known floating-popup, notice & remote overlay signaling endpoints for ${rule.appName}.",
+                            isRightSelected = rule.blockOverlayTriggers,
+                            leftLabel = "ALLOW",
+                            rightLabel = "BLOCKED",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.warning,
+                            leftStatusHint = "Overlay trigger endpoints open",
+                            rightStatusHint = "Overlay trigger endpoints BLOCKED",
+                            onToggle = { blk -> onSetBlockOverlayTriggers(rule.packageName, blk) }
+                        )
                         HorizontalDivider(color = tactical.cardBorder)
                         TacticalSwitchRow(
                             title = "Block IP Sharing (STUN / WebRTC / Geo-IP)",

@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppPermissionEntry
 import com.example.data.model.AppPermissionProfile
+import com.example.data.model.PermissionBulkPreset
 import com.example.data.model.PermissionDomain
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
@@ -118,7 +119,8 @@ fun PermissionsManagerSubScreen(
     onOpenOsAppPermissions: (String, Boolean) -> Unit,
     onQuickBlockNet: (String) -> Unit,
     onToggleAppLock: (String, Boolean) -> Unit,
-    onCopyAdbScript: (List<AppPermissionProfile>) -> List<String>
+    onCopyAdbScript: (List<AppPermissionProfile>) -> List<String>,
+    onApplyPresetBulk: (List<AppPermissionProfile>, PermissionBulkPreset, String) -> Unit = { _, _, _ -> }
 ) {
     val tactical = LocalTacticalColors.current
     var showSystemTab by remember { mutableStateOf(false) }
@@ -310,6 +312,25 @@ fun PermissionsManagerSubScreen(
                                 Icon(Icons.Filled.Shield, null, Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Cutoff ALL Apps", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PermissionBulkPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        val scopeName = if (showSystemTab) "System (Non-Core)" else "Installed"
+                                        onApplyPresetBulk(tabProfiles, preset, scopeName)
+                                    },
+                                    label = { Text("1-Tap: ${preset.label}", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("perms_preset_${preset.name.lowercase()}")
+                                )
                             }
                         }
 
@@ -812,6 +833,32 @@ private fun AppPermissionChecklistSheet(
 
             HorizontalDivider(color = tactical.cardBorder)
 
+            var showAllDeclaredPerms by remember(profile.packageName) { mutableStateOf(false) }
+            val visibleEntries = remember(profile.entries, showAllDeclaredPerms) {
+                if (showAllDeclaredPerms) profile.entries
+                else profile.entries.filter { it.isDangerousOrSpecial || it.isVpnEnforceable }
+                    .ifEmpty { profile.entries }
+            }
+            val hiddenNormalCount = (profile.entries.size - profile.entries.count { it.isDangerousOrSpecial || it.isVpnEnforceable }).coerceAtLeast(0)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !showAllDeclaredPerms,
+                    onClick = { showAllDeclaredPerms = false },
+                    label = { Text("Key (${profile.entries.size - hiddenNormalCount})", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = showAllDeclaredPerms,
+                    onClick = { showAllDeclaredPerms = true },
+                    label = { Text("All Permissions (${profile.entries.size})", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("perm_show_all_declared_chip")
+                )
+            }
+
             // Individual Checkable Permission List
             LazyColumn(
                 modifier = Modifier
@@ -819,7 +866,7 @@ private fun AppPermissionChecklistSheet(
                     .heightIn(min = 240.dp, max = 460.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(profile.entries, key = { it.permissionName }) { entry ->
+                items(visibleEntries, key = { it.permissionName }) { entry ->
                     PermissionCheckboxRow(
                         entry = entry,
                         isCriticalCoreOs = profile.isCriticalCoreOs,
@@ -905,6 +952,10 @@ private fun PermissionCheckboxRow(
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
+                    TagBadge(
+                        text = if (entry.isVpnEnforceable) "VPN" else "OS LINK",
+                        color = if (entry.isVpnEnforceable) tactical.cyanAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 Text(
                     text = entry.description,
@@ -914,10 +965,10 @@ private fun PermissionCheckboxRow(
                 if (entry.hasOsDrift) {
                     TextButton(
                         onClick = onOpenOsRevoke,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                        modifier = Modifier.height(28.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Filled.Settings, null, Modifier.size(13.dp))
+                        Icon(Icons.Filled.Settings, null, Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Revoke in Android OS Settings", style = MaterialTheme.typography.labelSmall)
                     }
