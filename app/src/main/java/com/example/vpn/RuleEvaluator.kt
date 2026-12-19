@@ -196,9 +196,11 @@ class RuleEvaluator {
         reversePtrHost: String = "",
         nowMs: Long = System.currentTimeMillis(),
         hourOfDay: Int = currentHour(),
-        isInbound: Boolean = false
+        isInbound: Boolean = false,
+        selfPackage: String = ""
     ): EvaluationResult {
         val pkgName = rule?.packageName ?: "uid.$uid"
+        val isSelfApp = selfPackage.isNotBlank() && pkgName == selfPackage
         val execState = resolveExecutionState(pkgName, net)
 
         val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
@@ -229,6 +231,112 @@ class RuleEvaluator {
                     threatCategory = "INCOMING_BLOCKED"
                 )
             }
+        }
+
+        // 0b. Other VPN Access Blocker (per app or global — ALWAYS exempts Net FVP Super itself!)
+        val blockOtherVpnNow = !isSelfApp && (prefs.blockOtherVpnsGlobal || rule?.blockOtherVpnAccess == true)
+        if (blockOtherVpnNow && isOtherVpnEndpoint(inspectedDomain.ifBlank { reversePtrHost }, packet.destPort)) {
+            return EvaluationResult(
+                decision = PacketDecision.OTHER_VPN_BLOCKED,
+                reason = "Other VPN / tunnel blocked (${inspectedDomain.ifBlank { "port ${packet.destPort}" }})",
+                executionState = execState,
+                threatCategory = "OTHER_VPN_BLOCKED"
+            )
+        }
+
+        // 0c. Google Play Services / GMS / GSF / Firebase Blocker (per app, works independently of global toggles)
+        if (rule?.blockGooglePlayServices == true &&
+            isGooglePlayServicesEndpoint(inspectedDomain.ifBlank { reversePtrHost }, packet.destPort)
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.PLAY_SERVICES_BLOCKED,
+                reason = "Google Play Services blocked (${inspectedDomain.ifBlank { "GMS:${packet.destPort}" }})",
+                executionState = execState,
+                threatCategory = "PLAY_SERVICES_BLOCKED"
+            )
+        }
+
+        // 0d. Blur Screen / Scrim / Dim Overlay Signaling Blocker (per app)
+        if (rule?.blockBlurScreenOverlay == true &&
+            isBlurOrOverlayScrimHost(inspectedDomain.ifBlank { reversePtrHost })
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.BLUR_OVERLAY_BLOCKED,
+                reason = "Blur/scrim overlay trigger blocked (${inspectedDomain.ifBlank { reversePtrHost }})",
+                executionState = execState,
+                threatCategory = "BLUR_OVERLAY_BLOCKED"
+            )
+        }
+
+        // 0e. Other App Access / Cross-App Local IPC Loopback Blocker (per app)
+        if (rule?.blockOtherAppAccess == true &&
+            isLocalIpcLoopback(inspectedDomain.ifBlank { reversePtrHost }, packet.destIp)
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.CROSS_APP_BLOCKED,
+                reason = "Other-app / local IPC loopback blocked (${inspectedDomain.ifBlank { packet.destIp }})",
+                executionState = execState,
+                threatCategory = "CROSS_APP_BLOCKED"
+            )
+        }
+
+        // 0f. Direct Raw-IP Access Blocker (blocks literal IP connections with no DNS/SNI domain)
+        val effectiveHost = inspectedDomain.ifBlank { reversePtrHost }
+        val isDnsTraffic = packet.destPort == 53 || packet.dnsQueryDomain.isNotBlank()
+        if (rule?.blockDirectRawIp == true &&
+            !isSelfApp &&
+            !isDnsTraffic &&
+            effectiveHost.isBlank() &&
+            packet.nearbyType == NearbyProtocolType.NONE &&
+            !isStreamHoldActive
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.RAW_IP_BLOCKED,
+                reason = "Direct raw-IP access blocked (${packet.destIp}:${packet.destPort})",
+                executionState = execState,
+                threatCategory = "RAW_IP_BLOCKED"
+            )
+        }
+
+        // 0g. Short Connection / Ephemeral Beacon Probe Blocker (per app)
+        if (rule?.blockShortConnections == true &&
+            !isSelfApp &&
+            !isDnsTraffic &&
+            !isStreamHoldActive &&
+            isShortProbePacket(packet)
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.SHORT_CONN_BLOCKED,
+                reason = "Short/ephemeral connection blocked (${effectiveHost.ifBlank { "${packet.destIp}:${packet.destPort}" }} · ${packet.payloadLength}B)",
+                executionState = execState,
+                threatCategory = "SHORT_CONN_BLOCKED"
+            )
+        }
+
+        // 0h. Per-App Force HTTPS (Block Cleartext HTTP 80) & Per-App QUIC UDP 443 Blocker
+        if (rule?.blockCleartextHttpPerApp == true &&
+            packet.protocolNumber == 6 &&
+            packet.destPort == 80 &&
+            !(net.isCaptivePortal && prefs.captivePortalBypass)
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = "Per-app cleartext HTTP (port 80) blocked",
+                executionState = execState,
+                threatCategory = "PLAINTEXT_HTTP"
+            )
+        }
+        if (rule?.blockQuicPerApp == true &&
+            !isStreamSafe &&
+            packet.protocolNumber == 17 &&
+            packet.destPort == 443
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = "Per-app QUIC/HTTP3 (UDP 443) blocked",
+                executionState = execState,
+                threatCategory = "QUIC_BYPASS"
+            )
         }
 
         // 1. Zero-Compromise Lockdown Kill-Switch
@@ -809,14 +917,15 @@ class RuleEvaluator {
         }
 
         // 7. Dedicated AdBlocker Engine (Global Auto-Block + Per-App Manual Override) & Tracker/DNS Sinkhole
-        val effectiveBlockPrefs = if (isEssentialOnlyInLockdown) {
+        val appForcesBlockAds = rule?.blockAdsPerApp == true
+        val effectiveBlockPrefs = if (isEssentialOnlyInLockdown || appForcesBlockAds) {
             prefs.copy(
                 adBlockerGlobalEnabled = true,
                 categoryAdsEnabled = true,
-                categoryTrackersEnabled = true,
-                categoryTelemetryEnabled = true,
-                categoryMalwareEnabled = true,
-                categoryCryptoEnabled = true
+                categoryTrackersEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryTrackersEnabled,
+                categoryTelemetryEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryTelemetryEnabled,
+                categoryMalwareEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryMalwareEnabled,
+                categoryCryptoEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryCryptoEnabled
             )
         } else {
             prefs
@@ -829,12 +938,16 @@ class RuleEvaluator {
         )
         if (match != null && !match.isAllowException) {
             if (match.category == BlocklistCategory.ADS.name) {
-                val appAllowsAds = rule?.allowAdsOverride == true && !isEssentialOnlyInLockdown
-                if ((prefs.adBlockerGlobalEnabled || isEssentialOnlyInLockdown) && !appAllowsAds) {
-                    val forcedByEssentialOnly = !prefs.adBlockerGlobalEnabled && isEssentialOnlyInLockdown
+                val appAllowsAds = rule?.allowAdsOverride == true && !isEssentialOnlyInLockdown && !appForcesBlockAds
+                if ((prefs.adBlockerGlobalEnabled || isEssentialOnlyInLockdown || appForcesBlockAds) && !appAllowsAds) {
+                    val forcedByEssentialOnly = !prefs.adBlockerGlobalEnabled && isEssentialOnlyInLockdown && !appForcesBlockAds
                     return EvaluationResult(
                         decision = if (forcedByEssentialOnly) PacketDecision.ESSENTIAL_ONLY_BLOCKED else PacketDecision.AD_BLOCKED,
-                        reason = if (forcedByEssentialOnly) "Lockdown Essential-Only: Ad stripped (${domain.ifBlank { packet.destIp }})" else "AdBlocker blocked: ${domain.ifBlank { packet.destIp }}",
+                        reason = when {
+                            forcedByEssentialOnly -> "Lockdown Essential-Only: Ad stripped (${domain.ifBlank { packet.destIp }})"
+                            appForcesBlockAds && !prefs.adBlockerGlobalEnabled -> "Per-app AdBlocker blocked: ${domain.ifBlank { packet.destIp }}"
+                            else -> "AdBlocker blocked: ${domain.ifBlank { packet.destIp }}"
+                        },
                         executionState = execState
                     )
                 }
@@ -1280,6 +1393,73 @@ class RuleEvaluator {
                 d.contains("room-close") || d.contains("roomclose") || d.contains("stream-cut") ||
                 d.contains("disconnect-ctrl") || d.contains("logout-push") || d.startsWith("kick-") ||
                 d.startsWith("ctrl-close")
+        }
+
+        val OTHER_VPN_PORTS = setOf(500, 1080, 1081, 1194, 1701, 1723, 3128, 4500, 8118, 9050, 9051, 10808, 51820)
+
+        private val OTHER_VPN_DOMAIN_HINTS = listOf(
+            "nordvpn", "expressvpn", "protonvpn", "mullvad", "surfshark", "cyberghost",
+            "privateinternetaccess", "windscribe", "psiphon", "torproject", "tailscale",
+            "zerotier", "cloudflareclient", "warp.plus", "opera-mini", "bravevpn",
+            "googleone.com", "samsungvpn", "hide.me", "hotspotshield", "tunnelbear",
+            "ipvanish", "vyprvpn", "wireguard.", "openvpn.", "vpn-api", "vpnapi"
+        )
+
+        fun isOtherVpnEndpoint(domain: String, destPort: Int): Boolean {
+            if (destPort in OTHER_VPN_PORTS) return true
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (d.startsWith("vpn.") || d.contains(".vpn.") || d.startsWith("relay-vpn") || d.startsWith("wg.")) return true
+            return OTHER_VPN_DOMAIN_HINTS.any { d.contains(it) }
+        }
+
+        private val GOOGLE_PLAY_SERVICES_DOMAINS = setOf(
+            "googleapis.com",
+            "google-analytics.com",
+            "googletagmanager.com",
+            "googlesyndication.com",
+            "googleadservices.com",
+            "gstatic.com",
+            "gvt1.com",
+            "gvt2.com",
+            "gvt3.com",
+            "app-measurement.com",
+            "mtalk.google.com",
+            "android.clients.google.com",
+            "play.google.com",
+            "firebaseio.com",
+            "crashlytics.com"
+        )
+
+        fun isGooglePlayServicesEndpoint(domain: String, destPort: Int): Boolean {
+            if (destPort in 5228..5230) return true
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return GOOGLE_PLAY_SERVICES_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        private val BLUR_OVERLAY_HINTS = listOf(
+            "blur", "scrim", "curtain", "dim-overlay", "overlay", "popup", "floating",
+            "lockscreen", "modal-ad", "interstitial", "inapp", "mask-ui"
+        )
+
+        fun isBlurOrOverlayScrimHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (isInAppPromptHost(d)) return true
+            return BLUR_OVERLAY_HINTS.any { d.contains(it) }
+        }
+
+        fun isLocalIpcLoopback(domain: String, destIp: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d == "localhost" || d.endsWith(".localhost") || d.endsWith(".local")) return true
+            val ip = destIp.lowercase().trim()
+            return ip.startsWith("127.") || ip == "::1" || ip == "0:0:0:0:0:0:0:1" || ip == "10.0.2.2"
+        }
+
+        fun isShortProbePacket(packet: ParsedPacket): Boolean {
+            if (packet.payloadLength in 1..96 && packet.destPort !in setOf(53, 853, 123)) return true
+            return packet.isTcpSynOnly && packet.payloadLength == 0 && packet.destPort != 443 && packet.destPort != 80
         }
     }
 }

@@ -706,6 +706,61 @@ class FirewallRepository(
         appRuleDao.setStreamDefenseControls(packageName, disablePin, blockCut, blockOverlay)
     }
 
+    suspend fun setBlockShortConnections(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockShortConnections(packageName, enabled)
+        }
+
+    suspend fun setBlockWriteSettings(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockWriteSettings(packageName, enabled)
+        }
+
+    suspend fun setBlockOtherAppAccess(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockOtherAppAccess(packageName, enabled)
+        }
+
+    suspend fun setBlockAdsPerApp(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockAdsPerApp(packageName, enabled)
+        }
+
+    suspend fun setBlockDirectRawIp(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockDirectRawIp(packageName, enabled)
+        }
+
+    suspend fun setBlockBlurScreenOverlay(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockBlurScreenOverlay(packageName, enabled)
+        }
+
+    suspend fun setBlockGooglePlayServices(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockGooglePlayServices(packageName, enabled)
+        }
+
+    suspend fun setBlockOtherVpnAccess(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockOtherVpnAccess(packageName, enabled, context.packageName)
+        }
+
+    suspend fun setBlockOtherVpnForAll(enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockOtherVpnForAll(enabled, context.packageName)
+        }
+
+    suspend fun setBlockCleartextHttpPerApp(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockCleartextHttpPerApp(packageName, enabled)
+        }
+
+    suspend fun setBlockQuicPerApp(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockQuicPerApp(packageName, enabled)
+        }
+
     suspend fun sealAllPendingSinkholes(items: List<DiscoveredTrackerEntity>): Int =
         withContext(Dispatchers.IO) {
             var sealed = 0

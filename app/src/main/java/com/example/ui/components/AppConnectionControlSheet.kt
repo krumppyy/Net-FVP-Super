@@ -155,7 +155,19 @@ fun AppFirewallInspectorSheet(
     onSetNoLogPolicy: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockLogSharing: (String, Boolean) -> Unit = { _, _ -> },
     onSetStreamDefenseControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
-    onApplyAuditSuggestion: (com.example.data.model.AppAuditActionType) -> Unit = {}
+    onApplyAuditSuggestion: (com.example.data.model.AppAuditActionType) -> Unit = {},
+    onSetBlockShortConnections: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockWriteSettings: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockOtherAppAccess: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockAdsPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockDirectRawIp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockBlurScreenOverlay: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockGooglePlayServices: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockOtherVpnAccess: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockCleartextHttpPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockQuicPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenWriteSettings: (String) -> Unit = {},
+    onOpenOverlaySettings: (String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tactical = LocalTacticalColors.current
@@ -819,7 +831,20 @@ fun AppFirewallInspectorSheet(
                     onSetBlockLogSharing = onSetBlockLogSharing,
                     onSetStreamDefenseControls = onSetStreamDefenseControls,
                     onApplyAuditSuggestion = onApplyAuditSuggestion,
-                    onOpenAllPermissions = onManagePermissions
+                    onOpenAllPermissions = onManagePermissions,
+                    onSetBlockShortConnections = onSetBlockShortConnections,
+                    onSetBlockWriteSettings = onSetBlockWriteSettings,
+                    onSetBlockLocationSharing = onSetBlockLocationSharing,
+                    onSetBlockOtherAppAccess = onSetBlockOtherAppAccess,
+                    onSetBlockAdsPerApp = onSetBlockAdsPerApp,
+                    onSetBlockDirectRawIp = onSetBlockDirectRawIp,
+                    onSetBlockBlurScreenOverlay = onSetBlockBlurScreenOverlay,
+                    onSetBlockGooglePlayServices = onSetBlockGooglePlayServices,
+                    onSetBlockOtherVpnAccess = onSetBlockOtherVpnAccess,
+                    onSetBlockCleartextHttpPerApp = onSetBlockCleartextHttpPerApp,
+                    onSetBlockQuicPerApp = onSetBlockQuicPerApp,
+                    onOpenWriteSettings = { onOpenWriteSettings(rule.packageName) },
+                    onOpenOverlaySettings = { onOpenOverlaySettings(rule.packageName) }
                 )
             } else {
                 // TAB 2: PER-APP CONNECTIONS, SOLVED & REVERSE-RESOLVED DOMAINS, AND 1-TAP CONNECTION LOCKING

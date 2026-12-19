@@ -72,6 +72,17 @@ data class AppRuleEntity(
     val streamDisablePinLockTrigger: Boolean = false,
     val streamBlockServerCutSignals: Boolean = false,
     val streamBlockOverlayEnabled: Boolean = false,
+    // v10: Extended per-app access, privacy & anti-VPN controls (for all system & installed apps)
+    val blockShortConnections: Boolean = false,
+    val blockWriteSettings: Boolean = false,
+    val blockOtherAppAccess: Boolean = false,
+    val blockAdsPerApp: Boolean = false,
+    val blockDirectRawIp: Boolean = false,
+    val blockBlurScreenOverlay: Boolean = false,
+    val blockGooglePlayServices: Boolean = false,
+    val blockOtherVpnAccess: Boolean = false,
+    val blockCleartextHttpPerApp: Boolean = false,
+    val blockQuicPerApp: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,

@@ -287,6 +287,39 @@ object AppPermissionsEngine {
         }
     }
 
+    fun hasWriteSettingsGranted(context: Context, packageName: String): Boolean = runCatching {
+        if (packageName == context.packageName && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            return@runCatching Settings.System.canWrite(context)
+        }
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+        }
+        val req = info.requestedPermissions ?: return@runCatching false
+        val flags = info.requestedPermissionsFlags ?: return@runCatching false
+        val idx = req.indexOf(Manifest.permission.WRITE_SETTINGS)
+        idx >= 0 && idx < flags.size && (flags[idx] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+    }.getOrDefault(false)
+
+    fun openWriteSettingsPage(context: Context, packageName: String): Boolean {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName"))
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrElse {
+            openAppPermissionSettings(context, packageName, forOverlay = false)
+        }
+    }
+
     /**
      * Generates verified ADB / Shizuku shell revoke commands for every permission unchecked by user
      * that Android OS still marks as granted. Non-root Android requires ADB/Shizuku or Settings tap

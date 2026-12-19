@@ -141,7 +141,12 @@ fun ShieldDefenseScreen(
     onOpenInputMethodSettings: () -> Unit = {},
     onSetBlockLogSharingForAll: (Boolean) -> Unit = {},
     onSetNoLogPolicyForAll: (Boolean) -> Unit = {},
-    onBlockKeyloggerApp: (String) -> Unit = {}
+    onBlockKeyloggerApp: (String) -> Unit = {},
+    detectedVpns: List<com.example.data.model.DetectedVpnApp> = emptyList(),
+    onBlockCompetingVpnApp: (String, Boolean) -> Unit = { _, _ -> },
+    onBlockAllCompetingVpns: () -> Unit = {},
+    onOpenSystemAppDetails: (String) -> Unit = {},
+    onSetBlockOtherVpnForAll: (Boolean) -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(ShieldTab.TRACKERS_DNS) }
     var customDomain by remember { mutableStateOf("") }
@@ -1365,25 +1370,137 @@ fun ShieldDefenseScreen(
                                 checked = prefs.autoReconnectOnRevoke,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(autoReconnectOnRevoke = it) } }
                             )
+                            ShieldSwitchRow(
+                                title = "Block Other VPN Tunnels (Global)",
+                                subtitle = "Drops WireGuard, OpenVPN, IPsec, Tor & SOCKS tunnel traffic for all apps except Net FVP Super",
+                                checked = prefs.blockOtherVpnsGlobal,
+                                onCheckedChange = { onSetBlockOtherVpnForAll(it) }
+                            )
                             if (antiDisconnectKillers.isNotEmpty()) {
                                 Text(
-                                    text = "System Power Managers / Competing VPNs Detected (${antiDisconnectKillers.size}): ${antiDisconnectKillers.joinToString { it.second }}",
+                                    text = "System Power Managers / Task Killers Detected (${antiDisconnectKillers.size}): ${antiDisconnectKillers.joinToString { it.second }}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tactical.warning
                                 )
                             } else {
                                 Text(
-                                    text = "0 known aggressive task-killer or competing VPN apps detected right now.",
+                                    text = "0 known aggressive task-killer apps detected right now.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tactical.safe
+                                )
+                            }
+                            if (detectedVpns.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = tactical.threat.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, tactical.threat.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("shield_detected_vpns_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Detected System & Installed VPNs (${detectedVpns.size})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = tactical.threat
+                                        )
+                                        detectedVpns.forEach { vpn ->
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(1.dp, tactical.cardBorder),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = vpn.appName,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            modifier = Modifier.weight(1f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (vpn.isSystemApp || vpn.isPreconfiguredOem) {
+                                                            TagBadge(
+                                                                if (vpn.isPreconfiguredOem) "OEM SYS VPN" else "SYS VPN",
+                                                                tactical.threat
+                                                            )
+                                                        } else {
+                                                            TagBadge("USER VPN", tactical.warning)
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = "${vpn.packageName} · ${if (vpn.isNetworkBlocked) "NETWORK BLOCKED" else "ACTIVE RISK"}",
+                                                        style = MonoTelemetryStyle,
+                                                        color = if (vpn.isNetworkBlocked) tactical.safe else tactical.warning,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        OutlinedButton(
+                                                            onClick = { onBlockCompetingVpnApp(vpn.packageName, !vpn.isNetworkBlocked) },
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 48.dp)
+                                                        ) {
+                                                            Text(
+                                                                if (vpn.isNetworkBlocked) "Allow Net" else "Block Net",
+                                                                style = MaterialTheme.typography.labelSmall
+                                                            )
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = { onOpenSystemAppDetails(vpn.packageName) },
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .heightIn(min = 48.dp)
+                                                        ) {
+                                                            Text("App Info / Disable", style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Button(
+                                            onClick = onBlockAllCompetingVpns,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("shield_block_all_competing_vpns")
+                                        ) {
+                                            Text("Block All Competing VPNs (${detectedVpns.size})")
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "0 competing system or installed VPN services detected.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tactical.safe
                                 )
                             }
                             Text(
-                                text = "Strongest OS protection: Enable Android 'Always-On VPN' + 'Block connections without VPN' and set Battery to Unrestricted. Android forbids any non-root app from overriding user VPN revocations.",
+                                text = "Honest OS limit: Pre-configured OEM/system VPNs can only be fully locked out from taking Android's single VPN slot by enabling 'Always-On VPN' + 'Block connections without VPN' in Android Settings or disabling the system VPN app in App Info. Non-root apps cannot override Android kernel VPN revocation.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            OutlinedButton(onClick = onOpenAlwaysOnVpn, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = onOpenAlwaysOnVpn,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
                                 Text("Lock Always-On VPN in Android Settings")
                             }
                         }

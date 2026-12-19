@@ -193,6 +193,39 @@ interface AppRuleDao {
         blockOverlay: Boolean,
         now: Long = System.currentTimeMillis()
     )
+
+    @Query("UPDATE app_rules SET blockShortConnections = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockShortConnections(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockWriteSettings = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockWriteSettings(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockOtherAppAccess = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockOtherAppAccess(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockAdsPerApp = :blockAds, allowAdsOverride = CASE WHEN :blockAds = 1 THEN 0 ELSE allowAdsOverride END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockAdsPerApp(packageName: String, blockAds: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockDirectRawIp = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockDirectRawIp(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockBlurScreenOverlay = :enabled, blockOverlayTriggers = CASE WHEN :enabled = 1 THEN 1 ELSE blockOverlayTriggers END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockBlurScreenOverlay(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockGooglePlayServices = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockGooglePlayServices(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockOtherVpnAccess = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName AND packageName != :selfPackage")
+    suspend fun setBlockOtherVpnAccess(packageName: String, enabled: Boolean, selfPackage: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockOtherVpnAccess = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName != :selfPackage")
+    suspend fun setBlockOtherVpnForAll(enabled: Boolean, selfPackage: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockCleartextHttpPerApp = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockCleartextHttpPerApp(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockQuicPerApp = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockQuicPerApp(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
 }
 
 @Dao

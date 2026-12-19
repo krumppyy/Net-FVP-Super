@@ -271,7 +271,13 @@ enum class PacketDecision(val label: String) {
     DIRECTION_BLOCKED("DIR BLOCK"),
     LOG_SHARE_BLOCKED("LOG BLOCK"),
     STREAM_CUT_BLOCKED("CUT BLOCK"),
-    KEYLOGGER_BLOCKED("KEYLOG")
+    KEYLOGGER_BLOCKED("KEYLOG"),
+    SHORT_CONN_BLOCKED("SHORT CONN"),
+    PLAY_SERVICES_BLOCKED("GMS BLOCK"),
+    OTHER_VPN_BLOCKED("OTHER VPN"),
+    RAW_IP_BLOCKED("RAW IP"),
+    CROSS_APP_BLOCKED("IPC BLOCK"),
+    BLUR_OVERLAY_BLOCKED("BLUR/SCRIM")
 }
 
 enum class EndpointAction(val label: String) {
@@ -494,7 +500,9 @@ data class FirewallPreferences(
     val sinkholeAutoSealEnabled: Boolean = true,
     val blockLogSharingGlobal: Boolean = false,
     val noLogGlobalPolicy: Boolean = false,
-    val lastQuickScanMs: Long = 0L
+    val lastQuickScanMs: Long = 0L,
+    // v10: Global block for other VPN protocols/endpoints (always excludes Net FVP Super itself)
+    val blockOtherVpnsGlobal: Boolean = false
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||
@@ -988,7 +996,15 @@ enum class AppAuditActionType {
     BLOCK_PUSH_BG,
     BLOCK_OVERLAY_TRIGGERS,
     ENABLE_STREAM_DEFENSE,
-    OPEN_PERMISSIONS
+    OPEN_PERMISSIONS,
+    BLOCK_SHORT_CONNECTIONS,
+    BLOCK_WRITE_SETTINGS,
+    BLOCK_OTHER_APP_ACCESS,
+    BLOCK_ADS_APP,
+    BLOCK_RAW_IP,
+    BLOCK_BLUR_OVERLAY,
+    BLOCK_PLAY_SERVICES,
+    BLOCK_OTHER_VPN
 }
 
 data class AppAuditSuggestion(
@@ -1011,6 +1027,15 @@ data class PerAppAuditReport(
     val sensitivePermissionsCount: Int = 0,
     val riskScore: Int = 0,
     val suggestions: List<AppAuditSuggestion> = emptyList()
+)
+
+data class DetectedVpnApp(
+    val packageName: String,
+    val appName: String,
+    val isSystemApp: Boolean,
+    val serviceClass: String = "",
+    val isPreconfiguredOem: Boolean = false,
+    val isNetworkBlocked: Boolean = false
 )
 
 

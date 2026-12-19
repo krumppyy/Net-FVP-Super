@@ -170,6 +170,7 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_LOG_SHARING_GLOBAL = booleanPreferencesKey("block_log_sharing_global")
         val NO_LOG_GLOBAL_POLICY = booleanPreferencesKey("no_log_global_policy")
         val LAST_QUICK_SCAN_MS = longPreferencesKey("last_quick_scan_ms")
+        val BLOCK_OTHER_VPNS_GLOBAL = booleanPreferencesKey("block_other_vpns_global")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -311,7 +312,8 @@ class PreferencesRepository(private val context: Context) {
         sinkholeAutoSealEnabled = prefs[Keys.SINKHOLE_AUTO_SEAL] ?: true,
         blockLogSharingGlobal = prefs[Keys.BLOCK_LOG_SHARING_GLOBAL] ?: false,
         noLogGlobalPolicy = prefs[Keys.NO_LOG_GLOBAL_POLICY] ?: false,
-        lastQuickScanMs = prefs[Keys.LAST_QUICK_SCAN_MS] ?: 0L
+        lastQuickScanMs = prefs[Keys.LAST_QUICK_SCAN_MS] ?: 0L,
+        blockOtherVpnsGlobal = prefs[Keys.BLOCK_OTHER_VPNS_GLOBAL] ?: false
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -447,6 +449,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_LOG_SHARING_GLOBAL] = updated.blockLogSharingGlobal
             prefs[Keys.NO_LOG_GLOBAL_POLICY] = updated.noLogGlobalPolicy
             prefs[Keys.LAST_QUICK_SCAN_MS] = updated.lastQuickScanMs
+            prefs[Keys.BLOCK_OTHER_VPNS_GLOBAL] = updated.blockOtherVpnsGlobal
         }
     }
 

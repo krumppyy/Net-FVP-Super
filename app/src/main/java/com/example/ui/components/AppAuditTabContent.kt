@@ -71,8 +71,23 @@ fun AppAuditAndPolicyTab(
     onSetBlockLogSharing: (String, Boolean) -> Unit,
     onSetStreamDefenseControls: (String, Boolean, Boolean, Boolean) -> Unit,
     onApplyAuditSuggestion: (AppAuditActionType) -> Unit,
-    onOpenAllPermissions: () -> Unit
+    onOpenAllPermissions: () -> Unit,
+    onSetBlockShortConnections: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockWriteSettings: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockOtherAppAccess: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockAdsPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockDirectRawIp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockBlurScreenOverlay: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockGooglePlayServices: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockOtherVpnAccess: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockCleartextHttpPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockQuicPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenWriteSettings: () -> Unit = {},
+    onOpenOverlaySettings: () -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isSelfApp = rule.packageName == context.packageName
     val tactical = LocalTacticalColors.current
     val audit = remember(rule, recentAppLogs, permissionProfile, endpoints, prefs) {
         AppAuditAndSecurityEngine.buildPerAppAudit(rule, recentAppLogs, permissionProfile, endpoints, prefs)
@@ -398,6 +413,229 @@ fun AppAuditAndPolicyTab(
                 )
                 Text(
                     text = "Honest non-root note: Side-channel lock/cut/overlay servers are blocked here, but if a remote host stops sending video or embeds an encrypted PIN lock inside the exact same TLS video stream, no Android VPN can override it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 6. System, Privacy & VPN Access Controls (v10)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("app_audit_v10_controls_card")
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "SYSTEM, PRIVACY & VPN ACCESS CONTROLS",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                TacticalSwitchRow(
+                    title = "Block Short Connections / Probes",
+                    subtitle = "Drops tiny non-DNS beacons (1–96 B) and idle SYN-only probes on non-web ports",
+                    isRightSelected = rule.blockShortConnections,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Short probes allowed · Tap to block",
+                    rightStatusHint = "Short connections/probes BLOCKED",
+                    onToggle = { onSetBlockShortConnections(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Write Settings (System Prefs)",
+                    subtitle = "Flags WRITE_SETTINGS risk & seals background telemetry; use OS link to revoke Android toggle",
+                    isRightSelected = rule.blockWriteSettings,
+                    leftLabel = "ALLOW",
+                    rightLabel = "GUARD",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Write Settings guard OFF",
+                    rightStatusHint = "Write Settings guard ON",
+                    onToggle = { onSetBlockWriteSettings(rule.packageName, it) }
+                )
+                OutlinedButton(
+                    onClick = onOpenWriteSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("app_audit_open_write_settings")
+                ) {
+                    Text("Open Android Modify System Settings", style = MaterialTheme.typography.labelMedium)
+                }
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Location Access (IP / Geo)",
+                    subtitle = "Blocks Geo-IP & live location lookup endpoints (pair with OS runtime permission revoke)",
+                    isRightSelected = rule.blockLocationSharing,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Location endpoints allowed",
+                    rightStatusHint = "Location / Geo-IP endpoints BLOCKED",
+                    onToggle = { onSetBlockLocationSharing(rule.packageName, it) }
+                )
+                OutlinedButton(
+                    onClick = onOpenAllPermissions,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("app_audit_open_location_perms")
+                ) {
+                    Text("Review OS Runtime Permissions", style = MaterialTheme.typography.labelMedium)
+                }
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Other App Access (IPC / Loopback)",
+                    subtitle = "Drops local loopback IPC (127.0.0.1 / ::1 / localhost / 10.0.2.2) & flags cross-app query perms",
+                    isRightSelected = rule.blockOtherAppAccess,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Local IPC allowed",
+                    rightStatusHint = "Cross-app local IPC BLOCKED",
+                    onToggle = { onSetBlockOtherAppAccess(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                val effectiveAdsBlocked = rule.blockAdsPerApp || (prefs.adBlockerGlobalEnabled && !rule.allowAdsOverride)
+                TacticalSwitchRow(
+                    title = "Block Advertising (Per-App Force)",
+                    subtitle = if (rule.blockAdsPerApp) {
+                        "Force-BLOCKED even if global AdBlocker is OFF"
+                    } else if (effectiveAdsBlocked) {
+                        "Blocked by global AdBlocker · Toggle ON to pin per-app"
+                    } else {
+                        "Ads currently ALLOWED · Toggle ON to block only this app"
+                    },
+                    isRightSelected = rule.blockAdsPerApp,
+                    leftLabel = if (effectiveAdsBlocked) "GLOBAL" else "ALLOW",
+                    rightLabel = "FORCE BLK",
+                    leftColor = if (effectiveAdsBlocked) tactical.safe else tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = if (effectiveAdsBlocked) "Protected by global AdBlocker" else "Ads allowed on this app",
+                    rightStatusHint = "Ads force-BLOCKED on this app",
+                    onToggle = { onSetBlockAdsPerApp(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Direct Raw-IP Access",
+                    subtitle = "Blocks connections directly to raw IP literals with no DNS/SNI hostname (anti-tracker bypass)",
+                    isRightSelected = rule.blockDirectRawIp,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Direct IP literals allowed",
+                    rightStatusHint = "Direct Raw-IP connections BLOCKED",
+                    onToggle = { onSetBlockDirectRawIp(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Blur Screen / Overlay Scrims",
+                    subtitle = "Blocks remote overlay/blur-scrim SDK triggers; use OS link to revoke Draw-Over-Other-Apps",
+                    isRightSelected = rule.blockBlurScreenOverlay,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Blur/scrim triggers allowed",
+                    rightStatusHint = "Blur/scrim overlay triggers BLOCKED",
+                    onToggle = { onSetBlockBlurScreenOverlay(rule.packageName, it) }
+                )
+                OutlinedButton(
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("app_audit_open_overlay_settings")
+                ) {
+                    Text("Open Android Draw Over Other Apps", style = MaterialTheme.typography.labelMedium)
+                }
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Google Play Services (GMS)",
+                    subtitle = "Blocks GMS, GSF, Play Store, Firebase Measurement/Crashlytics & ports 5228–5230",
+                    isRightSelected = rule.blockGooglePlayServices,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "GMS/Play Services allowed",
+                    rightStatusHint = "Google Play Services network BLOCKED",
+                    onToggle = { onSetBlockGooglePlayServices(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                if (isSelfApp) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = tactical.safe.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, tactical.safe.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Block Other VPN Access — Self Protected",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tactical.safe,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Net FVP Super always excludes itself so its own VPN tunnel and encrypted DNS keep running.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    TacticalSwitchRow(
+                        title = "Block Other VPN Access",
+                        subtitle = "Blocks competing VPN ports & tunnel hosts (WireGuard, OpenVPN, IPsec, Tor, SOCKS) for this app",
+                        isRightSelected = rule.blockOtherVpnAccess,
+                        leftLabel = "ALLOW",
+                        rightLabel = "BLOCK",
+                        leftColor = tactical.warning,
+                        rightColor = tactical.threat,
+                        leftStatusHint = "Other VPN tunnels allowed",
+                        rightStatusHint = "Competing VPN tunnels BLOCKED",
+                        onToggle = { onSetBlockOtherVpnAccess(rule.packageName, it) }
+                    )
+                }
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Cleartext HTTP (Port 80)",
+                    subtitle = "Forces HTTPS encryption by dropping unencrypted HTTP requests from this app",
+                    isRightSelected = rule.blockCleartextHttpPerApp,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "HTTP port 80 allowed",
+                    rightStatusHint = "Cleartext HTTP port 80 BLOCKED",
+                    onToggle = { onSetBlockCleartextHttpPerApp(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block QUIC / UDP 443",
+                    subtitle = "Forces apps to fall back to inspectable TCP TLS 443 so SNI/DNS shields apply reliably",
+                    isRightSelected = rule.blockQuicPerApp,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "QUIC UDP 443 allowed",
+                    rightStatusHint = "QUIC UDP 443 BLOCKED",
+                    onToggle = { onSetBlockQuicPerApp(rule.packageName, it) }
+                )
+                Text(
+                    text = "Non-root Android limit: Network rules (GMS, Ads, Raw-IP, Short Probes, Loopback IPC, Other VPNs, HTTP/QUIC) are enforced in real time by Net FVP Super's VPN tunnel. Special OS permissions (Write Settings, Draw Over Other Apps, Runtime Location, Cross-App package queries) must be revoked directly via Android's OS Settings buttons above.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

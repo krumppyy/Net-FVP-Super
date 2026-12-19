@@ -220,7 +220,20 @@ fun AppsFirewallScreen(
     onSetBlockLogSharing: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockLogSharingForAll: (Boolean) -> Unit = {},
     onSetStreamDefenseControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
-    onApplyAuditSuggestion: (AppRuleEntity, com.example.data.model.AppAuditActionType) -> Unit = { _, _ -> }
+    onApplyAuditSuggestion: (AppRuleEntity, com.example.data.model.AppAuditActionType) -> Unit = { _, _ -> },
+    onSetBlockShortConnections: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockWriteSettings: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockOtherAppAccess: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockAdsPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockDirectRawIp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockBlurScreenOverlay: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockGooglePlayServices: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockOtherVpnAccess: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockOtherVpnForAll: (Boolean) -> Unit = {},
+    onSetBlockCleartextHttpPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockQuicPerApp: (String, Boolean) -> Unit = { _, _ -> },
+    onOpenWriteSettings: (String) -> Unit = {},
+    onOpenOverlaySettings: (String) -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val listState = rememberLazyListState()
@@ -501,6 +514,14 @@ fun AppsFirewallScreen(
                 lockedIcon = Icons.Filled.VisibilityOff,
                 testTag = "apps_one_tap_no_log_all",
                 onClick = { onSetNoLogPolicyForAll(!prefs.noLogGlobalPolicy) }
+            )
+            GlobalSimQuickPill(
+                label = "NO-VPN ALL",
+                locked = prefs.blockOtherVpnsGlobal,
+                openIcon = Icons.Filled.LockOpen,
+                lockedIcon = Icons.Filled.Lock,
+                testTag = "apps_one_tap_no_vpn_all",
+                onClick = { onSetBlockOtherVpnForAll(!prefs.blockOtherVpnsGlobal) }
             )
 
             AppFilterTab.entries.forEach { tab ->
@@ -974,7 +995,19 @@ fun AppsFirewallScreen(
             onSetNoLogPolicy = onSetNoLogPolicy,
             onSetBlockLogSharing = onSetBlockLogSharing,
             onSetStreamDefenseControls = onSetStreamDefenseControls,
-            onApplyAuditSuggestion = { actionType -> onApplyAuditSuggestion(activeRule, actionType) }
+            onApplyAuditSuggestion = { actionType -> onApplyAuditSuggestion(activeRule, actionType) },
+            onSetBlockShortConnections = onSetBlockShortConnections,
+            onSetBlockWriteSettings = onSetBlockWriteSettings,
+            onSetBlockOtherAppAccess = onSetBlockOtherAppAccess,
+            onSetBlockAdsPerApp = onSetBlockAdsPerApp,
+            onSetBlockDirectRawIp = onSetBlockDirectRawIp,
+            onSetBlockBlurScreenOverlay = onSetBlockBlurScreenOverlay,
+            onSetBlockGooglePlayServices = onSetBlockGooglePlayServices,
+            onSetBlockOtherVpnAccess = onSetBlockOtherVpnAccess,
+            onSetBlockCleartextHttpPerApp = onSetBlockCleartextHttpPerApp,
+            onSetBlockQuicPerApp = onSetBlockQuicPerApp,
+            onOpenWriteSettings = onOpenWriteSettings,
+            onOpenOverlaySettings = onOpenOverlaySettings
         )
     }
 }
@@ -1615,6 +1648,38 @@ private fun DetailedAppMatrixCard(
                         if (isForegroundNow) {
                             Spacer(Modifier.width(5.dp))
                             TagBadge("LIVE", tactical.safe)
+                        }
+                    }
+                    val activeControlBadges = remember(
+                        rule.blockGooglePlayServices,
+                        rule.blockOtherVpnAccess,
+                        rule.blockShortConnections,
+                        rule.blockWriteSettings,
+                        rule.blockOtherAppAccess,
+                        rule.blockDirectRawIp,
+                        rule.blockBlurScreenOverlay,
+                        rule.blockAdsPerApp
+                    ) {
+                        buildList {
+                            if (rule.blockGooglePlayServices) add("GMS" to tactical.trackerAccent)
+                            if (rule.blockOtherVpnAccess) add("VPN-X" to tactical.threat)
+                            if (rule.blockShortConnections) add("SHORT" to tactical.warning)
+                            if (rule.blockWriteSettings) add("WSET" to tactical.warning)
+                            if (rule.blockOtherAppAccess) add("IPC" to tactical.warning)
+                            if (rule.blockDirectRawIp) add("RAW" to tactical.warning)
+                            if (rule.blockBlurScreenOverlay) add("BLUR" to tactical.cyanAccent)
+                            if (rule.blockAdsPerApp) add("NO-AD" to tactical.safe)
+                        }
+                    }
+                    if (activeControlBadges.isNotEmpty()) {
+                        Spacer(Modifier.height(3.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            activeControlBadges.take(5).forEach { (label, color) ->
+                                TagBadge(label, color)
+                            }
+                            if (activeControlBadges.size > 5) {
+                                TagBadge("+${activeControlBadges.size - 5}", MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
                     Text(

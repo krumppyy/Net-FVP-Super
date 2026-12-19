@@ -2288,4 +2288,235 @@ class ExampleUnitTest {
         )
         assertTrue(keylogOnFlaws.any { it.id == "keylogger_risk_detected" })
     }
+
+    @Test
+    fun v10_extendedPerAppControls_playServices_otherVpn_blur_rawIp_shortConn_and_adsTwoWay() {
+        val evaluator = RuleEvaluator()
+        val selfPkg = "com.aistudio.netfvpsuper.xkwmvr"
+        val targetPkg = "com.example.targetapp"
+        val baseRule = AppRuleEntity(
+            packageName = targetPkg,
+            uid = 10991,
+            appName = "Target App",
+            isSystemApp = false,
+            allowWifi = true,
+            allowForeground = true,
+            allowBackground = true
+        )
+        val selfRule = baseRule.copy(packageName = selfPkg, uid = 10999, appName = "Net FVP Super")
+        val openPrefs = FirewallPreferences(
+            adBlockerGlobalEnabled = false,
+            blockPlaintextHttp = false,
+            blockQuicUdp443 = false,
+            blockOtherVpnsGlobal = false
+        )
+        val wifiFgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = targetPkg
+        )
+
+        // 1. Other VPN access blocker (per-app + global) & strict self-protection
+        val wgPacket = ParsedPacket(
+            ipVersion = 4, protocolNumber = 17, protocolName = "UDP",
+            sourceIp = "10.215.173.1", destIp = "185.65.134.1",
+            sourcePort = 54000, destPort = 51820,
+            headerLength = 20, payloadOffset = 28, payloadLength = 148, totalLength = 176
+        )
+        assertTrue(RuleEvaluator.isOtherVpnEndpoint("wg.nordvpn.com", 443))
+        assertTrue(RuleEvaluator.isOtherVpnEndpoint("", 1194))
+        assertFalse(RuleEvaluator.isOtherVpnEndpoint("cdn.example.org", 443))
+
+        val otherVpnPerApp = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockOtherVpnAccess = true), packet = wgPacket,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.OTHER_VPN_BLOCKED, otherVpnPerApp.decision)
+
+        val otherVpnGlobal = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule, packet = wgPacket,
+            prefs = openPrefs.copy(blockOtherVpnsGlobal = true), net = wifiFgNet,
+            endpoints = emptyList(), dnsBlocklist = emptyList(), selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.OTHER_VPN_BLOCKED, otherVpnGlobal.decision)
+
+        val selfExempt = evaluator.evaluatePacket(
+            uid = 10999, rule = selfRule.copy(blockOtherVpnAccess = true), packet = wgPacket,
+            prefs = openPrefs.copy(blockOtherVpnsGlobal = true),
+            net = wifiFgNet.copy(foregroundPackage = selfPkg),
+            endpoints = emptyList(), dnsBlocklist = emptyList(), selfPackage = selfPkg
+        )
+        assertTrue(selfExempt.decision != PacketDecision.OTHER_VPN_BLOCKED)
+
+        // 2. Google Play Services blocker (domains + port 5228)
+        assertTrue(RuleEvaluator.isGooglePlayServicesEndpoint("mtalk.google.com", 443))
+        assertTrue(RuleEvaluator.isGooglePlayServicesEndpoint("firebaselogging.googleapis.com", 443))
+        assertTrue(RuleEvaluator.isGooglePlayServicesEndpoint("", 5228))
+        val gmsPacket = wgPacket.copy(
+            protocolNumber = 6, protocolName = "TCP", destIp = "142.250.190.14",
+            destPort = 5228, payloadLength = 140, totalLength = 180, tlsSniDomain = "mtalk.google.com"
+        )
+        val gmsEval = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockGooglePlayServices = true), packet = gmsPacket,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.PLAY_SERVICES_BLOCKED, gmsEval.decision)
+
+        // 3. Blur screen / overlay scrim blocker
+        assertTrue(RuleEvaluator.isBlurOrOverlayScrimHost("ui-blur-scrim.sdk.example.net"))
+        val blurPacket = gmsPacket.copy(
+            destIp = "203.0.113.20", destPort = 443, payloadLength = 200,
+            tlsSniDomain = "blur-overlay.sdk.example.net"
+        )
+        val blurEval = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockBlurScreenOverlay = true), packet = blurPacket,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.BLUR_OVERLAY_BLOCKED, blurEval.decision)
+
+        // 4. Other app / local loopback IPC blocker
+        assertTrue(RuleEvaluator.isLocalIpcLoopback("localhost", "127.0.0.1"))
+        assertTrue(RuleEvaluator.isLocalIpcLoopback("", "::1"))
+        assertTrue(RuleEvaluator.isLocalIpcLoopback("", "10.0.2.2"))
+        val ipcPacket = gmsPacket.copy(destIp = "127.0.0.1", destPort = 8080, tlsSniDomain = "")
+        val ipcEval = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockOtherAppAccess = true), packet = ipcPacket,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.CROSS_APP_BLOCKED, ipcEval.decision)
+
+        // 5. Direct raw-IP blocker (no DNS/SNI)
+        val rawIpPacket = gmsPacket.copy(
+            destIp = "198.51.100.77", destPort = 443, payloadLength = 240,
+            dnsQueryDomain = "", tlsSniDomain = ""
+        )
+        val rawIpEval = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockDirectRawIp = true), packet = rawIpPacket,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.RAW_IP_BLOCKED, rawIpEval.decision)
+
+        // 6. Short connection / probe blocker
+        val shortProbe = gmsPacket.copy(
+            destIp = "198.51.100.88", destPort = 9001, payloadLength = 40,
+            tlsSniDomain = "probe.example.net"
+        )
+        assertTrue(RuleEvaluator.isShortProbePacket(shortProbe))
+        val shortEval = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockShortConnections = true), packet = shortProbe,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.SHORT_CONN_BLOCKED, shortEval.decision)
+
+        // 7. Two-way Advertising override: per-app force-block works even when global AdBlocker is OFF
+        val adList = listOf(DnsBlocklistEntity("doubleclick.net", BlocklistCategory.ADS.name))
+        val adDns = ParsedPacket(
+            ipVersion = 4, protocolNumber = 17, protocolName = "DNS",
+            sourceIp = "10.215.173.1", destIp = "10.215.173.2",
+            sourcePort = 54001, destPort = 53,
+            headerLength = 20, payloadOffset = 28, payloadLength = 32, totalLength = 60,
+            dnsQueryDomain = "googleads.g.doubleclick.net"
+        )
+        val adAllowedGlobalOff = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockAdsPerApp = false), packet = adDns,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = adList,
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.ALLOWED, adAllowedGlobalOff.decision)
+
+        val adForcedBlocked = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockAdsPerApp = true), packet = adDns,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = adList,
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.AD_BLOCKED, adForcedBlocked.decision)
+
+        // 8. Per-app HTTP 80 & QUIC UDP 443 toggles
+        val http80 = gmsPacket.copy(destIp = "93.184.216.34", destPort = 80, payloadLength = 200, tlsSniDomain = "plain.example.net")
+        val httpBlocked = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockCleartextHttpPerApp = true), packet = http80,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, httpBlocked.decision)
+
+        val quic443 = wgPacket.copy(destIp = "93.184.216.34", destPort = 443, payloadLength = 1200)
+        val quicBlocked = evaluator.evaluatePacket(
+            uid = 10991, rule = baseRule.copy(blockQuicPerApp = true), packet = quic443,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg
+        )
+        assertEquals(PacketDecision.PORT_HARDENING_BLOCKED, quicBlocked.decision)
+
+        // 9. Per-app Audit detects new v10 sharing signals and generates actionable suggestions
+        val now = System.currentTimeMillis()
+        val v10Logs = listOf(
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = now - 4000,
+                uid = 10991,
+                packageName = targetPkg,
+                appName = "Target App",
+                transportLabel = "Wi-Fi",
+                protocol = "TCP",
+                sourceIp = "10.215.173.1",
+                destIp = "142.250.190.14",
+                destPort = 5228,
+                resolvedDomain = "mtalk.google.com",
+                decision = PacketDecision.ALLOWED.name,
+                executionState = "FOREGROUND",
+                bytesUp = 1200L,
+                isOnlineState = true
+            ),
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = now - 3000,
+                uid = 10991,
+                packageName = targetPkg,
+                appName = "Target App",
+                transportLabel = "Wi-Fi",
+                protocol = "UDP",
+                sourceIp = "10.215.173.1",
+                destIp = "185.65.134.1",
+                destPort = 51820,
+                resolvedDomain = "wg.nordvpn.com",
+                decision = PacketDecision.ALLOWED.name,
+                executionState = "BACKGROUND",
+                bytesUp = 800L,
+                isOnlineState = true
+            ),
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = now - 2000,
+                uid = 10991,
+                packageName = targetPkg,
+                appName = "Target App",
+                transportLabel = "Wi-Fi",
+                protocol = "TCP",
+                sourceIp = "10.215.173.1",
+                destIp = "198.51.100.77",
+                destPort = 443,
+                resolvedDomain = "",
+                decision = PacketDecision.ALLOWED.name,
+                executionState = "FOREGROUND",
+                bytesUp = 500L,
+                isOnlineState = true
+            )
+        )
+        val v10Audit = com.example.vpn.AppAuditAndSecurityEngine.buildPerAppAudit(
+            rule = baseRule,
+            logs = v10Logs,
+            permProfile = null,
+            endpoints = emptyList(),
+            prefs = openPrefs
+        )
+        assertTrue(v10Audit.sharingTags.any { it.contains("Play Services") })
+        assertTrue(v10Audit.sharingTags.any { it.contains("Other VPN") })
+        assertTrue(v10Audit.sharingTags.any { it.contains("Raw IP") })
+        assertTrue(v10Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.BLOCK_PLAY_SERVICES })
+        assertTrue(v10Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.BLOCK_OTHER_VPN })
+    }
 }

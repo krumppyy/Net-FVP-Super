@@ -514,8 +514,10 @@ private fun TrafficLogCard(
         PacketDecision.ESSENTIAL_ONLY_BLOCKED -> tactical.warning
         PacketDecision.PUSH_BLOCKED -> tactical.trackerAccent
         PacketDecision.LOG_SHARE_BLOCKED -> tactical.trackerAccent
-        PacketDecision.DIRECTION_BLOCKED, PacketDecision.KEYLOGGER_BLOCKED -> tactical.threat
-        PacketDecision.STREAM_CUT_BLOCKED -> tactical.cyanAccent
+        PacketDecision.DIRECTION_BLOCKED, PacketDecision.KEYLOGGER_BLOCKED, PacketDecision.OTHER_VPN_BLOCKED -> tactical.threat
+        PacketDecision.STREAM_CUT_BLOCKED, PacketDecision.BLUR_OVERLAY_BLOCKED -> tactical.cyanAccent
+        PacketDecision.SHORT_CONN_BLOCKED, PacketDecision.RAW_IP_BLOCKED, PacketDecision.CROSS_APP_BLOCKED -> tactical.warning
+        PacketDecision.PLAY_SERVICES_BLOCKED -> tactical.trackerAccent
         PacketDecision.RATE_LIMITED, PacketDecision.PORT_HARDENING_BLOCKED, PacketDecision.SCHEDULE_LOCKED -> tactical.warning
         else -> tactical.threat
     }
@@ -541,6 +543,12 @@ private fun TrafficLogCard(
         PacketDecision.DIRECTION_BLOCKED -> "Data direction block dropped ${log.appName} traffic to $destination."
         PacketDecision.STREAM_CUT_BLOCKED -> "Blocked livestream PIN-lock/server-cut signal $destination from ${log.appName}."
         PacketDecision.KEYLOGGER_BLOCKED -> "Blocked suspected keylogger channel $destination from ${log.appName}."
+        PacketDecision.SHORT_CONN_BLOCKED -> "Blocked short probe/beacon packet to $destination from ${log.appName}."
+        PacketDecision.PLAY_SERVICES_BLOCKED -> "Blocked Google Play Services/GMS endpoint $destination from ${log.appName}."
+        PacketDecision.OTHER_VPN_BLOCKED -> "Blocked competing/other VPN tunnel traffic $destination from ${log.appName}."
+        PacketDecision.RAW_IP_BLOCKED -> "Blocked direct raw-IP connection (no DNS/SNI) to $destination from ${log.appName}."
+        PacketDecision.CROSS_APP_BLOCKED -> "Blocked cross-app / local loopback IPC probe $destination from ${log.appName}."
+        PacketDecision.BLUR_OVERLAY_BLOCKED -> "Blocked blur-screen / overlay scrim trigger $destination from ${log.appName}."
         else -> "Blocked ${log.appName} from contacting $destination $stateWord."
     }
 

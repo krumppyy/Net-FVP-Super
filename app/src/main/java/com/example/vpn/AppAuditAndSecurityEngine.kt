@@ -59,12 +59,47 @@ object AppAuditAndSecurityEngine {
         var sawTrackers = false
         var sawNearby = false
         var sawStreamCutOrPin = false
+        var sawPlayServices = false
+        var sawOtherVpn = false
+        var sawRawIp = false
+        var sawShortProbe = false
+        var sawWriteSettings = false
+        var sawOtherAppAccess = false
 
         for (log in logs) {
             val host = log.resolvedDomain.ifBlank { log.reverseResolvedHost }.lowercase()
+            val port = log.destPort
             when {
+                log.decision == PacketDecision.OTHER_VPN_BLOCKED.name ||
+                    RuleEvaluator.isOtherVpnEndpoint(host, port) -> {
+                    sawOtherVpn = true
+                    sharingTags.add("Other VPN / Tunnel")
+                }
+                log.decision == PacketDecision.PLAY_SERVICES_BLOCKED.name ||
+                    RuleEvaluator.isGooglePlayServicesEndpoint(host, port) -> {
+                    sawPlayServices = true
+                    sharingTags.add("Play Services")
+                }
+                log.decision == PacketDecision.BLUR_OVERLAY_BLOCKED.name -> {
+                    sawOverlay = true
+                    sharingTags.add("Blur / Scrim")
+                }
+                log.decision == PacketDecision.CROSS_APP_BLOCKED.name ||
+                    RuleEvaluator.isLocalIpcLoopback(host, log.destIp) -> {
+                    sawOtherAppAccess = true
+                    sharingTags.add("Local IPC / Apps")
+                }
+                log.decision == PacketDecision.RAW_IP_BLOCKED.name ||
+                    (host.isBlank() && port != 53 && log.destIp.isNotBlank()) -> {
+                    sawRawIp = true
+                    sharingTags.add("Direct Raw IP")
+                }
+                log.decision == PacketDecision.SHORT_CONN_BLOCKED.name -> {
+                    sawShortProbe = true
+                    sharingTags.add("Short Probes")
+                }
                 log.decision == PacketDecision.IP_SHARING_BLOCKED.name ||
-                    RuleEvaluator.isIpSharingHostOrPort(host, if (log.protocol.equals("UDP", true)) 17 else 6, log.destPort) -> {
+                    RuleEvaluator.isIpSharingHostOrPort(host, if (log.protocol.equals("UDP", true)) 17 else 6, port) -> {
                     sawIpSharing = true
                     sharingTags.add("IP / STUN")
                 }
@@ -89,7 +124,7 @@ object AppAuditAndSecurityEngine {
                     sharingTags.add("Overlay Trigger")
                 }
                 log.decision == PacketDecision.PUSH_BLOCKED.name ||
-                    RuleEvaluator.isPushMessagingEndpoint(host, log.destPort) -> {
+                    RuleEvaluator.isPushMessagingEndpoint(host, port) -> {
                     sawPush = true
                     sharingTags.add("Push / MQTT")
                 }
@@ -113,7 +148,19 @@ object AppAuditAndSecurityEngine {
         if (permProfile != null) {
             if (permProfile.entries.any { it.permissionName == Manifest.permission.SYSTEM_ALERT_WINDOW && it.isOsGranted }) {
                 sawOverlay = true
-                sharingTags.add("Overlay Perm")
+                sharingTags.add("Overlay / Blur Perm")
+            }
+            if (permProfile.entries.any { it.permissionName == Manifest.permission.WRITE_SETTINGS && it.isOsGranted }) {
+                sawWriteSettings = true
+                sharingTags.add("Write Settings Perm")
+            }
+            if (permProfile.entries.any {
+                    (it.permissionName == "android.permission.QUERY_ALL_PACKAGES" ||
+                        it.permissionName == Manifest.permission.PACKAGE_USAGE_STATS) && it.isOsGranted
+                }
+            ) {
+                sawOtherAppAccess = true
+                sharingTags.add("Other-App Access Perm")
             }
             if (permProfile.entries.any {
                     (it.permissionName == Manifest.permission.ACCESS_FINE_LOCATION ||
@@ -261,6 +308,102 @@ object AppAuditAndSecurityEngine {
                 )
             )
         }
+        if (sawOtherVpn && !rule.blockOtherVpnAccess && !prefs.blockOtherVpnsGlobal) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "other_vpn_${rule.packageName}",
+                    title = "Block competing VPN / tunnel endpoints",
+                    reason = "App contacted VPN, WireGuard, OpenVPN, SOCKS5, or relay endpoints.",
+                    actionLabel = "Block Other VPN",
+                    actionType = AppAuditActionType.BLOCK_OTHER_VPN,
+                    severity = SetupFlawSeverity.CRITICAL
+                )
+            )
+        }
+        if (sawWriteSettings && !rule.blockWriteSettings) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "write_settings_${rule.packageName}",
+                    title = "Guard Modify System Settings access",
+                    reason = "App holds WRITE_SETTINGS privilege to alter system parameters.",
+                    actionLabel = "Block WriteSet",
+                    actionType = AppAuditActionType.BLOCK_WRITE_SETTINGS,
+                    severity = SetupFlawSeverity.WARNING
+                )
+            )
+        }
+        if (sawOtherAppAccess && !rule.blockOtherAppAccess) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "other_app_access_${rule.packageName}",
+                    title = "Restrict cross-app / IPC access",
+                    reason = "App can enumerate other installed apps, read usage stats, or opened local loopback IPC.",
+                    actionLabel = "Block App Access",
+                    actionType = AppAuditActionType.BLOCK_OTHER_APP_ACCESS,
+                    severity = SetupFlawSeverity.WARNING
+                )
+            )
+        }
+        if (sawRawIp && !rule.blockDirectRawIp) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "raw_ip_${rule.packageName}",
+                    title = "Block direct raw-IP connections",
+                    reason = "App bypassed domain resolution using direct IP-literal connections.",
+                    actionLabel = "Block Raw IP",
+                    actionType = AppAuditActionType.BLOCK_RAW_IP,
+                    severity = SetupFlawSeverity.WARNING
+                )
+            )
+        }
+        if (sawPlayServices && !rule.blockGooglePlayServices) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "gms_${rule.packageName}",
+                    title = "Optional: Block Play Services telemetry",
+                    reason = "App contacted Google Play Services / Measurement / GMS endpoints.",
+                    actionLabel = "Block GMS",
+                    actionType = AppAuditActionType.BLOCK_PLAY_SERVICES,
+                    severity = SetupFlawSeverity.TIP
+                )
+            )
+        }
+        if (sawAds && !rule.blockAdsPerApp && !prefs.adBlockerGlobalEnabled) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "ads_app_${rule.packageName}",
+                    title = "Force-block ads for this app",
+                    reason = "Global AdBlocker is OFF, but this app contacted advertising networks.",
+                    actionLabel = "Block Ads",
+                    actionType = AppAuditActionType.BLOCK_ADS_APP,
+                    severity = SetupFlawSeverity.TIP
+                )
+            )
+        }
+        if (sawShortProbe && !rule.blockShortConnections) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "short_conn_${rule.packageName}",
+                    title = "Block short probe connections",
+                    reason = "Tiny ephemeral beacon/probe packets were detected.",
+                    actionLabel = "Block Short",
+                    actionType = AppAuditActionType.BLOCK_SHORT_CONNECTIONS,
+                    severity = SetupFlawSeverity.TIP
+                )
+            )
+        }
+        if (sawOverlay && !rule.blockBlurScreenOverlay) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "blur_overlay_${rule.packageName}",
+                    title = "Block blur / scrim overlay triggers",
+                    reason = "Stop floating dim/blur/overlay prompt signaling on this app.",
+                    actionLabel = "Block Blur",
+                    actionType = AppAuditActionType.BLOCK_BLUR_OVERLAY,
+                    severity = SetupFlawSeverity.WARNING
+                )
+            )
+        }
 
         val risk = computeAppRiskScore(
             rule = rule,
@@ -312,6 +455,9 @@ object AppAuditAndSecurityEngine {
         if (sawNearby && rule.allowLanNearby) score += 6
         if (rule.isAnyNetworkBlocked) score -= 18
         if (rule.noLogPolicy) score -= 5
+        if (rule.blockOtherVpnAccess) score -= 4
+        if (rule.blockDirectRawIp) score -= 3
+        if (rule.blockGooglePlayServices) score -= 3
         score -= (endpointBlocks * 2).coerceAtMost(12)
         return score.coerceIn(0, 100)
     }

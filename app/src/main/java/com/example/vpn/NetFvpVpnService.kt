@@ -250,13 +250,19 @@ class NetFvpVpnService : VpnService() {
         if (!userRequestedStop) {
             FirewallRuntimeHub.recordRevokeAlert()
             val canAutoReconnect = cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke
+            val competingVpns = runCatching {
+                MalwareAntivirusEngine.detectSystemAndInstalledVpns(applicationContext)
+                    .take(4)
+                    .joinToString { "${it.appName}${if (it.isPreconfiguredOem) " (System VPN)" else ""}" }
+            }.getOrDefault("")
+            val vpnHint = if (competingVpns.isNotBlank()) " Detected competing/system VPN(s): $competingVpns." else ""
             val detail = when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled ->
-                    "Another app or system action revoked the VPN slot. Android Kernel Lockdown blocked all traffic to prevent leaks."
+                    "Another app or system action revoked the VPN slot.$vpnHint Android Kernel Lockdown blocked all traffic to prevent leaks."
                 canAutoReconnect ->
-                    "Another app or system battery cleaner revoked Net FVP Super's VPN slot. Anti-Auto-Disconnect recovery has been armed."
+                    "Another app or system battery cleaner revoked Net FVP Super's VPN slot.$vpnHint Anti-Auto-Disconnect recovery has been armed."
                 else ->
-                    "Another app or system action revoked Net FVP Super's VPN slot. Enable 'Block connections without VPN' in Android VPN Settings for zero-nanosecond leak protection."
+                    "Another app or system action revoked Net FVP Super's VPN slot.$vpnHint Enable 'Block connections without VPN' in Android VPN Settings for zero-nanosecond leak protection."
             }
             serviceScope.launch {
                 repository.recordThreat(
@@ -699,7 +705,8 @@ class NetFvpVpnService : VpnService() {
                 endpoints = cachedEndpoints,
                 dnsBlocklist = cachedBlocklist,
                 reverseMappedDomain = forwardMappedDomain,
-                reversePtrHost = cachedPtrHost
+                reversePtrHost = cachedPtrHost,
+                selfPackage = packageName
             )
 
             val isBlocked = eval.decision != PacketDecision.ALLOWED
@@ -879,14 +886,20 @@ class NetFvpVpnService : VpnService() {
                                         "STREAM_PIN_LOCK_BLOCKED" -> "Livestream PIN-Lock Trigger Blocked"
                                         "STREAM_SERVER_CUT_BLOCKED" -> "Livestream Server-Cut Signal Blocked"
                                         "KEYLOGGER_BLOCKED" -> "Suspected Keylogger Channel Blocked"
+                                        "SHORT_CONN_BLOCKED" -> "Short / Ephemeral Connection Blocked"
+                                        "PLAY_SERVICES_BLOCKED" -> "Google Play Services Blocked"
+                                        "OTHER_VPN_BLOCKED" -> "Competing VPN / Tunnel Blocked"
+                                        "RAW_IP_BLOCKED" -> "Direct Raw-IP Access Blocked"
+                                        "CROSS_APP_BLOCKED" -> "Cross-App / Local IPC Blocked"
+                                        "BLUR_OVERLAY_BLOCKED" -> "Blur / Scrim Overlay Trigger Blocked"
                                         else -> "Firewall Threat Mitigated"
                                     },
                                     description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
                                     sourceInfo = pkgName,
                                     category = eval.threatCategory,
                                     severity = when (eval.threatCategory) {
-                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING", "KEYLOGGER_BLOCKED" -> ThreatSeverity.CRITICAL.name
-                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK", "STREAM_PIN_LOCK_BLOCKED", "STREAM_SERVER_CUT_BLOCKED" -> ThreatSeverity.HIGH.name
+                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING", "KEYLOGGER_BLOCKED", "OTHER_VPN_BLOCKED" -> ThreatSeverity.CRITICAL.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK", "STREAM_PIN_LOCK_BLOCKED", "STREAM_SERVER_CUT_BLOCKED", "RAW_IP_BLOCKED", "BLUR_OVERLAY_BLOCKED", "CROSS_APP_BLOCKED" -> ThreatSeverity.HIGH.name
                                         else -> ThreatSeverity.MEDIUM.name
                                     },
                                     actionTaken = eval.decision.label

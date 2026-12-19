@@ -20,7 +20,7 @@ import com.example.data.model.BlocklistCategory
         AppPermissionPolicyEntity::class,
         DiscoveredTrackerEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class NetFvpDatabase : RoomDatabase() {
@@ -163,6 +163,21 @@ abstract class NetFvpDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockShortConnections INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockWriteSettings INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockOtherAppAccess INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockAdsPerApp INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockDirectRawIp INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockBlurScreenOverlay INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockGooglePlayServices INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockOtherVpnAccess INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockCleartextHttpPerApp INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockQuicPerApp INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): NetFvpDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -170,7 +185,7 @@ abstract class NetFvpDatabase : RoomDatabase() {
                     NetFvpDatabase::class.java,
                     "net_fvp_super.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

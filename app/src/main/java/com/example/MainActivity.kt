@@ -838,7 +838,20 @@ fun NetFvpSuperAppRoot(
                                         viewModel.applyAppAuditSuggestion(rule, actionType) {
                                             openAppPermissionsFor(rule.packageName)
                                         }
-                                    }
+                                    },
+                                    onSetBlockShortConnections = { pkg, enabled -> viewModel.setBlockShortConnections(pkg, enabled) },
+                                    onSetBlockWriteSettings = { pkg, enabled -> viewModel.setBlockWriteSettings(pkg, enabled) },
+                                    onSetBlockOtherAppAccess = { pkg, enabled -> viewModel.setBlockOtherAppAccess(pkg, enabled) },
+                                    onSetBlockAdsPerApp = { pkg, enabled -> viewModel.setBlockAdsPerApp(pkg, enabled) },
+                                    onSetBlockDirectRawIp = { pkg, enabled -> viewModel.setBlockDirectRawIp(pkg, enabled) },
+                                    onSetBlockBlurScreenOverlay = { pkg, enabled -> viewModel.setBlockBlurScreenOverlay(pkg, enabled) },
+                                    onSetBlockGooglePlayServices = { pkg, enabled -> viewModel.setBlockGooglePlayServices(pkg, enabled) },
+                                    onSetBlockOtherVpnAccess = { pkg, enabled -> viewModel.setBlockOtherVpnAccess(pkg, enabled) },
+                                    onSetBlockOtherVpnForAll = { enabled -> viewModel.setBlockOtherVpnForAll(enabled) },
+                                    onSetBlockCleartextHttpPerApp = { pkg, enabled -> viewModel.setBlockCleartextHttpPerApp(pkg, enabled) },
+                                    onSetBlockQuicPerApp = { pkg, enabled -> viewModel.setBlockQuicPerApp(pkg, enabled) },
+                                    onOpenWriteSettings = { pkg -> viewModel.openAppWriteSettings(pkg) },
+                                    onOpenOverlaySettings = { pkg -> viewModel.openAppOsPermissions(pkg, true) }
                                 )
                             }
 
@@ -895,6 +908,7 @@ fun NetFvpSuperAppRoot(
                                 val installedVpnCompanions by viewModel.installedVpnCompanions.collectAsStateWithLifecycle()
                                 val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
                                 val antiDisconnectKillers by viewModel.antiDisconnectKillers.collectAsStateWithLifecycle()
+                                val detectedVpns by viewModel.detectedVpns.collectAsStateWithLifecycle()
                                 val keyloggerRisks by viewModel.keyloggerRisks.collectAsStateWithLifecycle()
                                 val pendingDiscoveredCount by viewModel.pendingDiscoveredCount.collectAsStateWithLifecycle()
 
@@ -945,7 +959,12 @@ fun NetFvpSuperAppRoot(
                                     onOpenInputMethodSettings = openInputMethodSettings,
                                     onSetBlockLogSharingForAll = { viewModel.setBlockLogSharingForAll(it) },
                                     onSetNoLogPolicyForAll = { viewModel.setNoLogPolicyForAll(it) },
-                                    onBlockKeyloggerApp = { pkg -> viewModel.blockPackageFromAudit(pkg) }
+                                    onBlockKeyloggerApp = { pkg -> viewModel.blockPackageFromAudit(pkg) },
+                                    detectedVpns = detectedVpns,
+                                    onBlockCompetingVpnApp = { pkg, block -> viewModel.blockCompetingVpnApp(pkg, block) },
+                                    onBlockAllCompetingVpns = { viewModel.blockAllCompetingVpnsNow() },
+                                    onOpenSystemAppDetails = { pkg -> viewModel.openSystemAppDetails(pkg) },
+                                    onSetBlockOtherVpnForAll = { enabled -> viewModel.setBlockOtherVpnForAll(enabled) }
                                 )
                             }
 

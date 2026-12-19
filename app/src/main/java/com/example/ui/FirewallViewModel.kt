@@ -38,6 +38,7 @@ import com.example.data.model.AppThemeOption
 import com.example.data.model.AvCloudSyncResult
 import com.example.data.model.AvScanReport
 import com.example.data.model.BlocklistCategory
+import com.example.data.model.DetectedVpnApp
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.DnsSelfTestResult
@@ -297,6 +298,9 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _antiDisconnectKillers = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val antiDisconnectKillers: StateFlow<List<Pair<String, String>>> = _antiDisconnectKillers.asStateFlow()
 
+    private val _detectedVpns = MutableStateFlow<List<DetectedVpnApp>>(emptyList())
+    val detectedVpns: StateFlow<List<DetectedVpnApp>> = _detectedVpns.asStateFlow()
+
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
@@ -353,10 +357,14 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             _nearbyAuditApps.value = repository.initializeSeedAndSyncApps()
             _isSyncingApps.value = false
 
-            // Reuse cached app labels to avoid reopening ~120 APK/RRO assets during audit
-            val cachedLabels = repository.getAllRulesSnapshot().associate { it.packageName to it.appName }
+            val allRulesInit = repository.getAllRulesSnapshot()
+            val cachedLabels = allRulesInit.associate { it.packageName to it.appName }
+            val blockedPkgsInit = allRulesInit
+                .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
+                .mapTo(HashSet()) { it.packageName }
             _deviceSecurityAudit.value = DeviceSecurityAuditor.runFullAudit(app, cachedLabels)
             _antiDisconnectKillers.value = MalwareAntivirusEngine.detectCompetingKillerApps(app)
+            _detectedVpns.value = MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, blockedPkgsInit)
             if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
                 _appStorageUsage.value = SafeStorageCleanerEngine.queryDeviceAppStorageStats(app)
             }
@@ -393,9 +401,14 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             _storageOverview.value = healthSnap.storage
             _deviceHealth.value = healthSnap
             _installedVpnCompanions.value = ProxyChainEngine.detectInstalledVpnCompanions(app)
-            val cachedLabels = repository.getAllRulesSnapshot().associate { it.packageName to it.appName }
+            val allRulesResume = repository.getAllRulesSnapshot()
+            val cachedLabels = allRulesResume.associate { it.packageName to it.appName }
+            val blockedPkgsResume = allRulesResume
+                .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
+                .mapTo(HashSet()) { it.packageName }
             _deviceSecurityAudit.value = DeviceSecurityAuditor.runFullAudit(app, cachedLabels)
             _antiDisconnectKillers.value = MalwareAntivirusEngine.detectCompetingKillerApps(app)
+            _detectedVpns.value = MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, blockedPkgsResume)
             if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
                 _appStorageUsage.value = SafeStorageCleanerEngine.queryDeviceAppStorageStats(app)
             }
@@ -916,6 +929,10 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             _deviceSecurityAudit.value = auditReport
             val killers = MalwareAntivirusEngine.detectCompetingKillerApps(app)
             _antiDisconnectKillers.value = killers
+            val blockedPkgsScan = rules
+                .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
+                .mapTo(HashSet()) { it.packageName }
+            _detectedVpns.value = MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, blockedPkgsScan)
             val keyloggers = AppAuditAndSecurityEngine.scanAntiKeyloggers(app)
             _keyloggerRisks.value = keyloggers
             val modeSeen = DiscoveryScannerEngine.currentModeLabel(preferences.value)
@@ -1130,6 +1147,180 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setBlockShortConnections(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockShortConnections(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Short connection/probe blocker ON" else "Short connection blocker OFF")
+        }
+    }
+
+    fun setBlockWriteSettings(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockWriteSettings(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Write-settings shield ON (use OS Settings button to revoke)" else "Write-settings shield OFF")
+        }
+    }
+
+    fun setBlockOtherAppAccess(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockOtherAppAccess(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Cross-app / local IPC access BLOCKED" else "Cross-app / local IPC access allowed")
+        }
+    }
+
+    fun setBlockAdsPerApp(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockAdsPerApp(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Advertising force-BLOCKED for app" else "Per-app ad force-block OFF")
+        }
+    }
+
+    fun setBlockDirectRawIp(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockDirectRawIp(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Direct Raw-IP connections BLOCKED for app" else "Direct Raw-IP connections allowed")
+        }
+    }
+
+    fun setBlockBlurScreenOverlay(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockBlurScreenOverlay(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Blur screen / overlay scrim blocker ON" else "Blur screen / overlay scrim blocker OFF")
+        }
+    }
+
+    fun setBlockGooglePlayServices(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockGooglePlayServices(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Google Play Services / GMS network BLOCKED" else "Google Play Services / GMS allowed")
+        }
+    }
+
+    fun setBlockOtherVpnAccess(packageName: String, enabled: Boolean) {
+        if (packageName == app.packageName) {
+            emitMessage("Net FVP Super protects itself and cannot block its own VPN tunnel.")
+            return
+        }
+        viewModelScope.launch {
+            repository.setBlockOtherVpnAccess(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Other VPN tunnel access BLOCKED for app" else "Other VPN tunnel access allowed")
+        }
+    }
+
+    fun setBlockOtherVpnForAll(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockOtherVpnForAll(enabled)
+            prefsRepo.update { it.copy(blockOtherVpnsGlobal = enabled) }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage(
+                if (enabled) "Blocked competing VPN tunnels for ALL apps (Net FVP Super excluded)"
+                else "Lifted competing VPN block for all apps"
+            )
+        }
+    }
+
+    fun setBlockCleartextHttpPerApp(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockCleartextHttpPerApp(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Cleartext HTTP (port 80) BLOCKED for app" else "Cleartext HTTP allowed for app")
+        }
+    }
+
+    fun setBlockQuicPerApp(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockQuicPerApp(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "QUIC / UDP 443 BLOCKED for app" else "QUIC / UDP 443 allowed for app")
+        }
+    }
+
+    fun blockCompetingVpnApp(packageName: String, block: Boolean) {
+        if (packageName == app.packageName) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val rules = repository.getAllRulesSnapshot()
+            val rule = rules.firstOrNull { it.packageName == packageName }
+            if (rule != null) {
+                repository.upsertAppRule(
+                    rule.copy(
+                        applyRules = true,
+                        allowWifi = !block,
+                        allowSim1 = !block,
+                        allowSim2 = !block,
+                        allowOtherNetwork = !block,
+                        allowForeground = !block,
+                        allowBackground = !block,
+                        allowScreenOff = !block,
+                        blockOtherVpnAccess = block,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = System.currentTimeMillis()
+                    )
+                )
+            }
+            val updatedRules = repository.getAllRulesSnapshot()
+            val blockedPkgs = updatedRules
+                .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
+                .mapTo(HashSet()) { it.packageName }
+            _detectedVpns.value = MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, blockedPkgs)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (block) "Blocked competing VPN network & tunnel access" else "Restored network access for VPN app")
+        }
+    }
+
+    fun blockAllCompetingVpnsNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val detected = _detectedVpns.value.ifEmpty {
+                MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, emptySet())
+            }
+            val rulesByPkg = repository.getAllRulesSnapshot().associateBy { it.packageName }
+            var count = 0
+            for (vpn in detected) {
+                if (vpn.packageName == app.packageName) continue
+                val rule = rulesByPkg[vpn.packageName] ?: continue
+                repository.upsertAppRule(
+                    rule.copy(
+                        applyRules = true,
+                        allowWifi = false,
+                        allowSim1 = false,
+                        allowSim2 = false,
+                        allowOtherNetwork = false,
+                        allowForeground = false,
+                        allowBackground = false,
+                        allowScreenOff = false,
+                        blockOtherVpnAccess = true,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = System.currentTimeMillis()
+                    )
+                )
+                count++
+            }
+            repository.setBlockOtherVpnForAll(true)
+            prefsRepo.update { it.copy(blockOtherVpnsGlobal = true) }
+            val updatedRules = repository.getAllRulesSnapshot()
+            val blockedPkgs = updatedRules
+                .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
+                .mapTo(HashSet()) { it.packageName }
+            _detectedVpns.value = MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, blockedPkgs)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage("Blocked $count detected competing/system VPN app(s) + global VPN guard ON")
+        }
+    }
+
+    fun openAppWriteSettings(packageName: String) {
+        val ok = AppPermissionsEngine.openWriteSettingsPage(app, packageName)
+        if (!ok) emitMessage("Could not open Write Settings page for this app")
+    }
+
     fun applyAppAuditSuggestion(rule: AppRuleEntity, actionType: AppAuditActionType, onOpenPermissions: () -> Unit) {
         when (actionType) {
             AppAuditActionType.DISCONNECT_APP -> {
@@ -1155,6 +1346,14 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             AppAuditActionType.BLOCK_PUSH_BG -> setPushControls(rule.packageName, rule.blockPushForeground, true, rule.blockPushInApp)
             AppAuditActionType.BLOCK_OVERLAY_TRIGGERS -> setBlockOverlayTriggers(rule.packageName, true)
             AppAuditActionType.ENABLE_STREAM_DEFENSE -> setStreamDefenseControls(rule.packageName, true, true, true)
+            AppAuditActionType.BLOCK_SHORT_CONNECTIONS -> setBlockShortConnections(rule.packageName, true)
+            AppAuditActionType.BLOCK_WRITE_SETTINGS -> setBlockWriteSettings(rule.packageName, true)
+            AppAuditActionType.BLOCK_OTHER_APP_ACCESS -> setBlockOtherAppAccess(rule.packageName, true)
+            AppAuditActionType.BLOCK_ADS_APP -> setBlockAdsPerApp(rule.packageName, true)
+            AppAuditActionType.BLOCK_RAW_IP -> setBlockDirectRawIp(rule.packageName, true)
+            AppAuditActionType.BLOCK_BLUR_OVERLAY -> setBlockBlurScreenOverlay(rule.packageName, true)
+            AppAuditActionType.BLOCK_PLAY_SERVICES -> setBlockGooglePlayServices(rule.packageName, true)
+            AppAuditActionType.BLOCK_OTHER_VPN -> setBlockOtherVpnAccess(rule.packageName, true)
             AppAuditActionType.OPEN_PERMISSIONS -> onOpenPermissions()
         }
     }
