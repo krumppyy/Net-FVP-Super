@@ -484,6 +484,9 @@ class NetFvpVpnService : VpnService() {
 
     private suspend fun refreshRuleSnapshots() {
         cachedPrefs = repository.preferences.getSnapshot()
+        if (cachedPrefs.isolationSessionActive && cachedPrefs.isolatedPackages.isNotEmpty() && !com.example.isolation.IsolationBoxRuntime.state.value.isRunning) {
+            com.example.isolation.IsolationBoxRuntime.startOrUpdatePersistentSession(applicationContext, cachedPrefs.isolatedPackages)
+        }
         val rules = repository.getAllRulesSnapshot()
         cachedRulesByPkg = rules.associateBy { it.packageName }
         cachedRulesByUidList = rules.groupBy { it.uid }
@@ -751,8 +754,10 @@ class NetFvpVpnService : VpnService() {
                 else -> "IP"
             }
 
-            // Queue async non-blocking PTR reverse DNS lookup for routable non-local/non-multicast IPs
-            if (cachedPtrHost.isBlank() &&
+            // Queue async non-blocking PTR reverse DNS lookup ONLY when allowed (disabled by default in Zero-Log mode to avoid OS resolver bypass!)
+            if (!cachedPrefs.vpnStrictZeroLogMode &&
+                !cachedPrefs.disableSystemPtrLookups &&
+                cachedPtrHost.isBlank() &&
                 !isLocalTunAddress(parsed.destIp) &&
                 !isNonRoutableForPtr(parsed.destIp) &&
                 inFlightPtrLookups.add(parsed.destIp)
@@ -775,27 +780,48 @@ class NetFvpVpnService : VpnService() {
                 }
             }
 
-            // Non-blocking enqueue into bounded batch flusher (eliminates per-packet SQLite write locks)
-            logChannel.trySend(
-                ConnectionLogEntity(
-                    uid = uid,
+            // Always-on Discovery Scanner (runs in OPEN, SECURE & LOCKDOWN modes so newly found trackers can be blocked manually)
+            if (cachedPrefs.backgroundDiscoveryScanEnabled) {
+                val hit = DiscoveryScannerEngine.classifyObservation(
                     packageName = pkgName,
                     appName = appName,
-                    executionState = eval.executionState.name,
-                    transportLabel = cachedNetState.badgeLabel,
-                    protocol = parsed.protocolName,
-                    sourceIp = parsed.sourceIp,
+                    domain = displayDomain,
                     destIp = parsed.destIp,
+                    protocolNumber = parsed.protocolNumber,
                     destPort = parsed.destPort,
-                    resolvedDomain = displayDomain,
-                    reverseResolvedHost = cachedPtrHost,
-                    resolutionSource = resSource,
-                    decision = eval.decision.name,
-                    reason = eval.reason,
-                    bytesUp = length.toLong(),
-                    bytesDown = 0L
+                    decision = eval.decision,
+                    modeSeen = DiscoveryScannerEngine.currentModeLabel(cachedPrefs)
                 )
-            )
+                if (hit != null) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        runCatching { repository.recordDiscoveredHit(hit) }
+                    }
+                }
+            }
+
+            // Strict Zero-Log VPN Mode stops persistent connection log disk writes
+            if (!cachedPrefs.vpnStrictZeroLogMode) {
+                logChannel.trySend(
+                    ConnectionLogEntity(
+                        uid = uid,
+                        packageName = pkgName,
+                        appName = appName,
+                        executionState = eval.executionState.name,
+                        transportLabel = cachedNetState.badgeLabel,
+                        protocol = parsed.protocolName,
+                        sourceIp = parsed.sourceIp,
+                        destIp = parsed.destIp,
+                        destPort = parsed.destPort,
+                        resolvedDomain = displayDomain,
+                        reverseResolvedHost = cachedPtrHost,
+                        resolutionSource = resSource,
+                        decision = eval.decision.name,
+                        reason = eval.reason,
+                        bytesUp = length.toLong(),
+                        bytesDown = 0L
+                    )
+                )
+            }
 
             if (eval.threatCategory != null || (eval.triggerInteractiveAlert && rule != null)) {
                 if (eval.threatCategory == "DNS_TUNNEL") {
@@ -831,6 +857,11 @@ class NetFvpVpnService : VpnService() {
                                         "PAYMENT_CLEARTEXT" -> "Payment Shield Blocked Insecure HTTP"
                                         "PAYMENT_QUIC" -> "Payment Shield Forced Audited TLS (Blocked QUIC)"
                                         "PAYMENT_STUN" -> "Payment Shield Blocked WebRTC/STUN Leak"
+                                        "IP_SHARING" -> "IP-Sharing / STUN Probe Blocked"
+                                        "LOCATION_BLOCK" -> "Live / Geo-IP Location Endpoint Blocked"
+                                        "LIVESTREAM_TELEMETRY" -> "Livestream SDK Telemetry Blocked (Media Preserved)"
+                                        "STREAM_PUSH_CONTROL" -> "Livestream Push/Control Telemetry Blocked"
+                                        "ISOLATION_TRACKER_AD" -> "Isolation Box Stripped Ad / Tracker"
                                         else -> "Firewall Threat Mitigated"
                                     },
                                     description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
@@ -838,7 +869,7 @@ class NetFvpVpnService : VpnService() {
                                     category = eval.threatCategory,
                                     severity = when (eval.threatCategory) {
                                         "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING" -> ThreatSeverity.CRITICAL.name
-                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN" -> ThreatSeverity.HIGH.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK" -> ThreatSeverity.HIGH.name
                                         else -> ThreatSeverity.MEDIUM.name
                                     },
                                     actionTaken = eval.decision.label
@@ -974,13 +1005,13 @@ class NetFvpVpnService : VpnService() {
                 return primaryResult to false
             }
 
-            // Secondary encrypted DoH failover prevents plaintext ISP downgrade when primary DoH blips
-            val failoverUrl = if (prefs.dohProvider == DohProvider.QUAD9) {
-                DohProvider.CLOUDFLARE.url
-            } else {
+            // Secondary encrypted DoH failover uses ONLY audited zero-log providers (Mullvad / DNS0.eu / Quad9)
+            val failoverCandidates = listOf(
+                DohProvider.MULLVAD.url,
+                DohProvider.DNS0_ZERO.url,
                 DohProvider.QUAD9.url
-            }
-            if (failoverUrl != primaryUrl) {
+            ).filter { it != primaryUrl }
+            for (failoverUrl in failoverCandidates) {
                 val failoverResult = executeDohPost(failoverUrl, dnsPayload)
                 if (failoverResult != null && failoverResult.size >= 12) {
                     return failoverResult to true
@@ -988,8 +1019,13 @@ class NetFvpVpnService : VpnService() {
             }
         }
 
+        // Block unencrypted plaintext UDP port 53 fallback unless user explicitly opted in (never allowed in Strict Zero-Log mode!)
+        if (!prefs.allowPlaintextDnsFallback || prefs.vpnStrictZeroLogMode) {
+            return null to false
+        }
+
         val udpFallback = runCatching {
-            val upstreamIp = prefs.dohProvider.bootstrapIp.ifBlank { "1.1.1.1" }
+            val upstreamIp = prefs.dohProvider.bootstrapIp.ifBlank { "194.242.2.2" }
             val socket = DatagramSocket()
             protect(socket)
             socket.soTimeout = 2500

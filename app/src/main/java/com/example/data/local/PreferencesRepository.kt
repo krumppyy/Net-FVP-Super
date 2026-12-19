@@ -148,6 +148,18 @@ class PreferencesRepository(private val context: Context) {
         val LAST_AV_CLOUD_SYNC_MS = longPreferencesKey("last_av_cloud_sync_ms")
         val AV_CLOUD_SIG_COUNT = intPreferencesKey("av_cloud_sig_count")
         val IGNORED_AV_PACKAGES = stringSetPreferencesKey("ignored_av_packages")
+        // Strict Zero-Log VPN, IP/Location Block, Discovery Scanner, Stream Hold & Isolation Session
+        val VPN_STRICT_ZERO_LOG = booleanPreferencesKey("vpn_strict_zero_log")
+        val ALLOW_PLAINTEXT_DNS_FALLBACK = booleanPreferencesKey("allow_plaintext_dns_fallback")
+        val DISABLE_SYSTEM_PTR_LOOKUPS = booleanPreferencesKey("disable_system_ptr_lookups")
+        val BLOCK_IP_SHARING_GLOBAL = booleanPreferencesKey("block_ip_sharing_global")
+        val BLOCK_LOCATION_ENDPOINTS_GLOBAL = booleanPreferencesKey("block_location_endpoints_global")
+        val BG_DISCOVERY_SCAN_ENABLED = booleanPreferencesKey("bg_discovery_scan_enabled")
+        val STREAM_HOLD_PRESERVE_MEDIA = booleanPreferencesKey("stream_hold_preserve_media")
+        val STREAM_BLOCK_PUSH_TELEMETRY = booleanPreferencesKey("stream_block_push_telemetry")
+        val LOCKDOWN_ESSENTIAL_DEFAULT = booleanPreferencesKey("lockdown_essential_default")
+        val ISOLATION_SESSION_ACTIVE = booleanPreferencesKey("isolation_session_active")
+        val ISOLATION_BLOCK_IP_LOC = booleanPreferencesKey("isolation_block_ip_loc")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -268,7 +280,18 @@ class PreferencesRepository(private val context: Context) {
         lastAvScanMs = prefs[Keys.LAST_AV_SCAN_MS] ?: 0L,
         lastAvCloudSyncMs = prefs[Keys.LAST_AV_CLOUD_SYNC_MS] ?: 0L,
         avCloudSignatureCount = prefs[Keys.AV_CLOUD_SIG_COUNT] ?: 0,
-        ignoredAvPackages = prefs[Keys.IGNORED_AV_PACKAGES] ?: emptySet()
+        ignoredAvPackages = prefs[Keys.IGNORED_AV_PACKAGES] ?: emptySet(),
+        vpnStrictZeroLogMode = prefs[Keys.VPN_STRICT_ZERO_LOG] ?: false,
+        allowPlaintextDnsFallback = prefs[Keys.ALLOW_PLAINTEXT_DNS_FALLBACK] ?: false,
+        disableSystemPtrLookups = prefs[Keys.DISABLE_SYSTEM_PTR_LOOKUPS] ?: true,
+        blockIpSharingGlobal = prefs[Keys.BLOCK_IP_SHARING_GLOBAL] ?: false,
+        blockLocationEndpointsGlobal = prefs[Keys.BLOCK_LOCATION_ENDPOINTS_GLOBAL] ?: false,
+        backgroundDiscoveryScanEnabled = prefs[Keys.BG_DISCOVERY_SCAN_ENABLED] ?: true,
+        streamHoldPreserveMediaOnKillSwitch = prefs[Keys.STREAM_HOLD_PRESERVE_MEDIA] ?: true,
+        streamBlockPushAndTelemetry = prefs[Keys.STREAM_BLOCK_PUSH_TELEMETRY] ?: true,
+        lockdownEssentialOnlyDefault = prefs[Keys.LOCKDOWN_ESSENTIAL_DEFAULT] ?: true,
+        isolationSessionActive = prefs[Keys.ISOLATION_SESSION_ACTIVE] ?: false,
+        isolationBlockIpAndLocation = prefs[Keys.ISOLATION_BLOCK_IP_LOC] ?: true
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -384,6 +407,17 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LAST_AV_CLOUD_SYNC_MS] = updated.lastAvCloudSyncMs
             prefs[Keys.AV_CLOUD_SIG_COUNT] = updated.avCloudSignatureCount
             prefs[Keys.IGNORED_AV_PACKAGES] = updated.ignoredAvPackages
+            prefs[Keys.VPN_STRICT_ZERO_LOG] = updated.vpnStrictZeroLogMode
+            prefs[Keys.ALLOW_PLAINTEXT_DNS_FALLBACK] = updated.allowPlaintextDnsFallback
+            prefs[Keys.DISABLE_SYSTEM_PTR_LOOKUPS] = updated.disableSystemPtrLookups
+            prefs[Keys.BLOCK_IP_SHARING_GLOBAL] = updated.blockIpSharingGlobal
+            prefs[Keys.BLOCK_LOCATION_ENDPOINTS_GLOBAL] = updated.blockLocationEndpointsGlobal
+            prefs[Keys.BG_DISCOVERY_SCAN_ENABLED] = updated.backgroundDiscoveryScanEnabled
+            prefs[Keys.STREAM_HOLD_PRESERVE_MEDIA] = updated.streamHoldPreserveMediaOnKillSwitch
+            prefs[Keys.STREAM_BLOCK_PUSH_TELEMETRY] = updated.streamBlockPushAndTelemetry
+            prefs[Keys.LOCKDOWN_ESSENTIAL_DEFAULT] = updated.lockdownEssentialOnlyDefault
+            prefs[Keys.ISOLATION_SESSION_ACTIVE] = updated.isolationSessionActive
+            prefs[Keys.ISOLATION_BLOCK_IP_LOC] = updated.isolationBlockIpAndLocation
         }
     }
 

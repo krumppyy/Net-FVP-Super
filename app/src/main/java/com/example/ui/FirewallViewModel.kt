@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.NetFvpApp
 import com.example.data.local.AppRuleEntity
 import com.example.data.local.ConnectionLogEntity
+import com.example.data.local.DiscoveredTrackerEntity
 import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.EndpointRuleEntity
 import com.example.data.local.SecureNoteEntity
@@ -22,6 +23,10 @@ import com.example.data.local.VaultCredentialEntity
 import com.example.data.local.VaultCrypto
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.AppPermissionProfile
+import com.example.data.model.SetupFixAction
+import com.example.data.model.SetupFlawItem
+import com.example.vpn.DiscoveryScannerEngine
+import com.example.vpn.SetupAuditEngine
 import com.example.data.model.AppStorageUsageInfo
 import com.example.data.model.AppThemeOption
 import com.example.data.model.AvCloudSyncResult
@@ -190,6 +195,21 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         0
     )
 
+    val discoveredTrackers: StateFlow<List<DiscoveredTrackerEntity>> = repository.discoveredTrackersFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val pendingDiscoveredCount: StateFlow<Int> = repository.pendingDiscoveredCountFlow.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        0
+    )
+
+    private val _setupFlaws = MutableStateFlow<List<SetupFlawItem>>(emptyList())
+    val setupFlaws: StateFlow<List<SetupFlawItem>> = _setupFlaws.asStateFlow()
+
     private val _nearbyAuditApps = MutableStateFlow<List<NearbyAuditApp>>(emptyList())
     val nearbyAuditApps: StateFlow<List<NearbyAuditApp>> = _nearbyAuditApps.asStateFlow()
 
@@ -328,11 +348,16 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
                 _appStorageUsage.value = SafeStorageCleanerEngine.queryDeviceAppStorageStats(app)
             }
+            if (currentPrefs.isolationSessionActive && currentPrefs.isolatedPackages.isNotEmpty()) {
+                IsolationBoxRuntime.startOrUpdatePersistentSession(app, currentPrefs.isolatedPackages)
+            }
             if (currentPrefs.avCloudAutoUpdateDaily &&
+                !currentPrefs.vpnStrictZeroLogMode &&
                 (System.currentTimeMillis() - currentPrefs.lastAvCloudSyncMs >= 23L * 60L * 60L * 1000L)
             ) {
                 syncAvCloudDb(silentAuto = true)
             }
+            refreshSetupAudit()
         }
     }
 
@@ -716,6 +741,230 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 if (isPayment) "Tagged as Payment/Banking app for Quick Payment Shield"
                 else "Removed Payment app tag"
             )
+        }
+    }
+
+    fun allowAppInLockdownEssential(packageName: String) {
+        viewModelScope.launch {
+            repository.allowAppInLockdownEssential(packageName)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage("Allowed in Lockdown (Essential-Only: ads, trackers, LAN, IP & location blocked)")
+        }
+    }
+
+    fun setLockdownEssentialOnly(packageName: String, essentialOnly: Boolean) {
+        viewModelScope.launch {
+            repository.setLockdownEssentialOnly(packageName, essentialOnly)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (essentialOnly) "Essential-Only Lockdown ON (trackers & ads stripped)"
+                else "Essential-Only Lockdown OFF"
+            )
+        }
+    }
+
+    fun setStreamHold(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setStreamHold(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage(
+                if (enabled) "Stream Hold ON — keeps live media active across Kill-Switch ON/OFF while blocking SDK telemetry"
+                else "Stream Hold OFF"
+            )
+        }
+    }
+
+    fun setBlockIpSharing(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockIpSharing(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "IP-Sharing / STUN blocked for app" else "IP-Sharing filter lifted for app")
+        }
+    }
+
+    fun setBlockLocationSharing(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockLocationSharing(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Live / Geo-IP location endpoints blocked for app" else "Location endpoint filter lifted for app")
+        }
+    }
+
+    fun enableStrictZeroLogMode(enabled: Boolean) {
+        updatePreferences { cur ->
+            if (enabled) {
+                cur.copy(
+                    vpnStrictZeroLogMode = true,
+                    allowPlaintextDnsFallback = false,
+                    disableSystemPtrLookups = true,
+                    dohEnabled = true,
+                    dohProvider = if (cur.dohProvider.isStrictZeroLog) cur.dohProvider else DohProvider.MULLVAD_ADBLOCK
+                )
+            } else {
+                cur.copy(vpnStrictZeroLogMode = false)
+            }
+        }
+        viewModelScope.launch {
+            if (enabled) repository.clearConnectionLogs()
+            refreshSetupAudit()
+        }
+        emitMessage(
+            if (enabled) "Strict Zero-Log Mode ON — disk packet logs wiped & paused, Zero-Log DoH enforced"
+            else "Local traffic logging resumed"
+        )
+    }
+
+    fun blockDiscoveredForApp(item: DiscoveredTrackerEntity) {
+        viewModelScope.launch {
+            repository.blockDiscoveredForApp(item)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage("Blocked ${item.hostOrIp} for ${item.appName}")
+        }
+    }
+
+    fun blockDiscoveredGlobally(item: DiscoveredTrackerEntity) {
+        viewModelScope.launch {
+            repository.blockDiscoveredGlobally(item)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage("Blocked ${item.hostOrIp} globally across all apps")
+        }
+    }
+
+    fun trustDiscoveredItem(item: DiscoveredTrackerEntity) {
+        viewModelScope.launch {
+            repository.trustDiscoveredItem(item)
+            emitMessage("Marked ${item.hostOrIp} as allowed")
+        }
+    }
+
+    fun clearDiscoveredTrackers() {
+        viewModelScope.launch {
+            repository.clearDiscoveredTrackers()
+            emitMessage("Cleared discovered trackers list")
+        }
+    }
+
+    fun runModificationDiscoveryScan() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rules = repository.getAllRulesSnapshot()
+            val policies = repository.getPermissionPoliciesSnapshot()
+            val profiles = AppPermissionsEngine.loadPermissionProfiles(app, rules.associateBy { it.packageName }, policies)
+            _permissionProfiles.value = profiles
+            val modeSeen = DiscoveryScannerEngine.currentModeLabel(preferences.value)
+            val findings = DiscoveryScannerEngine.scanForModifications(rules, profiles, modeSeen)
+            repository.recordModificationFindings(findings)
+            refreshSetupAudit()
+            emitMessage("Discovery scan checked ${rules.size} apps — found ${findings.size} modification/drift item(s)")
+        }
+    }
+
+    fun refreshSetupAudit() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val rules = appRules.value.ifEmpty { repository.getAllRulesSnapshot() }
+            val flaws = SetupAuditEngine.analyze(
+                isVpnRunning = isVpnRunning.value,
+                prefs = preferences.value,
+                net = activeNetwork.value,
+                audit = _deviceSecurityAudit.value,
+                readiness = _permissionReadiness.value,
+                appRules = rules,
+                permissionProfiles = _permissionProfiles.value,
+                antiDisconnectKillers = _antiDisconnectKillers.value
+            )
+            _setupFlaws.value = flaws
+        }
+    }
+
+    fun applySetupFlawFix(flaw: SetupFlawItem) {
+        viewModelScope.launch {
+            when (flaw.action) {
+                SetupFixAction.ENABLE_ZERO_LOG_VPN -> enableStrictZeroLogMode(true)
+                SetupFixAction.SWITCH_ZERO_LOG_DOH -> setDohProvider(SetupAuditEngine.recommendedZeroLogDoh())
+                SetupFixAction.DISABLE_PLAINTEXT_DNS -> {
+                    prefsRepo.update { it.copy(allowPlaintextDnsFallback = false) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Blocked plaintext UDP port 53 fallback")
+                }
+                SetupFixAction.DISABLE_SYSTEM_PTR -> {
+                    prefsRepo.update { it.copy(disableSystemPtrLookups = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Disabled OS reverse-DNS PTR lookups")
+                }
+                SetupFixAction.ENABLE_IP_SHARING_BLOCK -> {
+                    prefsRepo.update { it.copy(blockIpSharingGlobal = true, blockStunWebRtcLeaks = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Global IP-Sharing / STUN Shield enabled")
+                }
+                SetupFixAction.ENABLE_LOCATION_BLOCK -> {
+                    prefsRepo.update { it.copy(blockLocationEndpointsGlobal = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Global Location & Geo-IP Endpoint Shield enabled")
+                }
+                SetupFixAction.ENABLE_IPV6_QUIC_STUN_GUARD -> {
+                    prefsRepo.update { it.copy(ipv6LeakProtection = true, blockQuicUdp443 = true, blockStunWebRtcLeaks = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("IPv6, QUIC & STUN leak guards armed")
+                }
+                SetupFixAction.ENABLE_STREAM_HOLD -> {
+                    val count = repository.enableStreamHoldForAllLivestreamApps()
+                    prefsRepo.update { it.copy(streamHoldPreserveMediaOnKillSwitch = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Stream Hold enabled on $count livestream app(s)")
+                }
+                SetupFixAction.FIX_STREAM_LOCKDOWN_CONFLICT -> {
+                    prefsRepo.update { it.copy(streamHoldPreserveMediaOnKillSwitch = true, livestreamAntiCutEnabled = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Active livestreams will now stay connected during Kill-Switch")
+                }
+                SetupFixAction.ARM_ISOLATION_BOX -> startPersistentIsolationBox()
+                SetupFixAction.ENABLE_ISOLATION_STRIP_ADS -> {
+                    prefsRepo.update { it.copy(isolationStripAdsTrackers = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Isolation Box ad & tracker stripping enabled")
+                }
+                SetupFixAction.ENABLE_ISOLATION_IP_LOC_BLOCK -> {
+                    prefsRepo.update { it.copy(isolationBlockIpAndLocation = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Isolation Box IP & Location shield enabled")
+                }
+                SetupFixAction.ENABLE_CLOUD_AV_AUTO -> {
+                    prefsRepo.update { it.copy(avCloudAutoUpdateDaily = true) }
+                    AvCloudUpdateJobService.scheduleOrCancel(app, true)
+                    emitMessage("Daily free AV cloud feed updates enabled")
+                }
+                SetupFixAction.SYNC_AV_CLOUD_NOW -> syncAvCloudDb()
+                SetupFixAction.APPLY_RULES_TO_BYPASSED_APPS -> {
+                    repository.applyRulesToAllBypassed()
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Re-applied firewall rules to all bypassed apps")
+                }
+                SetupFixAction.ENABLE_ANTI_DISCONNECT -> {
+                    prefsRepo.update { it.copy(preventAutoDisconnect = true, autoReconnectOnRevoke = true) }
+                    emitMessage("Anti-Auto-Disconnect watchdog armed")
+                }
+                SetupFixAction.ENABLE_DISCOVERY_SCANNER -> {
+                    prefsRepo.update { it.copy(backgroundDiscoveryScanEnabled = true) }
+                    emitMessage("Background Discovery Scanner enabled")
+                }
+                else -> Unit
+            }
+            refreshSetupAudit()
+        }
+    }
+
+    fun applyAllSafeSetupFixes() {
+        val fixables = _setupFlaws.value.filter { it.isAutoFixable }
+        if (fixables.isEmpty()) {
+            emitMessage("No auto-fixable flaws found")
+            return
+        }
+        viewModelScope.launch {
+            fixables.forEach { applySetupFlawFix(it) }
+            emitMessage("Applied ${fixables.size} safe setup fix(es)")
         }
     }
 
@@ -1238,8 +1487,10 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
 
     fun startPersistentIsolationBox() {
         val pkgs = preferences.value.isolatedPackages
+        viewModelScope.launch { prefsRepo.update { it.copy(isolationSessionActive = true) } }
         IsolationBoxRuntime.startOrUpdatePersistentSession(app, pkgs)
         NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
+        refreshSetupAudit()
         emitMessage("Isolation Box ARMED (${pkgs.size} apps) — stays ON across app switches")
     }
 
@@ -1247,9 +1498,11 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         if (preferences.value.isolationWipeClipboardOnSwitch) {
             SafeStorageCleanerEngine.clearSensitiveClipboard(app)
         }
+        viewModelScope.launch { prefsRepo.update { it.copy(isolationSessionActive = false) } }
         IsolationBoxRuntime.stopAndSealSession(app)
         FirewallRuntimeHub.reloadVpnRules(app)
         NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
+        refreshSetupAudit()
         emitMessage("Isolation Box manually stopped & sealed")
     }
 

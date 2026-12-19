@@ -55,8 +55,11 @@ class RuleEvaluator {
     ): Pair<Boolean, String> {
         val execState = resolveExecutionState(rule.packageName, net)
 
-        // 1. Lockdown Kill-Switch (Zero-Compromise: whitelisted apps still obey Lockdown FG/BG policy!)
-        if (prefs.isLockdownMode) {
+        val isStreamHoldActive = (rule.streamHoldEnabled || (prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe)) &&
+            prefs.streamHoldPreserveMediaOnKillSwitch
+
+        // 1. Lockdown Kill-Switch (Stream-Hold apps survive Kill-Switch toggling automatically!)
+        if (prefs.isLockdownMode && !isStreamHoldActive) {
             if (!rule.bypassLockdown) {
                 return true to "Lockdown Kill-Switch active"
             }
@@ -70,7 +73,7 @@ class RuleEvaluator {
 
         // 1a. Persistent App Isolation Box Hardening (enforced across SINKHOLE_FAST & HYBRID_TUN!)
         val isActivelyIsolated = IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName) ||
-            (prefs.isolatedPackages.contains(rule.packageName) && IsolationBoxRuntime.state.value.isRunning)
+            (prefs.isolatedPackages.contains(rule.packageName) && (IsolationBoxRuntime.state.value.isRunning || prefs.isolationSessionActive))
         if (isActivelyIsolated) {
             if (prefs.isolationAirGapOffline) {
                 return true to "Isolation Box: Air-Gap Offline active"
@@ -197,23 +200,33 @@ class RuleEvaluator {
         val pkgName = rule?.packageName ?: "uid.$uid"
         val execState = resolveExecutionState(pkgName, net)
 
-        // 1. Zero-Compromise Lockdown Kill-Switch (respects per-app FG/BG Lockdown scope AND keeps security shields armed)
+        val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
+        val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
+        val isStreamHoldActive = (rule?.streamHoldEnabled == true || isStreamSafe) &&
+            prefs.streamHoldPreserveMediaOnKillSwitch
+        val isEssentialOnlyInLockdown = prefs.isLockdownMode &&
+            rule?.bypassLockdown == true &&
+            rule.lockdownEssentialOnly
+
+        // 1. Zero-Compromise Lockdown Kill-Switch
+        // Stream-Hold apps stay alive on their stream media/core plane even if Kill-Switch is toggled ON/OFF.
+        // Essential-Only Lockdown apps stay usable with only necessary connections (ads/trackers/LAN/IP/loc stripped below).
         if (prefs.isLockdownMode) {
-            if (rule?.bypassLockdown != true) {
+            if (!isStreamHoldActive && rule?.bypassLockdown != true) {
                 return EvaluationResult(
                     decision = PacketDecision.LOCKDOWN_BLOCKED,
                     reason = "Lockdown Kill-Switch active",
                     executionState = execState
                 )
             }
-            if (execState == AppExecutionState.FOREGROUND && !rule.lockdownAllowForeground) {
+            if (!isStreamHoldActive && execState == AppExecutionState.FOREGROUND && rule?.lockdownAllowForeground == false) {
                 return EvaluationResult(
                     decision = PacketDecision.LOCKDOWN_BLOCKED,
                     reason = "Lockdown: Foreground blocked for app",
                     executionState = execState
                 )
             }
-            if (execState != AppExecutionState.FOREGROUND && !rule.lockdownAllowBackground) {
+            if (!isStreamHoldActive && execState != AppExecutionState.FOREGROUND && rule?.lockdownAllowBackground == false) {
                 return EvaluationResult(
                     decision = PacketDecision.LOCKDOWN_BLOCKED,
                     reason = "Lockdown: Background sealed (Zero-Compromise)",
@@ -222,9 +235,29 @@ class RuleEvaluator {
             }
         }
 
+        // 1-stream. Separate Livestream Telemetry / Analytics / Ad / Optional Push trackers BEFORE media pass-through!
+        if (isStreamHoldActive && inspectedDomain.isNotBlank()) {
+            if (isLivestreamTelemetryHost(inspectedDomain)) {
+                return EvaluationResult(
+                    decision = PacketDecision.BG_TRACKER_BLOCKED,
+                    reason = "Stream Hold: Blocked livestream telemetry/tracker ($inspectedDomain) while keeping stream alive",
+                    executionState = execState,
+                    threatCategory = "LIVESTREAM_TELEMETRY"
+                )
+            }
+            if (prefs.streamBlockPushAndTelemetry && isPushControlHost(inspectedDomain)) {
+                return EvaluationResult(
+                    decision = PacketDecision.BG_TRACKER_BLOCKED,
+                    reason = "Stream Hold: Blocked push/overlay telemetry ($inspectedDomain) to protect active room",
+                    executionState = execState,
+                    threatCategory = "STREAM_PUSH_CONTROL"
+                )
+            }
+        }
+
         // 1a. Persistent App Isolation Box Hardening (Never turns off on app switch!)
         val isActivelyIsolated = IsolationBoxRuntime.isPackageActivelyIsolated(pkgName) ||
-            (prefs.isolatedPackages.contains(pkgName) && IsolationBoxRuntime.state.value.isRunning)
+            (prefs.isolatedPackages.contains(pkgName) && (IsolationBoxRuntime.state.value.isRunning || prefs.isolationSessionActive))
         if (isActivelyIsolated) {
             if (prefs.isolationAirGapOffline) {
                 return EvaluationResult(
@@ -253,13 +286,56 @@ class RuleEvaluator {
             if (prefs.isolationBlockCleartextQuicStun) {
                 val isCleartextHttp = packet.protocolNumber == 6 && packet.destPort == 80
                 val isQuic = packet.protocolNumber == 17 && packet.destPort == 443
-                val isStun = packet.destPort == 3478 || packet.destPort == 3479 || packet.destPort == 5349 || packet.destPort == 19302
-                if (isCleartextHttp || isQuic || isStun) {
+                val isStunOrMdns = packet.destPort in STUN_WEBRTC_PORTS ||
+                    packet.destPort == 5353 || packet.destPort == 5355 ||
+                    packet.destPort == 21 || packet.destPort == 23
+                if (isCleartextHttp || isQuic || isStunOrMdns) {
                     return EvaluationResult(
                         decision = PacketDecision.ISOLATION_BLOCKED,
-                        reason = "Isolation Box: Cleartext/QUIC/STUN blocked on port ${packet.destPort}",
+                        reason = "Isolation Box: Cleartext/QUIC/STUN/mDNS blocked on port ${packet.destPort}",
                         executionState = execState,
                         threatCategory = "ISOLATION_PROTOCOL"
+                    )
+                }
+            }
+            if (prefs.isolationBlockIpAndLocation) {
+                if (isIpSharingHostOrPort(inspectedDomain, packet.protocolNumber, packet.destPort)) {
+                    return EvaluationResult(
+                        decision = PacketDecision.IP_SHARING_BLOCKED,
+                        reason = "Isolation Box: IP-sharing / STUN probe blocked (${inspectedDomain.ifBlank { "port ${packet.destPort}" }})",
+                        executionState = execState,
+                        threatCategory = "IP_SHARING"
+                    )
+                }
+                if (isLocationEndpointHost(inspectedDomain)) {
+                    return EvaluationResult(
+                        decision = PacketDecision.LOCATION_BLOCKED,
+                        reason = "Isolation Box: Location / Geo-IP endpoint blocked ($inspectedDomain)",
+                        executionState = execState,
+                        threatCategory = "LOCATION_BLOCK"
+                    )
+                }
+            }
+            if (prefs.isolationStripAdsTrackers) {
+                val isoMatch = findMatchingBlocklistRule(
+                    domain = inspectedDomain.ifBlank { reversePtrHost },
+                    destIp = packet.destIp,
+                    blocklist = dnsBlocklist,
+                    prefs = prefs.copy(
+                        adBlockerGlobalEnabled = true,
+                        categoryAdsEnabled = true,
+                        categoryTrackersEnabled = true,
+                        categoryTelemetryEnabled = true,
+                        categoryMalwareEnabled = true,
+                        categoryCryptoEnabled = true
+                    )
+                )
+                if (isoMatch != null && !isoMatch.isAllowException) {
+                    return EvaluationResult(
+                        decision = PacketDecision.ISOLATION_BLOCKED,
+                        reason = "Isolation Box: Stripped ${isoMatch.category.lowercase()} (${inspectedDomain.ifBlank { packet.destIp }})",
+                        executionState = execState,
+                        threatCategory = "ISOLATION_TRACKER_AD"
                     )
                 }
             }
@@ -307,7 +383,6 @@ class RuleEvaluator {
             }
         }
 
-        val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
         val isPaymentHardened = prefs.paymentShieldMode && rule?.isPaymentApp == true
 
         // 2. Scheduled Night Lockdown (Livestream-Safe keeps live audio/PiP stream alive)
@@ -405,8 +480,6 @@ class RuleEvaluator {
             }
         }
 
-        val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
-
         // 3b. Cloud Metadata SSRF & Cleartext Exploit Payload Shield (IPv4/IPv6/PHP/.NET/LFI/JNDI)
         if (prefs.exploitPayloadInspectionEnabled) {
             if (PacketInspector.isCloudMetadataIp(packet.destIp) ||
@@ -430,14 +503,14 @@ class RuleEvaluator {
         }
 
         // 4. Protocol Hardening Guards (Cleartext HTTP, DNS Bypass DoT/53, Dangerous Ports)
-        if (prefs.blockPlaintextHttp &&
+        if ((prefs.blockPlaintextHttp || isEssentialOnlyInLockdown) &&
             packet.protocolNumber == 6 &&
             packet.destPort == 80 &&
             !(net.isCaptivePortal && prefs.captivePortalBypass)
         ) {
             return EvaluationResult(
-                decision = PacketDecision.PORT_HARDENING_BLOCKED,
-                reason = "Cleartext HTTP (port 80) blocked",
+                decision = if (isEssentialOnlyInLockdown) PacketDecision.ESSENTIAL_ONLY_BLOCKED else PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = if (isEssentialOnlyInLockdown) "Lockdown Essential-Only: Cleartext HTTP blocked" else "Cleartext HTTP (port 80) blocked",
                 executionState = execState,
                 threatCategory = "PLAINTEXT_HTTP"
             )
@@ -506,8 +579,18 @@ class RuleEvaluator {
             }
         }
 
-        // 4d. STUN / TURN / WebRTC IP-Leak Guard (Livestream-Safe permits live WebRTC media streams unless Payment-locked)
-        if (prefs.blockStunWebRtcLeaks && !isStreamSafe && !explicitEndpointAllow && !explicitDnsAllow) {
+        // 4d. IP Sharing & STUN / TURN / WebRTC IP-Leak Guard
+        val blockIpSharingNow = prefs.blockIpSharingGlobal || rule?.blockIpSharing == true || isEssentialOnlyInLockdown
+        if (blockIpSharingNow && !isStreamHoldActive && !explicitEndpointAllow && !explicitDnsAllow) {
+            if (isIpSharingHostOrPort(inspectedDomain, packet.protocolNumber, packet.destPort)) {
+                return EvaluationResult(
+                    decision = PacketDecision.IP_SHARING_BLOCKED,
+                    reason = "IP Sharing blocked (${inspectedDomain.ifBlank { "STUN/TURN:${packet.destPort}" }})",
+                    executionState = execState,
+                    threatCategory = "IP_SHARING"
+                )
+            }
+        } else if (prefs.blockStunWebRtcLeaks && !isStreamSafe && !isStreamHoldActive && !explicitEndpointAllow && !explicitDnsAllow) {
             val isStunPort = packet.protocolNumber == 17 && packet.destPort in STUN_WEBRTC_PORTS
             val isStunDomain = inspectedDomain.startsWith("stun.") || inspectedDomain.startsWith("turn.") ||
                 inspectedDomain.contains(".stun.") || inspectedDomain.contains("stunprotocol.org")
@@ -519,6 +602,17 @@ class RuleEvaluator {
                     threatCategory = "STUN_WEBRTC_LEAK"
                 )
             }
+        }
+
+        // 4d-2. Live & Precise Location / Geo-IP / A-GPS Endpoint Blocking
+        val blockLocationNow = prefs.blockLocationEndpointsGlobal || rule?.blockLocationSharing == true || isEssentialOnlyInLockdown
+        if (blockLocationNow && !explicitEndpointAllow && !explicitDnsAllow && isLocationEndpointHost(inspectedDomain)) {
+            return EvaluationResult(
+                decision = PacketDecision.LOCATION_BLOCKED,
+                reason = "Location / Geo-IP endpoint blocked ($inspectedDomain)",
+                executionState = execState,
+                threatCategory = "LOCATION_BLOCK"
+            )
         }
 
         // 4e. Behavioral Living-off-the-Cloud (LotC) Spyware C2 Detection (Telegram Bot API / Discord Webhooks / Tunnel C2)
@@ -626,19 +720,32 @@ class RuleEvaluator {
         }
 
         // 7. Dedicated AdBlocker Engine (Global Auto-Block + Per-App Manual Override) & Tracker/DNS Sinkhole
+        val effectiveBlockPrefs = if (isEssentialOnlyInLockdown) {
+            prefs.copy(
+                adBlockerGlobalEnabled = true,
+                categoryAdsEnabled = true,
+                categoryTrackersEnabled = true,
+                categoryTelemetryEnabled = true,
+                categoryMalwareEnabled = true,
+                categoryCryptoEnabled = true
+            )
+        } else {
+            prefs
+        }
         val match = findMatchingBlocklistRule(
             domain = domain.ifBlank { reversePtrHost },
             destIp = packet.destIp,
             blocklist = dnsBlocklist,
-            prefs = prefs
+            prefs = effectiveBlockPrefs
         )
         if (match != null && !match.isAllowException) {
             if (match.category == BlocklistCategory.ADS.name) {
-                val appAllowsAds = rule?.allowAdsOverride == true
-                if (prefs.adBlockerGlobalEnabled && !appAllowsAds) {
+                val appAllowsAds = rule?.allowAdsOverride == true && !isEssentialOnlyInLockdown
+                if ((prefs.adBlockerGlobalEnabled || isEssentialOnlyInLockdown) && !appAllowsAds) {
+                    val forcedByEssentialOnly = !prefs.adBlockerGlobalEnabled && isEssentialOnlyInLockdown
                     return EvaluationResult(
-                        decision = PacketDecision.AD_BLOCKED,
-                        reason = "AdBlocker blocked: ${domain.ifBlank { packet.destIp }}",
+                        decision = if (forcedByEssentialOnly) PacketDecision.ESSENTIAL_ONLY_BLOCKED else PacketDecision.AD_BLOCKED,
+                        reason = if (forcedByEssentialOnly) "Lockdown Essential-Only: Ad stripped (${domain.ifBlank { packet.destIp }})" else "AdBlocker blocked: ${domain.ifBlank { packet.destIp }}",
                         executionState = execState
                     )
                 }
@@ -651,21 +758,26 @@ class RuleEvaluator {
                         prefs.isStrictBlockModeActive() ||
                             (rule != null && (!rule.allowBackground || !rule.allowScreenOff || rule.isAnyNetworkBlocked))
                         )
-                    val blockBg = prefs.blockBackgroundTrackersGlobal ||
+                    val baseBlockBg = prefs.blockBackgroundTrackersGlobal ||
                         coupledStrictBg ||
                         (rule?.blockBackgroundTrackers == true)
-                    val blockFg = prefs.blockForegroundTrackersGlobal || (rule?.blockForegroundTrackers == true)
+                    val baseBlockFg = prefs.blockForegroundTrackersGlobal ||
+                        (rule?.blockForegroundTrackers == true)
+                    val blockBg = baseBlockBg || isEssentialOnlyInLockdown
+                    val blockFg = baseBlockFg || isEssentialOnlyInLockdown
                     if (execState != AppExecutionState.FOREGROUND && blockBg) {
+                        val forcedByEssentialOnly = !baseBlockBg && isEssentialOnlyInLockdown
                         return EvaluationResult(
-                            decision = PacketDecision.BG_TRACKER_BLOCKED,
-                            reason = "Background tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
+                            decision = if (forcedByEssentialOnly) PacketDecision.ESSENTIAL_ONLY_BLOCKED else PacketDecision.BG_TRACKER_BLOCKED,
+                            reason = if (forcedByEssentialOnly) "Lockdown Essential-Only: BG tracker blocked (${domain.ifBlank { packet.destIp }})" else "Background tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
                             executionState = execState
                         )
                     }
                     if (execState == AppExecutionState.FOREGROUND && blockFg) {
+                        val forcedByEssentialOnly = !baseBlockFg && isEssentialOnlyInLockdown
                         return EvaluationResult(
-                            decision = PacketDecision.FG_TRACKER_BLOCKED,
-                            reason = "Foreground tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
+                            decision = if (forcedByEssentialOnly) PacketDecision.ESSENTIAL_ONLY_BLOCKED else PacketDecision.FG_TRACKER_BLOCKED,
+                            reason = if (forcedByEssentialOnly) "Lockdown Essential-Only: FG tracker blocked (${domain.ifBlank { packet.destIp }})" else "Foreground tracker sinkholed: ${domain.ifBlank { packet.destIp }}",
                             executionState = execState
                         )
                     }
@@ -855,5 +967,111 @@ class RuleEvaluator {
             "metadata.azure.internal",
             "instance-data"
         )
+
+        val IP_SHARING_DOMAINS = setOf(
+            "api.ipify.org",
+            "ipify.org",
+            "ipinfo.io",
+            "ip-api.com",
+            "icanhazip.com",
+            "ifconfig.me",
+            "ifconfig.co",
+            "checkip.amazonaws.com",
+            "ident.me",
+            "ipecho.net",
+            "myexternalip.com",
+            "whoer.net",
+            "ipleak.net",
+            "browserleaks.com",
+            "stunprotocol.org"
+        )
+
+        val LOCATION_ENDPOINT_DOMAINS = setOf(
+            "ipapi.co",
+            "ipgeolocation.io",
+            "freegeoip.app",
+            "ipwho.is",
+            "geojs.io",
+            "location.services.mozilla.com",
+            "als.baidu.com",
+            "loc.map.baidu.com",
+            "gs-loc.apple.com",
+            "supl.google.com",
+            "supl.nokia.com",
+            "izatcloud.net",
+            "skyhookwireless.com",
+            "unwiredlabs.com",
+            "combain.com",
+            "geocoding.googleapis.com",
+            "geolocation.googleapis.com"
+        )
+
+        val LIVESTREAM_TELEMETRY_DOMAINS = setOf(
+            "statscollector.sd-rtn.com",
+            "rtm.statscollector.sd-rtn.com",
+            "rtm.logservice.sd-rtn.com",
+            "rest-argus-ad.agoralab.co",
+            "intl-sdklog.trtc.tencent-cloud.com",
+            "sdkdc.live.qcloud.com",
+            "log.bigo.tv",
+            "report.bigo.tv",
+            "analytics.bigo.tv",
+            "ad.bigo.tv",
+            "data.bigo.sg",
+            "log-api.zego.im",
+            "weblogger.zego.im"
+        )
+
+        val PUSH_CONTROL_DOMAINS = setOf(
+            "push.bigo.tv",
+            "fcm.googleapis.com",
+            "firebaseinstallations.googleapis.com",
+            "api.onesignal.com",
+            "onesignal.com",
+            "push.jpush.cn",
+            "api.push.apple.com",
+            "sdk.pushy.me",
+            "push.getui.com"
+        )
+
+        val LIVESTREAM_MEDIA_HOST_HINTS = listOf(
+            "sd-rtn.com", "agora.io", "rtnsvc.com", "rtesvc.com",
+            "trtc.tencent-cloud.com", "rtc-web.com", "rtc-web.io",
+            "bigo.tv", "bigolive", "papaya", "happs", "zego.im", "zegocloud.com"
+        )
+
+        fun isIpSharingHostOrPort(domain: String, protocolNumber: Int, destPort: Int): Boolean {
+            if (protocolNumber == 17 && destPort in STUN_WEBRTC_PORTS) return true
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (d.startsWith("stun.") || d.startsWith("turn.") || d.contains(".stun.") || d.contains(".turn.")) return true
+            return IP_SHARING_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        fun isLocationEndpointHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (d.startsWith("geoip.") || d.contains(".xtrapath") || d.contains("izatcloud.net")) return true
+            return LOCATION_ENDPOINT_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        fun isLivestreamTelemetryHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (d.contains("statscollector") || d.contains("intl-sdklog") || d.contains("rest-argus-ad")) return true
+            return LIVESTREAM_TELEMETRY_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        fun isPushControlHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return PUSH_CONTROL_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        fun isLivestreamMediaHostOrPort(domain: String, destPort: Int): Boolean {
+            if (destPort == 1935 || destPort in 4700..5000 || destPort in 8000..8009 || destPort == 16285) return true
+            val d = domain.lowercase()
+            return d.isNotBlank() && !isLivestreamTelemetryHost(d) && LIVESTREAM_MEDIA_HOST_HINTS.any { d.contains(it) }
+        }
     }
 }

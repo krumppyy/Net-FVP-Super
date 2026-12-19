@@ -139,7 +139,12 @@ fun AppFirewallInspectorSheet(
     onDeleteEndpointRule: (Long) -> Unit,
     onBlockDomainGlobally: (String) -> Unit,
     onReResolveConnection: (String, String) -> Unit,
-    onClearAppLogs: (String) -> Unit
+    onClearAppLogs: (String) -> Unit,
+    onAllowInLockdownEssential: (String) -> Unit = {},
+    onSetLockdownEssentialOnly: (String, Boolean) -> Unit = { _, _ -> },
+    onSetStreamHold: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockIpSharing: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tactical = LocalTacticalColors.current
@@ -366,6 +371,29 @@ fun AppFirewallInspectorSheet(
                                     onSetLockdownFgBg(rule.packageName, rule.lockdownAllowForeground, !rule.lockdownAllowBackground)
                                 }
                             }
+                            TacticalSwitchRow(
+                                title = "Essential-Only in Lockdown",
+                                subtitle = "Allows core app traffic while strictly blocking ads, FG+BG trackers, cleartext HTTP, IP-sharing & location endpoints.",
+                                isRightSelected = rule.lockdownEssentialOnly,
+                                leftLabel = "STANDARD",
+                                rightLabel = "ESSENTIAL",
+                                leftColor = tactical.warning,
+                                rightColor = tactical.safe,
+                                leftStatusHint = "Standard Lockdown rules · Click for Essential-Only",
+                                rightStatusHint = "Essential-Only active · Trackers/ads/IP/loc blocked",
+                                onToggle = { essential -> onSetLockdownEssentialOnly(rule.packageName, essential) }
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { onAllowInLockdownEssential(rule.packageName) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("inspector_allow_lockdown_essential_button")
+                        ) {
+                            Icon(Icons.Filled.Lock, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Allow in Lockdown (Essential-Only)")
                         }
                         HorizontalDivider(color = tactical.cardBorder)
                         TacticalSwitchRow(
@@ -406,6 +434,57 @@ fun AppFirewallInspectorSheet(
                             leftStatusHint = "Standard firewall limits · Click for Livestream Anti-Cut",
                             rightStatusHint = "Stream Keep-Alive ARMED · Click for standard limits",
                             onToggle = { safe -> onSetLivestreamSafe(rule.packageName, safe) }
+                        )
+                        TacticalSwitchRow(
+                            title = "Stream Hold (Survive Kill-Switch)",
+                            subtitle = "Keeps live media sockets alive whether Kill-Switch is ON or OFF while blocking SDK telemetry & push/overlay trackers.",
+                            isRightSelected = rule.streamHoldEnabled,
+                            leftLabel = "OFF",
+                            rightLabel = "HOLD LIVE",
+                            leftColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rightColor = tactical.cyanAccent,
+                            leftStatusHint = "Kill-Switch cuts this app · Click to hold live media",
+                            rightStatusHint = "Live media HELD across Kill-Switch · Trackers blocked",
+                            onToggle = { hold -> onSetStreamHold(rule.packageName, hold) }
+                        )
+                        if (rule.streamHoldEnabled || rule.isLivestreamSafe) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Non-root boundary: Net FVP blocks separate SDK telemetry, ad, and push/control domains without modifying the app APK. It cannot strip server-side encrypted TLS PIN-lock dialogs or in-app UI overlays sent inside the main media socket.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = tactical.cardBorder)
+                        TacticalSwitchRow(
+                            title = "Block IP Sharing (STUN / WebRTC / Geo-IP)",
+                            subtitle = "Blocks STUN/TURN UDP ports and public IP lookup APIs for ${rule.appName}.",
+                            isRightSelected = rule.blockIpSharing,
+                            leftLabel = "OPEN",
+                            rightLabel = "BLOCKED",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "IP-sharing endpoints open · Click to block",
+                            rightStatusHint = "IP-sharing endpoints BLOCKED",
+                            onToggle = { block -> onSetBlockIpSharing(rule.packageName, block) }
+                        )
+                        TacticalSwitchRow(
+                            title = "Block Live / Precise Location Endpoints",
+                            subtitle = "Blocks A-GPS, cell-tower, and Geo-IP location APIs for ${rule.appName}.",
+                            isRightSelected = rule.blockLocationSharing,
+                            leftLabel = "OPEN",
+                            rightLabel = "BLOCKED",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "Location endpoints open · Click to block",
+                            rightStatusHint = "Location endpoints BLOCKED",
+                            onToggle = { block -> onSetBlockLocationSharing(rule.packageName, block) }
                         )
                         HorizontalDivider(color = tactical.cardBorder)
                         TacticalSwitchRow(

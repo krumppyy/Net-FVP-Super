@@ -79,7 +79,8 @@ fun IsolationBoxSubScreen(
     onStopAndSealBox: () -> Unit,
     onLaunchAppInBox: (String) -> Unit,
     onOpenWebSandbox: () -> Unit,
-    onShredWebSandbox: () -> Unit
+    onShredWebSandbox: () -> Unit,
+    onOpenLocationSettings: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     var boxMode by remember { mutableIntStateOf(0) } // 0 = Native App Sandbox, 1 = Isolated Web Sandbox
@@ -324,8 +325,20 @@ fun IsolationBoxSubScreen(
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationBlockBgAndLan = v) } }
                         )
                         TacticalSwitchRow(
-                            title = "Strip Ads, Trackers & Cleartext/QUIC/STUN",
-                            subtitle = "Blocks unencrypted HTTP, WebRTC IP leaks, QUIC bypass & trackers inside the box",
+                            title = "Strip Ads & Trackers Inside Box",
+                            subtitle = "Forces ad/tracker sinkholing for all apps inside Isolation Box even if allowed globally",
+                            isRightSelected = prefs.isolationStripAdsTrackers,
+                            leftLabel = "OFF",
+                            rightLabel = "STRIP",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "Ads/trackers not forced off in Box",
+                            rightStatusHint = "Ads & trackers STRIPPED inside Box",
+                            onToggle = { v -> onUpdatePrefs { it.copy(isolationStripAdsTrackers = v) } }
+                        )
+                        TacticalSwitchRow(
+                            title = "Block Cleartext HTTP, QUIC & STUN/TURN",
+                            subtitle = "Blocks unencrypted HTTP/FTP/Telnet, QUIC UDP/443 & WebRTC STUN/TURN ports inside the box",
                             isRightSelected = prefs.isolationBlockCleartextQuicStun,
                             leftLabel = "OFF",
                             rightLabel = "ARMED",
@@ -334,6 +347,30 @@ fun IsolationBoxSubScreen(
                             leftStatusHint = "Protocol strip OFF",
                             rightStatusHint = "Protocol & leak stripping ARMED",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationBlockCleartextQuicStun = v) } }
+                        )
+                        TacticalSwitchRow(
+                            title = "Block IP Sharing & Live/Precise Location",
+                            subtitle = "Stops isolated apps from calling Geo-IP, A-GPS, STUN/TURN, or IP-lookup endpoints",
+                            isRightSelected = prefs.isolationBlockIpAndLocation,
+                            leftLabel = "OPEN",
+                            rightLabel = "SEALED",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.safe,
+                            leftStatusHint = "IP/location endpoints open inside Box",
+                            rightStatusHint = "IP sharing & location endpoints SEALED",
+                            onToggle = { v -> onUpdatePrefs { it.copy(isolationBlockIpAndLocation = v) } }
+                        )
+                        TacticalSwitchRow(
+                            title = "Require Upstream Proxy Chain Flag",
+                            subtitle = "Marks isolated apps as proxy-preferred (configure SOCKS5/Tor host in Shield > Ads, DNS & VPN)",
+                            isRightSelected = prefs.isolationForceProxy,
+                            leftLabel = "DIRECT",
+                            rightLabel = "PROXY",
+                            leftColor = tactical.warning,
+                            rightColor = tactical.cyanAccent,
+                            leftStatusHint = "Direct local tunnel",
+                            rightStatusHint = "Upstream proxy preference flagged",
+                            onToggle = { v -> onUpdatePrefs { it.copy(isolationForceProxy = v) } }
                         )
                         TacticalSwitchRow(
                             title = "Air-Gap Offline Sandbox Mode",
@@ -359,6 +396,27 @@ fun IsolationBoxSubScreen(
                             rightStatusHint = "Clipboard auto-wiped on seal",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationWipeClipboardOnSwitch = v) } }
                         )
+                        OutlinedButton(
+                            onClick = onOpenLocationSettings,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("isolation_location_settings_button")
+                        ) {
+                            Text("Review Android OS Location Settings")
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Non-root boundary: Net FVP seals network traffic, LAN, ads/trackers, IP/location endpoints, and clipboard. Android does not allow creating a separate OS filesystem container for third-party APKs without root or a Work Profile.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
                 }
             }

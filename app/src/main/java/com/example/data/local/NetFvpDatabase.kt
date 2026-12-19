@@ -17,9 +17,10 @@ import com.example.data.model.BlocklistCategory
         DnsBlocklistEntity::class,
         VaultCredentialEntity::class,
         SecureNoteEntity::class,
-        AppPermissionPolicyEntity::class
+        AppPermissionPolicyEntity::class,
+        DiscoveredTrackerEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class NetFvpDatabase : RoomDatabase() {
@@ -31,6 +32,7 @@ abstract class NetFvpDatabase : RoomDatabase() {
     abstract fun vaultCredentialDao(): VaultCredentialDao
     abstract fun secureNoteDao(): SecureNoteDao
     abstract fun appPermissionPolicyDao(): AppPermissionPolicyDao
+    abstract fun discoveredTrackerDao(): DiscoveredTrackerDao
 
     companion object {
         @Volatile
@@ -109,6 +111,35 @@ abstract class NetFvpDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN lockdownEssentialOnly INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN streamHoldEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockIpSharing INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN blockLocationSharing INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `discovered_trackers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `appName` TEXT NOT NULL,
+                        `hostOrIp` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `modeSeen` TEXT NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `hitCount` INTEGER NOT NULL,
+                        `firstSeenMs` INTEGER NOT NULL,
+                        `lastSeenMs` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_discovered_trackers_packageName_hostOrIp_category` ON `discovered_trackers` (`packageName`, `hostOrIp`, `category`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_discovered_trackers_lastSeenMs` ON `discovered_trackers` (`lastSeenMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_discovered_trackers_status` ON `discovered_trackers` (`status`)")
+            }
+        }
+
         fun getInstance(context: Context): NetFvpDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -116,7 +147,7 @@ abstract class NetFvpDatabase : RoomDatabase() {
                     NetFvpDatabase::class.java,
                     "net_fvp_super.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
@@ -160,6 +191,20 @@ abstract class NetFvpDatabase : RoomDatabase() {
             DnsBlocklistEntity("optimizationguide-pa.googleapis.com", BlocklistCategory.TELEMETRY.name),
             DnsBlocklistEntity("play-fe.googleapis.com", BlocklistCategory.TELEMETRY.name),
             DnsBlocklistEntity("play.googleapis.com", BlocklistCategory.TELEMETRY.name),
+            // Livestream SDK Telemetry / Analytics / Ad Trackers (keeps media planes alive!)
+            DnsBlocklistEntity("statscollector.sd-rtn.com", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("rtm.statscollector.sd-rtn.com", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("rtm.logservice.sd-rtn.com", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("rest-argus-ad.agoralab.co", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("intl-sdklog.trtc.tencent-cloud.com", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("sdkdc.live.qcloud.com", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("log.bigo.tv", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("report.bigo.tv", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("analytics.bigo.tv", BlocklistCategory.TRACKERS.name),
+            DnsBlocklistEntity("ad.bigo.tv", BlocklistCategory.ADS.name),
+            DnsBlocklistEntity("data.bigo.sg", BlocklistCategory.TRACKERS.name),
+            DnsBlocklistEntity("log-api.zego.im", BlocklistCategory.TELEMETRY.name),
+            DnsBlocklistEntity("weblogger.zego.im", BlocklistCategory.TELEMETRY.name),
             // Dedicated AdBlocker Engine Domains (Mobile SDKs, Video Ads, Banners, RTB Exchanges)
             DnsBlocklistEntity("doubleclick.net", BlocklistCategory.ADS.name),
             DnsBlocklistEntity("ad.doubleclick.net", BlocklistCategory.ADS.name),

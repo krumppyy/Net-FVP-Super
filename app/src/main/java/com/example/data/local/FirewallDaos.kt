@@ -113,6 +113,41 @@ interface AppRuleDao {
 
     @Query("UPDATE app_rules SET blockBackgroundTrackers = 1 WHERE packageName != :selfPackage AND (allowBackground = 0 OR allowScreenOff = 0)")
     suspend fun syncBgTrackersForBlockedApps(selfPackage: String)
+
+    @Query("UPDATE app_rules SET lockdownEssentialOnly = :essentialOnly, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setLockdownEssentialOnly(packageName: String, essentialOnly: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query(
+        """
+        UPDATE app_rules
+        SET bypassLockdown = 1,
+            lockdownEssentialOnly = 1,
+            lockdownAllowForeground = 1,
+            lockdownAllowBackground = 0,
+            blockBackgroundTrackers = 1,
+            blockForegroundTrackers = 1,
+            allowLanNearby = 0,
+            blockIpSharing = 1,
+            blockLocationSharing = 1,
+            applyRules = 1,
+            isCustomConfigured = 1,
+            lastUpdatedMs = :now
+        WHERE packageName = :packageName
+        """
+    )
+    suspend fun allowAppInLockdownEssential(packageName: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET streamHoldEnabled = :enabled, isLivestreamSafe = CASE WHEN :enabled = 1 THEN 1 ELSE isLivestreamSafe END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setStreamHold(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockIpSharing = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockIpSharing(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockLocationSharing = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockLocationSharing(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET applyRules = 1, lastUpdatedMs = :now WHERE applyRules = 0 AND packageName != :selfPackage")
+    suspend fun applyRulesToAllBypassed(selfPackage: String, now: Long = System.currentTimeMillis())
 }
 
 @Dao
@@ -289,4 +324,32 @@ interface AppPermissionPolicyDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface DiscoveredTrackerDao {
+    @Query("SELECT * FROM discovered_trackers ORDER BY lastSeenMs DESC LIMIT 300")
+    fun observeAll(): Flow<List<DiscoveredTrackerEntity>>
 
+    @Query("SELECT COUNT(*) FROM discovered_trackers WHERE status = 'PENDING'")
+    fun observePendingCount(): Flow<Int>
+
+    @Query("SELECT * FROM discovered_trackers WHERE packageName = :packageName AND hostOrIp = :hostOrIp AND category = :category LIMIT 1")
+    suspend fun findExisting(packageName: String, hostOrIp: String, category: String): DiscoveredTrackerEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: DiscoveredTrackerEntity)
+
+    @Query("UPDATE discovered_trackers SET hitCount = hitCount + :delta, lastSeenMs = :now, modeSeen = :modeSeen WHERE id = :id")
+    suspend fun bumpHit(id: Long, delta: Int, now: Long, modeSeen: String)
+
+    @Query("UPDATE discovered_trackers SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String)
+
+    @Query("UPDATE discovered_trackers SET status = 'BLOCKED_GLOBAL' WHERE LOWER(hostOrIp) = LOWER(:hostOrIp)")
+    suspend fun markHostBlockedGlobally(hostOrIp: String)
+
+    @Query("DELETE FROM discovered_trackers WHERE id NOT IN (SELECT id FROM discovered_trackers ORDER BY lastSeenMs DESC LIMIT 500)")
+    suspend fun pruneOld()
+
+    @Query("DELETE FROM discovered_trackers")
+    suspend fun clearAll()
+}

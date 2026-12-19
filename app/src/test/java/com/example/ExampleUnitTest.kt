@@ -1373,5 +1373,366 @@ class ExampleUnitTest {
         assertTrue(adbCmds.contains("adb shell appops set com.sketchy.camera SYSTEM_ALERT_WINDOW deny"))
         assertFalse(adbCmds.any { it.contains("com.android.systemui") })
     }
+
+    @Test
+    fun v6_lockdownEssentialOnly_streamHold_isolationIpLoc_discovery_zeroLog_and_setupAudit() {
+        val evaluator = RuleEvaluator()
+        val wifiFgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = "com.chat.app"
+        )
+        fun tcpPacket(domain: String, destPort: Int, proto: Int = 6, destIp: String = "93.184.216.34") = ParsedPacket(
+            ipVersion = 4,
+            protocolNumber = proto,
+            protocolName = if (proto == 17) "UDP" else "TCP",
+            sourceIp = "10.215.173.1",
+            destIp = destIp,
+            sourcePort = 52001,
+            destPort = destPort,
+            headerLength = 20,
+            payloadOffset = 40,
+            payloadLength = 32,
+            totalLength = 72,
+            dnsQueryDomain = domain
+        )
+
+        // 1. Per-app Allow in Lockdown (Essential-Only): core HTTPS allowed, cleartext HTTP / ads / IP-sharing / location blocked
+        val essentialApp = AppRuleEntity(
+            packageName = "com.chat.app",
+            uid = 10301,
+            appName = "Chat App",
+            isSystemApp = false,
+            bypassLockdown = true,
+            lockdownEssentialOnly = true,
+            lockdownAllowForeground = true,
+            lockdownAllowBackground = false
+        )
+        val lockdownPrefs = FirewallPreferences(
+            isLockdownMode = true,
+            adBlockerGlobalEnabled = false,
+            blockBackgroundTrackersGlobal = false,
+            blockIpSharingGlobal = false,
+            blockLocationEndpointsGlobal = false
+        )
+        val coreHttpsEval = evaluator.evaluatePacket(
+            uid = 10301,
+            rule = essentialApp,
+            packet = tcpPacket("api.chat.example", 443),
+            prefs = lockdownPrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, coreHttpsEval.decision)
+
+        val cleartextEval = evaluator.evaluatePacket(
+            uid = 10301,
+            rule = essentialApp,
+            packet = tcpPacket("plain.chat.example", 80),
+            prefs = lockdownPrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ESSENTIAL_ONLY_BLOCKED, cleartextEval.decision)
+
+        val ipShareEval = evaluator.evaluatePacket(
+            uid = 10301,
+            rule = essentialApp,
+            packet = tcpPacket("api.ipify.org", 443),
+            prefs = lockdownPrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.IP_SHARING_BLOCKED, ipShareEval.decision)
+
+        val locEval = evaluator.evaluatePacket(
+            uid = 10301,
+            rule = essentialApp,
+            packet = tcpPacket("ipapi.co", 443),
+            prefs = lockdownPrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.LOCATION_BLOCKED, locEval.decision)
+
+        val adInEssentialEval = evaluator.evaluatePacket(
+            uid = 10301,
+            rule = essentialApp,
+            packet = tcpPacket("ads.doubleclick.net", 443),
+            prefs = lockdownPrefs,
+            net = wifiFgNet,
+            endpoints = emptyList(),
+            dnsBlocklist = listOf(DnsBlocklistEntity("doubleclick.net", BlocklistCategory.ADS.name))
+        )
+        assertTrue(adInEssentialEval.decision != PacketDecision.ALLOWED)
+
+        // 2. Livestream Stream Hold survives Kill-Switch ON & OFF while blocking SDK telemetry & push/control
+        val bigoRule = AppRuleEntity(
+            packageName = "sg.bigo.live",
+            uid = 10302,
+            appName = "Bigo Live",
+            isSystemApp = false,
+            bypassLockdown = false,
+            isLivestreamSafe = true,
+            streamHoldEnabled = true
+        )
+        val streamPrefs = FirewallPreferences(
+            isLockdownMode = true,
+            livestreamAntiCutEnabled = true,
+            streamHoldPreserveMediaOnKillSwitch = true,
+            streamBlockPushAndTelemetry = true
+        )
+        val streamMediaEval = evaluator.evaluatePacket(
+            uid = 10302,
+            rule = bigoRule,
+            packet = tcpPacket("live-media.bigo.tv", 443),
+            prefs = streamPrefs,
+            net = wifiFgNet.copy(foregroundPackage = "sg.bigo.live"),
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, streamMediaEval.decision)
+
+        val streamTelemetryEval = evaluator.evaluatePacket(
+            uid = 10302,
+            rule = bigoRule,
+            packet = tcpPacket("statscollector.sd-rtn.com", 443),
+            prefs = streamPrefs,
+            net = wifiFgNet.copy(foregroundPackage = "sg.bigo.live"),
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.BG_TRACKER_BLOCKED, streamTelemetryEval.decision)
+
+        val bigoLogEval = evaluator.evaluatePacket(
+            uid = 10302,
+            rule = bigoRule,
+            packet = tcpPacket("log.bigo.tv", 443),
+            prefs = streamPrefs,
+            net = wifiFgNet.copy(foregroundPackage = "sg.bigo.live"),
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.BG_TRACKER_BLOCKED, bigoLogEval.decision)
+
+        // 3. Isolation Box enforces strip ads/trackers and IP/Location blocking
+        val isoRule = AppRuleEntity(
+            packageName = "com.untrusted.iso",
+            uid = 10303,
+            appName = "Untrusted App",
+            isSystemApp = false
+        )
+        val isoPrefs = FirewallPreferences(
+            isolatedPackages = setOf("com.untrusted.iso"),
+            isolationSessionActive = true,
+            isolationStripAdsTrackers = true,
+            isolationBlockIpAndLocation = true,
+            isolationBlockCleartextQuicStun = true,
+            adBlockerGlobalEnabled = false,
+            blockIpSharingGlobal = false,
+            blockLocationEndpointsGlobal = false
+        )
+        val isoNet = wifiFgNet.copy(foregroundPackage = "com.untrusted.iso")
+        val isoAdEval = evaluator.evaluatePacket(
+            uid = 10303,
+            rule = isoRule,
+            packet = tcpPacket("pagead2.googlesyndication.com", 443),
+            prefs = isoPrefs,
+            net = isoNet,
+            endpoints = emptyList(),
+            dnsBlocklist = listOf(DnsBlocklistEntity("googlesyndication.com", BlocklistCategory.ADS.name))
+        )
+        assertEquals(PacketDecision.ISOLATION_BLOCKED, isoAdEval.decision)
+
+        val isoStunEval = evaluator.evaluatePacket(
+            uid = 10303,
+            rule = isoRule,
+            packet = tcpPacket("", 3478, proto = 17, destIp = "198.51.100.5"),
+            prefs = isoPrefs,
+            net = isoNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ISOLATION_BLOCKED, isoStunEval.decision)
+
+        val isoIpEval = evaluator.evaluatePacket(
+            uid = 10303,
+            rule = isoRule,
+            packet = tcpPacket("api.ipify.org", 443),
+            prefs = isoPrefs,
+            net = isoNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.IP_SHARING_BLOCKED, isoIpEval.decision)
+
+        val isoLocEval = evaluator.evaluatePacket(
+            uid = 10303,
+            rule = isoRule,
+            packet = tcpPacket("ipapi.co", 443),
+            prefs = isoPrefs,
+            net = isoNet,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.LOCATION_BLOCKED, isoLocEval.decision)
+
+        // 4. DiscoveryScannerEngine classification + modification drift scan
+        val hitStream = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            packageName = "sg.bigo.live",
+            appName = "Bigo Live",
+            domain = "statscollector.sd-rtn.com",
+            destIp = "1.2.3.4",
+            protocolNumber = 6,
+            destPort = 443,
+            decision = PacketDecision.ALLOWED,
+            modeSeen = "OPEN"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.LIVESTREAM_TELEMETRY, hitStream?.category)
+
+        val hitPush = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            packageName = "sg.bigo.live",
+            appName = "Bigo Live",
+            domain = "fcm.googleapis.com",
+            destIp = "1.2.3.5",
+            protocolNumber = 6,
+            destPort = 443,
+            decision = PacketDecision.ALLOWED,
+            modeSeen = "SECURE"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.PUSH_CONTROL, hitPush?.category)
+
+        val hitIp = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            packageName = "com.chat.app",
+            appName = "Chat App",
+            domain = "api.ipify.org",
+            destIp = "1.2.3.6",
+            protocolNumber = 6,
+            destPort = 443,
+            decision = PacketDecision.ALLOWED,
+            modeSeen = "OPEN"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.IP_SHARING, hitIp?.category)
+
+        val hitLoc = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            packageName = "com.chat.app",
+            appName = "Chat App",
+            domain = "ipapi.co",
+            destIp = "1.2.3.7",
+            protocolNumber = 6,
+            destPort = 443,
+            decision = PacketDecision.ALLOWED,
+            modeSeen = "OPEN"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.LOCATION, hitLoc?.category)
+
+        val hitAd = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            packageName = "com.chat.app",
+            appName = "Chat App",
+            domain = "ads.doubleclick.net",
+            destIp = "1.2.3.8",
+            protocolNumber = 6,
+            destPort = 443,
+            decision = PacketDecision.ALLOWED,
+            modeSeen = "OPEN"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.AD, hitAd?.category)
+
+        val hitTracker = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            packageName = "com.chat.app",
+            appName = "Chat App",
+            domain = "events.appsflyer.com",
+            destIp = "1.2.3.9",
+            protocolNumber = 6,
+            destPort = 443,
+            decision = PacketDecision.ALLOWED,
+            modeSeen = "OPEN"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.TRACKER, hitTracker?.category)
+
+        val driftedPerm = com.example.data.model.AppPermissionEntry(
+            permissionName = android.Manifest.permission.ACCESS_FINE_LOCATION,
+            shortLabel = "Precise Location",
+            description = "GPS",
+            domain = com.example.data.model.PermissionDomain.LOCATION,
+            isOsGranted = true,
+            userAllowed = false,
+            isDangerousOrSpecial = true,
+            isSpecialAppOp = false
+        )
+        val driftedProfile = com.example.data.model.AppPermissionProfile(
+            packageName = "com.chat.app",
+            appName = "Chat App",
+            isSystemApp = false,
+            isCriticalCoreOs = false,
+            installerLabel = "Store",
+            isSideloaded = false,
+            isNetworkBlocked = false,
+            isAppLocked = false,
+            privacyRiskScore = 60,
+            entries = listOf(driftedPerm)
+        )
+        val modFindings = com.example.vpn.DiscoveryScannerEngine.scanForModifications(
+            rules = listOf(isoRule.copy(applyRules = false)),
+            permissionProfiles = listOf(driftedProfile),
+            modeSeen = "OPEN"
+        )
+        assertTrue(modFindings.any { it.packageName == "com.untrusted.iso" && it.hostOrIp == "rule:apply_rules_off" })
+        assertTrue(modFindings.any { it.packageName == "com.chat.app" && it.hostOrIp.startsWith("perm:os_drift_") })
+
+        // 5. Strict Zero-Log DoH flags + SetupAuditEngine flaws
+        assertTrue(DohProvider.MULLVAD_ADBLOCK.isStrictZeroLog)
+        assertTrue(DohProvider.MULLVAD.isStrictZeroLog)
+        assertTrue(DohProvider.DNS0_ZERO.isStrictZeroLog)
+        assertTrue(DohProvider.QUAD9.isStrictZeroLog)
+        assertFalse(DohProvider.CLOUDFLARE.isStrictZeroLog)
+
+        val flawedPrefs = FirewallPreferences(
+            isLockdownMode = true,
+            streamHoldPreserveMediaOnKillSwitch = false,
+            vpnStrictZeroLogMode = false,
+            dohEnabled = true,
+            dohProvider = DohProvider.CLOUDFLARE,
+            allowPlaintextDnsFallback = true,
+            disableSystemPtrLookups = false,
+            blockIpSharingGlobal = false,
+            blockLocationEndpointsGlobal = false
+        )
+        val flaws = com.example.vpn.SetupAuditEngine.analyze(
+            isVpnRunning = false,
+            prefs = flawedPrefs,
+            net = wifiFgNet,
+            audit = com.example.data.model.DeviceSecurityAuditReport(),
+            readiness = com.example.ui.PermissionReadinessState(
+                hasPhoneState = true,
+                hasNotifications = true,
+                hasUsageAccess = false,
+                isBatteryUnrestricted = false
+            ),
+            appRules = listOf(
+                bigoRule.copy(streamHoldEnabled = false),
+                isoRule.copy(applyRules = false)
+            ),
+            permissionProfiles = listOf(driftedProfile),
+            antiDisconnectKillers = emptyList()
+        )
+        val flawIds = flaws.map { it.id }.toSet()
+        assertTrue(flawIds.contains("vpn_not_running"))
+        assertTrue(flawIds.contains("vpn_logging_enabled"))
+        assertTrue(flawIds.contains("non_zero_log_doh"))
+        assertTrue(flawIds.contains("plaintext_dns_fallback"))
+        assertTrue(flawIds.contains("system_ptr_lookup_leak"))
+        assertTrue(flawIds.contains("ip_sharing_open"))
+        assertTrue(flawIds.contains("location_endpoints_open"))
+        assertTrue(flawIds.contains("lockdown_cuts_streams"))
+        assertTrue(flawIds.contains("bypassed_app_rules"))
+        assertTrue(flawIds.contains("permission_drift"))
+        assertEquals(DohProvider.MULLVAD_ADBLOCK, com.example.vpn.SetupAuditEngine.recommendedZeroLogDoh())
+    }
 }
+
 

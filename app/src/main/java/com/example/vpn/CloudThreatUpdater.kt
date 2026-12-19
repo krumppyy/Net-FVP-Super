@@ -212,7 +212,7 @@ object CloudThreatUpdater {
     private fun fetchFeedBounded(url: String): Pair<String?, String> = runCatching {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "NetFVPSuper-Shield/2.0")
+            .header("User-Agent", "Mozilla/5.0")
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->

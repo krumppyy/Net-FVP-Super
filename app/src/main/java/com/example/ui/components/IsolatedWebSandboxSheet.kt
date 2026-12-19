@@ -3,12 +3,16 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -86,7 +90,21 @@ private val SANDBOX_BLOCKED_HOST_FRAGMENTS = listOf(
     "amazon-adsystem.com",
     "moatads.com",
     "unityads.unity3d.com",
-    "applovin.com"
+    "applovin.com",
+    "api.ipify.org",
+    "ipify.org",
+    "ipinfo.io",
+    "ip-api.com",
+    "icanhazip.com",
+    "ifconfig.me",
+    "whoer.net",
+    "ipleak.net",
+    "browserleaks.com",
+    "ipapi.co",
+    "ipgeolocation.io",
+    "location.services.mozilla.com",
+    "izatcloud.net",
+    "stunprotocol.org"
 )
 
 /**
@@ -99,6 +117,7 @@ private val SANDBOX_BLOCKED_HOST_FRAGMENTS = listOf(
 fun IsolatedWebSandboxDialog(
     isolationState: IsolationSessionState,
     blockedDomains: Set<String>,
+    blockCleartextHttp: Boolean = true,
     onDismissKeepRunning: () -> Unit,
     onShredSandboxData: () -> Unit
 ) {
@@ -222,7 +241,8 @@ fun IsolatedWebSandboxDialog(
                                         val uri = android.net.Uri.parse(normalized)
                                         val scheme = uri.scheme?.lowercase().orEmpty()
                                         val host = uri.host?.lowercase().orEmpty()
-                                        val blockedTarget = (scheme != "https" && scheme != "http") ||
+                                        val blockedTarget = (scheme != "https" && (blockCleartextHttp || scheme != "http")) ||
+                                            isBlockedSandboxHost(host, currentBlockedDomains) ||
                                             com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
                                             com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(normalized) != null
                                         if (!blockedTarget) {
@@ -243,7 +263,8 @@ fun IsolatedWebSandboxDialog(
                                     val uri = android.net.Uri.parse(normalized)
                                     val scheme = uri.scheme?.lowercase().orEmpty()
                                     val host = uri.host?.lowercase().orEmpty()
-                                    val blockedTarget = (scheme != "https" && scheme != "http") ||
+                                    val blockedTarget = (scheme != "https" && (blockCleartextHttp || scheme != "http")) ||
+                                        isBlockedSandboxHost(host, currentBlockedDomains) ||
                                         com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
                                         com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(normalized) != null
                                     if (!blockedTarget) {
@@ -254,7 +275,7 @@ fun IsolatedWebSandboxDialog(
                                         IsolationBoxRuntime.recordWebTrackerBlocked(activeTab.id)
                                     }
                                 },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "Go or reload")
                             }
@@ -295,9 +316,9 @@ fun IsolatedWebSandboxDialog(
                                         Spacer(Modifier.width(4.dp))
                                         IconButton(
                                             onClick = { IsolationBoxRuntime.closeWebTab(tab.id) },
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.minimumInteractiveComponentSize()
                                         ) {
-                                            Icon(Icons.Filled.Close, contentDescription = "Close tab", modifier = Modifier.size(13.dp))
+                                            Icon(Icons.Filled.Close, contentDescription = "Close tab", modifier = Modifier.size(14.dp))
                                         }
                                     }
                                 }
@@ -333,10 +354,30 @@ fun IsolatedWebSandboxDialog(
                                 settings.databaseEnabled = false
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
+                                settings.saveFormData = false
                                 settings.setGeolocationEnabled(false)
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                                 settings.setSupportMultipleWindows(false)
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                    settings.safeBrowsingEnabled = false // Zero Google Safe Browsing network calls
+                                }
+
+                                // Hard-deny geolocation, camera, mic & protected media prompts
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onGeolocationPermissionsShowPrompt(
+                                        origin: String?,
+                                        callback: GeolocationPermissions.Callback?
+                                    ) {
+                                        IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                        callback?.invoke(origin, false, false)
+                                    }
+
+                                    override fun onPermissionRequest(request: PermissionRequest?) {
+                                        IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                        request?.deny()
+                                    }
+                                }
 
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
@@ -345,10 +386,13 @@ fun IsolatedWebSandboxDialog(
                                     ): Boolean {
                                         val uri = request?.url ?: return true
                                         val scheme = uri.scheme?.lowercase().orEmpty()
-                                        // Only allow safe web schemes inside the isolated sandbox
-                                        if (scheme != "https" && scheme != "http") return true
+                                        if (scheme != "https" && (blockCleartextHttp || scheme != "http")) return true
                                         val host = uri.host?.lowercase().orEmpty()
-                                        if (host.isNotBlank() && com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host)) {
+                                        if (host.isNotBlank() && (
+                                                com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
+                                                    isBlockedSandboxHost(host, currentBlockedDomains)
+                                                )
+                                        ) {
                                             IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
                                             return true
                                         }
@@ -365,14 +409,16 @@ fun IsolatedWebSandboxDialog(
                                         request: WebResourceRequest?
                                     ): WebResourceResponse? {
                                         val uri = request?.url
+                                        val scheme = uri?.scheme?.lowercase().orEmpty()
                                         val host = uri?.host?.lowercase().orEmpty()
+                                        val isBlockedScheme = blockCleartextHttp && scheme == "http"
                                         val isSsrfHost = host.isNotBlank() && (
                                             host == "localhost" ||
                                                 com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host)
                                             )
                                         val exploitSig = uri?.toString()
                                             ?.let { com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(it) }
-                                        if (isSsrfHost || exploitSig != null ||
+                                        if (isBlockedScheme || isSsrfHost || exploitSig != null ||
                                             (host.isNotBlank() && isBlockedSandboxHost(host, currentBlockedDomains))
                                         ) {
                                             IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
@@ -393,6 +439,22 @@ fun IsolatedWebSandboxDialog(
                                         if (!url.isNullOrBlank()) {
                                             addressInput = url
                                         }
+                                        // Inject WebRTC ICE IP-leak & Geolocation API hard-shield before page scripts run
+                                        view?.evaluateJavascript(
+                                            """
+                                            (function(){
+                                              try {
+                                                Object.defineProperty(window, 'RTCPeerConnection', {value: undefined, configurable: false});
+                                                Object.defineProperty(window, 'webkitRTCPeerConnection', {value: undefined, configurable: false});
+                                                if (navigator && navigator.geolocation) {
+                                                  navigator.geolocation.getCurrentPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); };
+                                                  navigator.geolocation.watchPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); return -1; };
+                                                }
+                                              } catch(e){}
+                                            })();
+                                            """.trimIndent(),
+                                            null
+                                        )
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {

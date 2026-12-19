@@ -49,6 +49,13 @@ data class AppRuleEntity(
     val isLivestreamSafe: Boolean = false,
     // Financial / UPI / Banking App quick-mode hardening marker
     val isPaymentApp: Boolean = false,
+    // When whitelisted in Lockdown mode, restrict strictly to essential/core connections
+    val lockdownEssentialOnly: Boolean = true,
+    // Keep active livestream media plane alive across Kill-Switch ON/OFF while blocking trackers/push telemetry
+    val streamHoldEnabled: Boolean = false,
+    // Per-app IP sharing (STUN/TURN/WebRTC/IP-lookup) and live/precise location endpoint blocking
+    val blockIpSharing: Boolean = false,
+    val blockLocationSharing: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,
@@ -178,4 +185,24 @@ data class AppPermissionPolicyEntity(
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
-
+@Entity(
+    tableName = "discovered_trackers",
+    indices = [
+        Index(value = ["packageName", "hostOrIp", "category"], unique = true),
+        Index(value = ["lastSeenMs"]),
+        Index(value = ["status"])
+    ]
+)
+data class DiscoveredTrackerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val packageName: String,
+    val appName: String,
+    val hostOrIp: String,
+    val category: String,
+    val modeSeen: String,
+    val reason: String,
+    val hitCount: Int = 1,
+    val firstSeenMs: Long = System.currentTimeMillis(),
+    val lastSeenMs: Long = System.currentTimeMillis(),
+    val status: String = "PENDING"
+)

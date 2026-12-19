@@ -70,25 +70,146 @@ enum class DohProvider(
     val displayName: String,
     val url: String,
     val bootstrapIp: String,
-    val categoryTag: String
+    val categoryTag: String,
+    val isStrictZeroLog: Boolean = false,
+    val privacyNote: String = "Logs minimized per provider policy"
 ) {
-    CLOUDFLARE("Cloudflare 1.1.1.1", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "Privacy · Fast"),
-    CLOUDFLARE_SECURITY("Cloudflare Security (Malware)", "https://security.cloudflare-dns.com/dns-query", "1.1.1.2", "Security"),
-    CLOUDFLARE_FAMILY("Cloudflare Family Shield", "https://family.cloudflare-dns.com/dns-query", "1.1.1.3", "Family"),
-    QUAD9("Quad9 Security 9.9.9.9", "https://dns.quad9.net/dns-query", "9.9.9.9", "Security · Swiss"),
-    QUAD9_ECS("Quad9 Security + ECS", "https://dns11.quad9.net/dns-query", "9.9.9.11", "Security · CDN"),
-    ADGUARD("AdGuard AdBlock DNS", "https://dns.adguard-dns.com/dns-query", "94.140.14.14", "AdBlock"),
-    ADGUARD_FAMILY("AdGuard Family Shield", "https://family.adguard-dns.com/dns-query", "94.140.14.15", "AdBlock · Family"),
-    MULLVAD_ADBLOCK("Mullvad AdBlock DNS", "https://adblock.dns.mullvad.net/dns-query", "194.242.2.3", "AdBlock · Zero-Log"),
-    MULLVAD("Mullvad Base Privacy", "https://base.dns.mullvad.net/dns-query", "194.242.2.2", "Privacy · Zero-Log"),
-    CONTROLD_MALWARE("Control D Malware (P1)", "https://freedns.controld.com/p1", "76.76.2.1", "Security"),
-    CONTROLD_ADS("Control D Ads & Trackers (P2)", "https://freedns.controld.com/p2", "76.76.2.2", "AdBlock"),
-    CONTROLD_SOCIAL("Control D Strict (P3)", "https://freedns.controld.com/p3", "76.76.2.3", "Strict · AdBlock"),
-    DNS0_ZERO("DNS0.eu Zero (EU GDPR)", "https://zero.dns0.eu/dns-query", "193.110.81.9", "Security · EU"),
-    LIBREDNS_NOADS("LibreDNS No-Ads", "https://doh.libredns.gr/noads", "116.202.176.26", "AdBlock · OSS"),
-    CLEANBROWSING_SECURITY("CleanBrowsing Security", "https://doh.cleanbrowsing.org/doh/security-filter/", "185.228.168.9", "Security"),
-    DNS_SB("DNS.SB Global Anycast", "https://doh.dns.sb/dns-query", "185.222.222.222", "Privacy · Fast"),
-    CUSTOM("Custom DoH (NextDNS / RethinkDNS)", "", "1.1.1.1", "Custom")
+    CLOUDFLARE(
+        "Cloudflare 1.1.1.1",
+        "https://cloudflare-dns.com/dns-query",
+        "1.1.1.1",
+        "Privacy · Fast",
+        isStrictZeroLog = false,
+        privacyNote = "Commercial US provider; purges logs after 24h (aggregated telemetry)"
+    ),
+    CLOUDFLARE_SECURITY(
+        "Cloudflare Security (Malware)",
+        "https://security.cloudflare-dns.com/dns-query",
+        "1.1.1.2",
+        "Security",
+        isStrictZeroLog = false,
+        privacyNote = "Commercial US provider; 24h purge + aggregated threat telemetry"
+    ),
+    CLOUDFLARE_FAMILY(
+        "Cloudflare Family Shield",
+        "https://family.cloudflare-dns.com/dns-query",
+        "1.1.1.3",
+        "Family",
+        isStrictZeroLog = false,
+        privacyNote = "Commercial US provider; 24h purge + family filter"
+    ),
+    QUAD9(
+        "Quad9 Security 9.9.9.9",
+        "https://dns.quad9.net/dns-query",
+        "9.9.9.9",
+        "Security · Swiss · Zero-Log",
+        isStrictZeroLog = true,
+        privacyNote = "Swiss non-profit; no client IP logging"
+    ),
+    QUAD9_ECS(
+        "Quad9 Security + ECS",
+        "https://dns11.quad9.net/dns-query",
+        "9.9.9.11",
+        "Security · CDN",
+        isStrictZeroLog = false,
+        privacyNote = "Sends truncated client subnet (ECS) to authoritative DNS"
+    ),
+    ADGUARD(
+        "AdGuard AdBlock DNS",
+        "https://dns.adguard-dns.com/dns-query",
+        "94.140.14.14",
+        "AdBlock",
+        isStrictZeroLog = false,
+        privacyNote = "Stores anonymized/aggregated stats for filter optimization"
+    ),
+    ADGUARD_FAMILY(
+        "AdGuard Family Shield",
+        "https://family.adguard-dns.com/dns-query",
+        "94.140.14.15",
+        "AdBlock · Family",
+        isStrictZeroLog = false,
+        privacyNote = "Stores anonymized/aggregated stats + family filter"
+    ),
+    MULLVAD_ADBLOCK(
+        "Mullvad AdBlock DNS",
+        "https://adblock.dns.mullvad.net/dns-query",
+        "194.242.2.3",
+        "AdBlock · Zero-Log",
+        isStrictZeroLog = true,
+        privacyNote = "Swedish audited zero-log resolver (no IP/query logs)"
+    ),
+    MULLVAD(
+        "Mullvad Base Privacy",
+        "https://base.dns.mullvad.net/dns-query",
+        "194.242.2.2",
+        "Privacy · Zero-Log",
+        isStrictZeroLog = true,
+        privacyNote = "Swedish audited zero-log resolver (no IP/query logs)"
+    ),
+    CONTROLD_MALWARE(
+        "Control D Malware (P1)",
+        "https://freedns.controld.com/p1",
+        "76.76.2.1",
+        "Security",
+        isStrictZeroLog = false,
+        privacyNote = "Commercial resolver; short-lived operational metrics"
+    ),
+    CONTROLD_ADS(
+        "Control D Ads & Trackers (P2)",
+        "https://freedns.controld.com/p2",
+        "76.76.2.2",
+        "AdBlock",
+        isStrictZeroLog = false,
+        privacyNote = "Commercial resolver; short-lived operational metrics"
+    ),
+    CONTROLD_SOCIAL(
+        "Control D Strict (P3)",
+        "https://freedns.controld.com/p3",
+        "76.76.2.3",
+        "Strict · AdBlock",
+        isStrictZeroLog = false,
+        privacyNote = "Commercial resolver; short-lived operational metrics"
+    ),
+    DNS0_ZERO(
+        "DNS0.eu Zero (EU GDPR)",
+        "https://zero.dns0.eu/dns-query",
+        "193.110.81.9",
+        "Security · EU · Zero-Log",
+        isStrictZeroLog = true,
+        privacyNote = "EU non-profit; GDPR zero-log strict threat filter"
+    ),
+    LIBREDNS_NOADS(
+        "LibreDNS No-Ads",
+        "https://doh.libredns.gr/noads",
+        "116.202.176.26",
+        "AdBlock · OSS · Zero-Log",
+        isStrictZeroLog = true,
+        privacyNote = "Open-source community zero-log resolver"
+    ),
+    CLEANBROWSING_SECURITY(
+        "CleanBrowsing Security",
+        "https://doh.cleanbrowsing.org/doh/security-filter/",
+        "185.228.168.9",
+        "Security",
+        isStrictZeroLog = false,
+        privacyNote = "Commercial US resolver; limited security logging"
+    ),
+    DNS_SB(
+        "DNS.SB Global Anycast",
+        "https://doh.dns.sb/dns-query",
+        "185.222.222.222",
+        "Privacy · Zero-Log",
+        isStrictZeroLog = true,
+        privacyNote = "No query or client IP logs retained"
+    ),
+    CUSTOM(
+        "Custom DoH (NextDNS / RethinkDNS)",
+        "",
+        "194.242.2.2",
+        "Custom",
+        isStrictZeroLog = false,
+        privacyNote = "Check your custom provider's logging policy"
+    )
 }
 
 enum class ProxyProtocol(val label: String) {
@@ -142,7 +263,10 @@ enum class PacketDecision(val label: String) {
     LOCKDOWN_BLOCKED("LOCKDOWN"),
     PORT_HARDENING_BLOCKED("PORT GUARD"),
     SCHEDULE_LOCKED("NIGHT GUARD"),
-    ISOLATION_BLOCKED("ISOLATED")
+    ISOLATION_BLOCKED("ISOLATED"),
+    IP_SHARING_BLOCKED("IP SHIELD"),
+    LOCATION_BLOCKED("LOC SHIELD"),
+    ESSENTIAL_ONLY_BLOCKED("ESSENTIAL")
 }
 
 enum class EndpointAction(val label: String) {
@@ -338,7 +462,23 @@ data class FirewallPreferences(
     val lastAvScanMs: Long = 0L,
     val lastAvCloudSyncMs: Long = 0L,
     val avCloudSignatureCount: Int = 0,
-    val ignoredAvPackages: Set<String> = emptySet()
+    val ignoredAvPackages: Set<String> = emptySet(),
+    // Strict Zero-Log VPN & Metadata Leak Prevention
+    val vpnStrictZeroLogMode: Boolean = false,
+    val allowPlaintextDnsFallback: Boolean = false,
+    val disableSystemPtrLookups: Boolean = true,
+    // IP Sharing & Live/Precise Location Endpoint Blocking
+    val blockIpSharingGlobal: Boolean = false,
+    val blockLocationEndpointsGlobal: Boolean = false,
+    // Always-On Background Discovery Scanner (Open, Secure & Kill-Switch modes)
+    val backgroundDiscoveryScanEnabled: Boolean = true,
+    // Livestream Stream-Hold & Lockdown Essential-Only controls
+    val streamHoldPreserveMediaOnKillSwitch: Boolean = true,
+    val streamBlockPushAndTelemetry: Boolean = true,
+    val lockdownEssentialOnlyDefault: Boolean = true,
+    // Persisted Isolation Box Session & WebRTC/Geo Hardening
+    val isolationSessionActive: Boolean = false,
+    val isolationBlockIpAndLocation: Boolean = true
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||
@@ -693,3 +833,81 @@ data class AppPermissionProfile(
     val driftExposedCount: Int get() = entries.count { it.hasOsDrift }
     val heldDomains: Set<PermissionDomain> get() = entries.filter { it.isDangerousOrSpecial }.mapTo(HashSet()) { it.domain }
 }
+
+enum class DiscoveryCategory(val label: String) {
+    TRACKER("Tracker"),
+    AD("Ad Network"),
+    PUSH_CONTROL("Push / Control"),
+    LOCATION("Location / Geo"),
+    IP_SHARING("IP Sharing / STUN"),
+    LIVESTREAM_TELEMETRY("Stream Telemetry"),
+    SUSPICIOUS_PORT("Suspicious Port"),
+    MODIFICATION("App / Rule Change")
+}
+
+enum class DiscoveryStatus(val label: String) {
+    PENDING("New"),
+    BLOCKED_APP("Blocked (App)"),
+    BLOCKED_GLOBAL("Blocked (Global)"),
+    TRUSTED("Allowed")
+}
+
+enum class SetupFlawSeverity(val label: String, val rank: Int) {
+    CRITICAL("Critical", 0),
+    WARNING("Warning", 1),
+    TIP("Tip", 2)
+}
+
+enum class SetupFlawCategory(val label: String) {
+    PROTECTION("Shield"),
+    PRIVACY_LOGS("Zero-Log"),
+    LEAK_GUARD("Leak Guard"),
+    LIVESTREAM("Livestream"),
+    ISOLATION("Isolation Box"),
+    PERMISSIONS("Permissions"),
+    ANTI_KILL("Anti-Kill"),
+    MALWARE_DB("Malware DB")
+}
+
+enum class SetupFixAction {
+    START_VPN,
+    ENABLE_ZERO_LOG_VPN,
+    SWITCH_ZERO_LOG_DOH,
+    DISABLE_PLAINTEXT_DNS,
+    DISABLE_SYSTEM_PTR,
+    ENABLE_IP_SHARING_BLOCK,
+    ENABLE_LOCATION_BLOCK,
+    ENABLE_IPV6_QUIC_STUN_GUARD,
+    ENABLE_STREAM_HOLD,
+    FIX_STREAM_LOCKDOWN_CONFLICT,
+    ARM_ISOLATION_BOX,
+    ENABLE_ISOLATION_STRIP_ADS,
+    ENABLE_ISOLATION_IP_LOC_BLOCK,
+    ENABLE_CLOUD_AV_AUTO,
+    SYNC_AV_CLOUD_NOW,
+    APPLY_RULES_TO_BYPASSED_APPS,
+    ENABLE_ANTI_DISCONNECT,
+    ENABLE_DISCOVERY_SCANNER,
+    OPEN_ALWAYS_ON_VPN,
+    OPEN_PRIVATE_DNS_SETTINGS,
+    OPEN_BATTERY_OPTIMIZATION,
+    OPEN_USAGE_ACCESS,
+    OPEN_LOCATION_SETTINGS,
+    OPEN_PERMISSIONS_MANAGER,
+    OPEN_APPS_MATRIX,
+    OPEN_SETTINGS_VAULT
+}
+
+data class SetupFlawItem(
+    val id: String,
+    val title: String,
+    val severity: SetupFlawSeverity,
+    val category: SetupFlawCategory,
+    val explanation: String,
+    val howToFix: String,
+    val fixLabel: String,
+    val action: SetupFixAction,
+    val isAutoFixable: Boolean,
+    val targetPackage: String? = null
+)
+

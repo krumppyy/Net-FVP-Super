@@ -129,7 +129,9 @@ fun ShieldDefenseScreen(
     onDeleteDnsRule: (String) -> Unit,
     onUpdateAppRule: (AppRuleEntity) -> Unit,
     onAcknowledgeAllThreats: () -> Unit,
-    onClearThreats: () -> Unit
+    onClearThreats: () -> Unit,
+    onEnableStrictZeroLogMode: (Boolean) -> Unit = {},
+    onOpenLocationSettings: () -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(ShieldTab.TRACKERS_DNS) }
     var customDomain by remember { mutableStateOf("") }
@@ -321,10 +323,109 @@ fun ShieldDefenseScreen(
                             )
                             ShieldSwitchRow(
                                 title = "Livestream Anti-Cut Keep-Alive Guard",
-                                subtitle = "Prevents high-bitrate livestreams (YouTube, Twitch, Kick, TikTok, Discord) from cutting out under burst limits",
+                                subtitle = "Prevents high-bitrate livestreams (Bigo, Papaya, Happs, YouTube, Twitch, Kick, TikTok, Discord) from cutting out under burst limits",
                                 checked = prefs.livestreamAntiCutEnabled,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(livestreamAntiCutEnabled = it) } }
                             )
+                            ShieldSwitchRow(
+                                title = "Preserve Live Media Across Kill-Switch",
+                                subtitle = "When Stream Hold is enabled on an app, live media stays up whether Kill-Switch is ON or OFF",
+                                checked = prefs.streamHoldPreserveMediaOnKillSwitch,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(streamHoldPreserveMediaOnKillSwitch = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block Stream SDK Telemetry & Push/Overlay Hosts",
+                                subtitle = "Sinkholes Agora/ZEGO/TRTC/Bigo analytics & optional push/control domains without touching video streams",
+                                checked = prefs.streamBlockPushAndTelemetry,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(streamBlockPushAndTelemetry = it) } }
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Non-root boundary: Net FVP cannot modify third-party APKs or strip server-side encrypted TLS PIN-lock dialogs sent over the same socket as video.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Strict Zero-Log VPN & IP/Location Privacy Posture Card
+                    item {
+                        ShieldSectionCard(
+                            title = "ZERO-LOG VPN, IP SHARING & LOCATION SHIELD",
+                            icon = Icons.Filled.Shield,
+                            accent = if (prefs.vpnStrictZeroLogMode) tactical.safe else tactical.cyanAccent
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Strict Zero-Log VPN Mode",
+                                subtitle = "Stops writing packet logs to disk, wipes existing logs, and enforces audited zero-log DoH failover only (Mullvad / DNS0.eu / Quad9)",
+                                checked = prefs.vpnStrictZeroLogMode,
+                                leftLabel = "STANDARD",
+                                rightLabel = "ZERO-LOG",
+                                leftHint = "Local disk logs enabled · Click for Strict Zero-Log",
+                                rightHint = "Strict Zero-Log ARMED · No packet logs saved",
+                                onCheckedChange = onEnableStrictZeroLogMode
+                            )
+                            ShieldSwitchRow(
+                                title = "Disable System OS PTR Lookups",
+                                subtitle = "Prevents Android's default resolver from seeing reverse-DNS queries outside encrypted DoH",
+                                checked = prefs.disableSystemPtrLookups,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(disableSystemPtrLookups = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Block Plaintext UDP 53 DNS Fallback",
+                                subtitle = "Stops DNS from falling back to unencrypted ISP port 53 if DoH blips",
+                                checked = !prefs.allowPlaintextDnsFallback,
+                                leftLabel = "ALLOW",
+                                rightLabel = "BLOCKED",
+                                leftHint = "Plaintext fallback allowed · Click to block",
+                                rightHint = "Encrypted DoH ONLY · No plaintext fallback",
+                                onCheckedChange = { block -> onUpdatePrefs { p -> p.copy(allowPlaintextDnsFallback = !block) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Global IP-Sharing Blocker (STUN / WebRTC / ipify)",
+                                subtitle = "Blocks STUN/TURN UDP ports and public IP lookup APIs across all apps",
+                                checked = prefs.blockIpSharingGlobal,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockIpSharingGlobal = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Global Live / Precise Location Endpoint Shield",
+                                subtitle = "Blocks A-GPS, cell-tower, and Geo-IP lookup servers across all apps",
+                                checked = prefs.blockLocationEndpointsGlobal,
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(blockLocationEndpointsGlobal = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Background Discovery Scanner (All Modes)",
+                                subtitle = "Watches Open, Secure & Kill-Switch modes for new trackers, push/control hosts & rule changes",
+                                checked = prefs.backgroundDiscoveryScanEnabled,
+                                leftLabel = "OFF",
+                                rightLabel = "ACTIVE",
+                                leftHint = "Discovery scanner paused",
+                                rightHint = "Scanning trackers & changes continuously",
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(backgroundDiscoveryScanEnabled = it) } }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onSetDohProvider(DohProvider.MULLVAD_ADBLOCK, "") },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Use Mullvad Zero-Log", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenLocationSettings,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("OS Location Settings", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
 
@@ -386,7 +487,18 @@ fun ShieldDefenseScreen(
                                                     Text(provider.displayName, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f, fill = false))
                                                     Spacer(Modifier.width(6.dp))
                                                     TagBadge(provider.categoryTag, MaterialTheme.colorScheme.primary)
+                                                    if (provider.isStrictZeroLog) {
+                                                        Spacer(Modifier.width(4.dp))
+                                                        TagBadge("ZERO-LOG", tactical.safe)
+                                                    }
                                                 }
+                                                Text(
+                                                    text = provider.privacyNote,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (provider.isStrictZeroLog) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                                 if (provider.url.isNotBlank()) {
                                                     Text(provider.url, style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -68,6 +69,7 @@ import com.example.data.model.AvScanReport
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.SafeCleanerFile
+import com.example.data.model.SetupFlawItem
 import com.example.data.model.UninstallAppInfo
 import com.example.isolation.IsolationSessionState
 import com.example.ui.components.DualStatePillToggle
@@ -82,6 +84,7 @@ const val TOOLS_SUBTAB_VAULT = 3
 const val TOOLS_SUBTAB_APPLOCK = 4
 const val TOOLS_SUBTAB_UNINSTALLER = 5
 const val TOOLS_SUBTAB_PERMISSIONS = 6
+const val TOOLS_SUBTAB_ADVISOR = 7
 
 @Composable
 fun ToolsHubScreen(
@@ -157,15 +160,22 @@ fun ToolsHubScreen(
     onCutOffBulkPermissions: (List<AppPermissionProfile>, Boolean, String) -> Unit,
     onRestorePermissionPolicies: (String?) -> Unit,
     onOpenOsAppPermissions: (String, Boolean) -> Unit,
-    onCopyAdbPermissionScript: (List<AppPermissionProfile>) -> List<String>
+    onCopyAdbPermissionScript: (List<AppPermissionProfile>) -> List<String>,
+    setupFlaws: List<SetupFlawItem> = emptyList(),
+    onRefreshSetupAudit: () -> Unit = {},
+    onApplySetupFlawFix: (SetupFlawItem) -> Unit = {},
+    onApplyAllSafeSetupFixes: () -> Unit = {},
+    onOpenLocationSettings: () -> Unit = {}
 ) {
-    var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 6)) }
+    var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 7)) }
 
     LaunchedEffect(selectedSubTab) {
         if (selectedSubTab == TOOLS_SUBTAB_UNINSTALLER && uninstallApps.isEmpty()) {
             onRefreshUninstallApps()
         } else if (selectedSubTab == TOOLS_SUBTAB_PERMISSIONS && permissionProfiles.isEmpty()) {
             onRefreshPermissions()
+        } else if (selectedSubTab == TOOLS_SUBTAB_ADVISOR) {
+            onRefreshSetupAudit()
         }
     }
 
@@ -241,6 +251,18 @@ fun ToolsHubScreen(
                 label = { Text("Permissions", style = MaterialTheme.typography.labelMedium) },
                 modifier = Modifier.testTag("tools_tab_permissions")
             )
+            FilterChip(
+                selected = selectedSubTab == TOOLS_SUBTAB_ADVISOR,
+                onClick = { selectedSubTab = TOOLS_SUBTAB_ADVISOR },
+                leadingIcon = { Icon(Icons.Filled.AutoFixHigh, null, Modifier.size(16.dp)) },
+                label = {
+                    Text(
+                        if (setupFlaws.isNotEmpty()) "Advisor (${setupFlaws.size})" else "Advisor",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                modifier = Modifier.testTag("tools_tab_advisor")
+            )
         }
 
         when (selectedSubTab) {
@@ -254,7 +276,8 @@ fun ToolsHubScreen(
                 onStopAndSealBox = onStopAndSealIsolationBox,
                 onLaunchAppInBox = onLaunchAppInIsolationBox,
                 onOpenWebSandbox = onOpenWebSandbox,
-                onShredWebSandbox = onShredWebSandbox
+                onShredWebSandbox = onShredWebSandbox,
+                onOpenLocationSettings = onOpenLocationSettings
             )
             TOOLS_SUBTAB_CLEANER -> IntelligentCleanerSubScreen(
                 prefs = prefs,
@@ -328,7 +351,7 @@ fun ToolsHubScreen(
                 onQuickBlockNet = onQuickBlockNet,
                 onToggleAppLock = onSetAppLocked
             )
-            else -> PermissionsManagerSubScreen(
+            TOOLS_SUBTAB_PERMISSIONS -> PermissionsManagerSubScreen(
                 profiles = permissionProfiles,
                 isLoading = isLoadingPermissions,
                 initialSearchPackage = initialPermissionPackage,
@@ -341,6 +364,12 @@ fun ToolsHubScreen(
                 onQuickBlockNet = onQuickBlockNet,
                 onToggleAppLock = onSetAppLocked,
                 onCopyAdbScript = onCopyAdbPermissionScript
+            )
+            else -> SetupAdvisorSubScreen(
+                flaws = setupFlaws,
+                onRefresh = onRefreshSetupAudit,
+                onApplyFix = onApplySetupFlawFix,
+                onApplyAllSafeFixes = onApplyAllSafeSetupFixes
             )
         }
     }

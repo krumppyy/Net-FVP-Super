@@ -11,6 +11,7 @@ import android.os.Build
 import com.example.data.local.AppPermissionPolicyEntity
 import com.example.data.local.AppRuleEntity
 import com.example.data.local.ConnectionLogEntity
+import com.example.data.local.DiscoveredTrackerEntity
 import com.example.data.local.DnsBlocklistEntity
 import com.example.data.local.EndpointRuleEntity
 import com.example.data.local.NetFvpDatabase
@@ -61,6 +62,7 @@ class FirewallRepository(
     private val vaultCredentialDao = database.vaultCredentialDao()
     private val secureNoteDao = database.secureNoteDao()
     private val appPermissionPolicyDao = database.appPermissionPolicyDao()
+    private val discoveredTrackerDao = database.discoveredTrackerDao()
     private val logsSinceLastPrune = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val selfTestHttpClient by lazy {
@@ -78,6 +80,8 @@ class FirewallRepository(
     val vaultCredentialsFlow: Flow<List<VaultCredentialEntity>> = vaultCredentialDao.observeAll()
     val secureNotesFlow: Flow<List<SecureNoteEntity>> = secureNoteDao.observeAll()
     val appPermissionPoliciesFlow: Flow<List<AppPermissionPolicyEntity>> = appPermissionPolicyDao.observeAll()
+    val discoveredTrackersFlow: Flow<List<DiscoveredTrackerEntity>> = discoveredTrackerDao.observeAll()
+    val pendingDiscoveredCountFlow: Flow<Int> = discoveredTrackerDao.observePendingCount()
 
     val blockedTotalFlow: Flow<Int> = connectionLogDao.observeBlockedTotal()
     val adsBlockedFlow: Flow<Int> = connectionLogDao.observeAdsBlocked()
@@ -508,6 +512,21 @@ class FirewallRepository(
                     )
                 )
             }
+            !allowed && (permissionName == "android.permission.ACCESS_FINE_LOCATION" ||
+                permissionName == "android.permission.ACCESS_COARSE_LOCATION" ||
+                permissionName == "android.permission.ACCESS_BACKGROUND_LOCATION") -> {
+                appRuleDao.upsertRule(
+                    existingRule.copy(
+                        blockLocationSharing = true,
+                        blockIpSharing = true,
+                        allowBackground = false,
+                        blockBackgroundTrackers = true,
+                        applyRules = true,
+                        isCustomConfigured = true,
+                        lastUpdatedMs = now
+                    )
+                )
+            }
             !allowed && (permissionName == "android.permission.NEARBY_WIFI_DEVICES" ||
                 permissionName == "android.permission.BLUETOOTH_SCAN") -> {
                 appRuleDao.upsertRule(
@@ -533,6 +552,107 @@ class FirewallRepository(
                 )
             }
         }
+    }
+
+    suspend fun setLockdownEssentialOnly(packageName: String, essentialOnly: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setLockdownEssentialOnly(packageName, essentialOnly)
+    }
+
+    suspend fun allowAppInLockdownEssential(packageName: String) = withContext(Dispatchers.IO) {
+        appRuleDao.allowAppInLockdownEssential(packageName)
+    }
+
+    suspend fun setStreamHold(packageName: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setStreamHold(packageName, enabled)
+    }
+
+    suspend fun enableStreamHoldForAllLivestreamApps(): Int = withContext(Dispatchers.IO) {
+        val targets = appRuleDao.getAllRulesSnapshot().filter { it.isLivestreamSafe && !it.streamHoldEnabled }
+        targets.forEach { appRuleDao.setStreamHold(it.packageName, true) }
+        targets.size
+    }
+
+    suspend fun setBlockIpSharing(packageName: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setBlockIpSharing(packageName, enabled)
+    }
+
+    suspend fun setBlockLocationSharing(packageName: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        appRuleDao.setBlockLocationSharing(packageName, enabled)
+    }
+
+    suspend fun applyRulesToAllBypassed() = withContext(Dispatchers.IO) {
+        appRuleDao.applyRulesToAllBypassed(context.packageName)
+    }
+
+    suspend fun recordDiscoveredHit(hit: com.example.vpn.DiscoveryHit) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val existing = discoveredTrackerDao.findExisting(hit.packageName, hit.hostOrIp, hit.category.name)
+        if (existing != null) {
+            discoveredTrackerDao.bumpHit(existing.id, 1, now, hit.modeSeen)
+        } else {
+            discoveredTrackerDao.upsert(
+                DiscoveredTrackerEntity(
+                    packageName = hit.packageName,
+                    appName = hit.appName,
+                    hostOrIp = hit.hostOrIp,
+                    category = hit.category.name,
+                    modeSeen = hit.modeSeen,
+                    reason = hit.reason,
+                    hitCount = 1,
+                    firstSeenMs = now,
+                    lastSeenMs = now,
+                    status = "PENDING"
+                )
+            )
+            discoveredTrackerDao.pruneOld()
+        }
+    }
+
+    suspend fun recordModificationFindings(findings: List<DiscoveredTrackerEntity>) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        findings.forEach { item ->
+            val existing = discoveredTrackerDao.findExisting(item.packageName, item.hostOrIp, item.category)
+            if (existing != null) {
+                discoveredTrackerDao.bumpHit(existing.id, 1, now, item.modeSeen)
+            } else {
+                discoveredTrackerDao.upsert(item)
+            }
+        }
+        discoveredTrackerDao.pruneOld()
+    }
+
+    suspend fun blockDiscoveredForApp(item: DiscoveredTrackerEntity) = withContext(Dispatchers.IO) {
+        if (item.hostOrIp.startsWith("rule:apply_rules_off")) {
+            appRuleDao.setApplyRules(item.packageName, true)
+        } else if (!item.hostOrIp.startsWith("perm:")) {
+            val cleanHost = item.hostOrIp.substringBefore(':')
+            val port = item.hostOrIp.substringAfter(':', "").toIntOrNull() ?: 0
+            upsertEndpointRule(item.packageName, cleanHost, port, EndpointAction.BLOCK)
+        }
+        discoveredTrackerDao.updateStatus(item.id, "BLOCKED_APP")
+    }
+
+    suspend fun blockDiscoveredGlobally(item: DiscoveredTrackerEntity) = withContext(Dispatchers.IO) {
+        if (!item.hostOrIp.startsWith("rule:") && !item.hostOrIp.startsWith("perm:")) {
+            val cleanHost = item.hostOrIp.substringBefore(':')
+            val cat = when (item.category) {
+                "AD" -> BlocklistCategory.ADS
+                "LIVESTREAM_TELEMETRY", "PUSH_CONTROL" -> BlocklistCategory.TELEMETRY
+                else -> BlocklistCategory.TRACKERS
+            }
+            upsertDnsRule(cleanHost, cat, isAllowException = false)
+            discoveredTrackerDao.markHostBlockedGlobally(item.hostOrIp)
+        } else {
+            discoveredTrackerDao.updateStatus(item.id, "BLOCKED_GLOBAL")
+        }
+    }
+
+    suspend fun trustDiscoveredItem(item: DiscoveredTrackerEntity) = withContext(Dispatchers.IO) {
+        discoveredTrackerDao.updateStatus(item.id, "TRUSTED")
+    }
+
+    suspend fun clearDiscoveredTrackers() = withContext(Dispatchers.IO) {
+        discoveredTrackerDao.clearAll()
     }
 
     suspend fun cutOffAllPermissionsForSingleApp(
@@ -1640,6 +1760,8 @@ class FirewallRepository(
         )
 
         private val LIVESTREAM_HINTS = listOf(
+            "bigo", "sg.bigo.live", "papaya", "happs", "tango", "yalla", "chamet",
+            "poppo", "mico", "uplive", "nimo", "agora", "zego", "trtc",
             "youtube", "twitch", "kick.com", "tv.twitch", "tiktok", "zhiliaoapp", "instagram",
             "hotstar", "jio", "sonyliv", "zee5", "vimeo", "livestream", "obs", "streamlabs",
             "prism", "discord", "zoom", "teams", "meet", "vlc", "kodi", "plex", "spotify"

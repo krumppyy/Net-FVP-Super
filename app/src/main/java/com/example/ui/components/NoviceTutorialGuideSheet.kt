@@ -377,6 +377,28 @@ private val GUIDEBOOK_CHAPTERS = listOf(
                 safetyTip = "Keep 'Daily Cloud Threat DB Sync' toggled ON so your phone refreshes threat intelligence automatically every 24 hours."
             )
         )
+    ),
+    TutorialChapter(
+        number = 14,
+        title = "Essential-Only Lockdown, Stream Hold, Zero-Log & Advisor",
+        summary = "1-tap essential apps in Lockdown, keeping livestreams connected, background tracker discovery, IP/location blocking & Setup Advisor.",
+        icon = Icons.Filled.Security,
+        topics = listOf(
+            TutorialTopic(
+                title = "Per-App Essential-Only Lockdown & Stream Hold",
+                whatItDoes = "Let any app work in Lockdown Mode with ONLY essential connections (ads, FG+BG trackers, cleartext HTTP, IP-sharing, and location endpoints stay blocked). For livestream apps (Bigo, Papaya, Happs, etc.), Stream Hold keeps live media sockets up across Kill-Switch ON/OFF while blocking SDK telemetry and push/control domains.",
+                exactButtons = "Tap the 'LD' pill on any app row (switches to LD-E Essential-Only) or open the app sheet > 'Allow in Lockdown (Essential-Only)' and 'Stream Hold'.",
+                realWorldExample = "Keep Happs Live or Bigo connected while toggling Kill-Switch without losing your room. Note: non-root Android cannot modify third-party APKs or strip server-side encrypted TLS PIN-lock dialogs sent on the main stream socket.",
+                safetyTip = "Always review newly spotted livestream telemetry/push domains in Traffic > Discovered."
+            ),
+            TutorialTopic(
+                title = "Discovery Scanner, Zero-Log VPN, IP/Location & Setup Advisor",
+                whatItDoes = "Continuous scanner lists newly spotted trackers, ads, push/control hosts, IP-sharing, location APIs, and permission drift across Open/Secure/Lockdown modes. Strict Zero-Log stops disk packet logging and enforces zero-log DoH failover. Setup Advisor inspects your whole setup and offers 1-tap fixes.",
+                exactButtons = "Open Traffic > Discovered to Block App / Block Global / Allow. Open Shield > Zero-Log VPN, IP Sharing & Location Shield. Open Tools > Advisor (or Command > Advisor) to review flaws and tap 'Apply Safe Fixes'.",
+                realWorldExample = "Not sure why DNS or battery might leak? Open Tools > Advisor to read each flaw in plain English and fix it in one tap.",
+                safetyTip = "Grant Android OS Location permissions sparingly — Net FVP blocks Geo-IP/A-GPS network endpoints, and links straight to OS Location Settings for GPS toggles."
+            )
+        )
     )
 )
 

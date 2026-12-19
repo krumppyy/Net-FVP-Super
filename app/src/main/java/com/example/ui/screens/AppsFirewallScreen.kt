@@ -204,7 +204,12 @@ fun AppsFirewallScreen(
     onDeleteEndpointRule: (Long) -> Unit,
     onBlockDomainGlobally: (String) -> Unit,
     onReResolveConnection: (String, String) -> Unit,
-    onClearAppLogs: (String) -> Unit
+    onClearAppLogs: (String) -> Unit,
+    onAllowInLockdownEssential: (String) -> Unit = {},
+    onSetLockdownEssentialOnly: (String, Boolean) -> Unit = { _, _ -> },
+    onSetStreamHold: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockIpSharing: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val tactical = LocalTacticalColors.current
     val listState = rememberLazyListState()
@@ -635,7 +640,10 @@ fun AppsFirewallScreen(
                                         },
                                         onToggleAds = { onSetAllowAdsOverride(rule.packageName, !rule.allowAdsOverride) },
                                         onToggleAppLock = { onSetAppLocked(rule.packageName, !rule.isAppLocked) },
-                                        onToggleLockdown = { onSetLockdownBypass(rule.packageName, !rule.bypassLockdown) },
+                                        onToggleLockdown = {
+                                            if (rule.bypassLockdown) onSetLockdownBypass(rule.packageName, false)
+                                            else onAllowInLockdownEssential(rule.packageName)
+                                        },
                                         onHoldInspect = openFeatureHelp,
                                         onOpenDetail = {
                                             inspectOpenConnectionsTab = false
@@ -668,7 +676,10 @@ fun AppsFirewallScreen(
                                         },
                                         onToggleAds = { onSetAllowAdsOverride(rule.packageName, !rule.allowAdsOverride) },
                                         onToggleAppLock = { onSetAppLocked(rule.packageName, !rule.isAppLocked) },
-                                        onToggleLockdown = { onSetLockdownBypass(rule.packageName, !rule.bypassLockdown) },
+                                        onToggleLockdown = {
+                                            if (rule.bypassLockdown) onSetLockdownBypass(rule.packageName, false)
+                                            else onAllowInLockdownEssential(rule.packageName)
+                                        },
                                         onHoldInspect = openFeatureHelp,
                                         onOpenDetail = {
                                             inspectOpenConnectionsTab = false
@@ -693,7 +704,10 @@ fun AppsFirewallScreen(
                                         onToggleAds = { onSetAllowAdsOverride(rule.packageName, !rule.allowAdsOverride) },
                                         onToggleAppLock = { onSetAppLocked(rule.packageName, !rule.isAppLocked) },
                                         onToggleApplyRules = { onSetApplyRules(rule.packageName, !rule.applyRules) },
-                                        onToggleLockdownBypass = { onSetLockdownBypass(rule.packageName, !rule.bypassLockdown) },
+                                        onToggleLockdownBypass = {
+                                            if (rule.bypassLockdown) onSetLockdownBypass(rule.packageName, false)
+                                            else onAllowInLockdownEssential(rule.packageName)
+                                        },
                                         onHoldInspect = openFeatureHelp,
                                         onOpenRules = {
                                             inspectOpenConnectionsTab = false
@@ -918,7 +932,12 @@ fun AppsFirewallScreen(
             onDeleteEndpointRule = onDeleteEndpointRule,
             onBlockDomainGlobally = onBlockDomainGlobally,
             onReResolveConnection = onReResolveConnection,
-            onClearAppLogs = onClearAppLogs
+            onClearAppLogs = onClearAppLogs,
+            onAllowInLockdownEssential = onAllowInLockdownEssential,
+            onSetLockdownEssentialOnly = onSetLockdownEssentialOnly,
+            onSetStreamHold = onSetStreamHold,
+            onSetBlockIpSharing = onSetBlockIpSharing,
+            onSetBlockLocationSharing = onSetBlockLocationSharing
         )
     }
 }
@@ -1216,7 +1235,14 @@ private fun AppHeaderLine(
             Spacer(Modifier.width(4.dp))
             TinyTag("PAY", tactical.safe)
         }
-        if (rule.isLivestreamSafe) {
+        if (rule.bypassLockdown && rule.lockdownEssentialOnly) {
+            Spacer(Modifier.width(4.dp))
+            TinyTag("LD-E", tactical.safe)
+        }
+        if (rule.streamHoldEnabled) {
+            Spacer(Modifier.width(4.dp))
+            TinyTag("HOLD", tactical.cyanAccent)
+        } else if (rule.isLivestreamSafe) {
             Spacer(Modifier.width(4.dp))
             TinyTag("STREAM", tactical.cyanAccent)
         }
@@ -1387,13 +1413,13 @@ private fun buildToggleSpecs(
     if (prefs.showColLockdown) {
         add(
             TogglePillSpec(
-                label = "LD",
-                fullTitle = "Zero-Compromise Lockdown Whitelist",
+                label = if (rule.bypassLockdown && rule.lockdownEssentialOnly) "LD-E" else "LD",
+                fullTitle = "Allow in Lockdown (Essential-Only)",
                 icon = if (rule.bypassLockdown) Icons.Filled.LockOpen else Icons.Filled.Lock,
                 isOpen = rule.bypassLockdown,
-                openLabel = "WHITELISTED (Allowed in Lockdown)",
+                openLabel = if (rule.lockdownEssentialOnly) "ESSENTIAL-ONLY (Allowed in Lockdown)" else "WHITELISTED (Allowed in Lockdown)",
                 blockedLabel = "SEALED (Blocked in Lockdown Mode)",
-                explanation = "Controls whether this app stays reachable during Emergency Lockdown ALL mode. Even when whitelisted, AdBlock, Malware & BG rules still protect you.",
+                explanation = "1-tap allows this app in Lockdown Mode with ONLY essential connections (ads, FG+BG trackers, cleartext HTTP, IP-sharing, and location endpoints stay blocked). Tap again to seal it back.",
                 onToggle = onToggleLockdown
             )
         )

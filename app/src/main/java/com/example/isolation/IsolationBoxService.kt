@@ -126,6 +126,17 @@ class IsolationBoxService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_MANUAL -> {
+                val shouldWipe = runCatching {
+                    val prefs = (applicationContext as? com.example.NetFvpApp)?.preferencesRepository
+                    kotlinx.coroutines.runBlocking {
+                        val snap = prefs?.getSnapshot()
+                        prefs?.update { it.copy(isolationSessionActive = false) }
+                        snap?.isolationWipeClipboardOnSwitch == true
+                    }
+                }.getOrDefault(true)
+                if (shouldWipe) {
+                    SafeStorageCleanerEngine.clearSensitiveClipboard(applicationContext)
+                }
                 IsolationBoxRuntime.markSessionStoppedLocally()
                 FirewallRuntimeHub.reloadVpnRules(applicationContext)
                 stopForeground(STOP_FOREGROUND_REMOVE)

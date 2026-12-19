@@ -161,7 +161,10 @@ fun DashboardScreen(
     onNavigateToShield: () -> Unit,
     onNavigateToApps: () -> Unit,
     onOpenToolsSubTab: (Int) -> Unit,
-    onOpenTutorialGuide: () -> Unit
+    onOpenTutorialGuide: () -> Unit,
+    setupFlawCount: Int = 0,
+    pendingDiscoveredCount: Int = 0,
+    onNavigateToTraffic: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val securityScore = remember(prefs, isVpnRunning, activeNetwork.isWifiUnsecured) {
@@ -441,12 +444,39 @@ fun DashboardScreen(
                         ) {
                             Icon(Icons.Filled.AdminPanelSettings, null, Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("App Permissions", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text("Permissions", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
+                        FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_ADVISOR) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_advisor")
+                        ) {
+                            Text(
+                                if (setupFlawCount > 0) "Advisor ($setupFlawCount)" else "Advisor",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onNavigateToTraffic,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_discovered")
+                        ) {
+                            Text(
+                                if (pendingDiscoveredCount > 0) "New ($pendingDiscoveredCount)" else "Traffic",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         FilledTonalButton(
                             onClick = onOpenTutorialGuide,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.weight(1.3f)
+                            modifier = Modifier.fillMaxWidth()
                         ) { Text("Novice Tutorial & Guide", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     }
                     if (antiDisconnectKillers.isNotEmpty() || prefs.preventAutoDisconnect) {

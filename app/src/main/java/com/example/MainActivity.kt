@@ -98,6 +98,8 @@ import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.SettingsAndThemesScreen
 import com.example.ui.screens.ShieldDefenseScreen
+import com.example.data.model.SetupFixAction
+import com.example.ui.screens.TOOLS_SUBTAB_ADVISOR
 import com.example.ui.screens.TOOLS_SUBTAB_CLEANER
 import com.example.ui.screens.TOOLS_SUBTAB_ISOLATION
 import com.example.ui.screens.TOOLS_SUBTAB_PERMISSIONS
@@ -335,6 +337,14 @@ fun NetFvpSuperAppRoot(
             context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }.onFailure {
             viewModel.emitMessage("Open Android Settings > Accessibility to review active services")
+        }
+    }
+
+    val openLocationSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        }.onFailure {
+            viewModel.emitMessage("Open Android Settings > Location to disable precise location services")
         }
     }
 
@@ -596,6 +606,8 @@ fun NetFvpSuperAppRoot(
                                 val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
                                 val deviceHealth by viewModel.deviceHealth.collectAsStateWithLifecycle()
                                 val antiDisconnectKillers by viewModel.antiDisconnectKillers.collectAsStateWithLifecycle()
+                                val setupFlaws by viewModel.setupFlaws.collectAsStateWithLifecycle()
+                                val pendingDiscoveredCount by viewModel.pendingDiscoveredCount.collectAsStateWithLifecycle()
 
                                 val topDataApps = remember(appRules) {
                                     appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
@@ -673,6 +685,9 @@ fun NetFvpSuperAppRoot(
                                     onOpenPrivateDnsSettings = openPrivateDnsSettings,
                                     onNavigateToShield = { navigateTopLevel(ROUTE_SHIELD) },
                                     onNavigateToApps = { navigateTopLevel(ROUTE_APPS) },
+                                    onNavigateToTraffic = { navigateTopLevel(ROUTE_TRAFFIC) },
+                                    setupFlawCount = setupFlaws.size,
+                                    pendingDiscoveredCount = pendingDiscoveredCount,
                                     onOpenToolsSubTab = openToolsAt,
                                     onOpenTutorialGuide = { showTutorialGuide = true }
                                 )
@@ -701,10 +716,15 @@ fun NetFvpSuperAppRoot(
                                     onToggleLockdownAll = { viewModel.toggleLockdownMode() },
                                     onSetApplyRules = { pkg, apply -> viewModel.setApplyRules(pkg, apply) },
                                     onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
+                                    onAllowInLockdownEssential = { pkg -> viewModel.allowAppInLockdownEssential(pkg) },
+                                    onSetLockdownEssentialOnly = { pkg, enabled -> viewModel.setLockdownEssentialOnly(pkg, enabled) },
                                     onSetLockdownFgBg = { pkg, fg, bg -> viewModel.setLockdownFgBg(pkg, fg, bg) },
                                     onSetAllowAdsOverride = { pkg, allowAds -> viewModel.setAllowAdsOverride(pkg, allowAds) },
                                     onSetAppLocked = { pkg, locked -> viewModel.setAppLocked(pkg, locked) },
                                     onSetLivestreamSafe = { pkg, safe -> viewModel.setAppLivestreamSafe(pkg, safe) },
+                                    onSetStreamHold = { pkg, enabled -> viewModel.setStreamHold(pkg, enabled) },
+                                    onSetBlockIpSharing = { pkg, enabled -> viewModel.setBlockIpSharing(pkg, enabled) },
+                                    onSetBlockLocationSharing = { pkg, enabled -> viewModel.setBlockLocationSharing(pkg, enabled) },
                                     onSetPaymentApp = { pkg, isPay -> viewModel.setAppPaymentApp(pkg, isPay) },
                                     onToggleAppIsolation = { pkg -> viewModel.toggleAppInIsolationBox(pkg) },
                                     onQuickBlockAllForApp = { rule ->
@@ -759,11 +779,14 @@ fun NetFvpSuperAppRoot(
                                 val recentLogs by viewModel.recentLogs.collectAsStateWithLifecycle()
                                 val isVpnRunning by viewModel.isVpnRunning.collectAsStateWithLifecycle()
                                 val hostResolutionReports by viewModel.hostResolutionReports.collectAsStateWithLifecycle()
+                                val discoveredTrackers by viewModel.discoveredTrackers.collectAsStateWithLifecycle()
 
                                 TrafficMonitorScreen(
                                     logs = recentLogs,
                                     isVpnRunning = isVpnRunning,
                                     hostResolutionReports = hostResolutionReports,
+                                    discoveredTrackers = discoveredTrackers,
+                                    vpnStrictZeroLogMode = prefs.vpnStrictZeroLogMode,
                                     onExportPcap = {
                                         exportPcapLauncher.launch("net_fvp_capture_${System.currentTimeMillis()}.pcap")
                                     },
@@ -780,7 +803,12 @@ fun NetFvpSuperAppRoot(
                                     onReResolveConnection = { domain, ip ->
                                         viewModel.reResolveConnection(domain, ip)
                                     },
-                                    onCopiedNotice = { viewModel.emitMessage(it) }
+                                    onCopiedNotice = { viewModel.emitMessage(it) },
+                                    onBlockDiscoveredApp = { viewModel.blockDiscoveredForApp(it) },
+                                    onBlockDiscoveredGlobal = { viewModel.blockDiscoveredGlobally(it) },
+                                    onTrustDiscovered = { viewModel.trustDiscoveredItem(it) },
+                                    onClearDiscovered = { viewModel.clearDiscoveredTrackers() },
+                                    onScanModifications = { viewModel.runModificationDiscoveryScan() }
                                 )
                             }
 
@@ -838,7 +866,9 @@ fun NetFvpSuperAppRoot(
                                     onDeleteDnsRule = { viewModel.deleteDnsRule(it) },
                                     onUpdateAppRule = { viewModel.updateAppRule(it) },
                                     onAcknowledgeAllThreats = { viewModel.acknowledgeAllThreats() },
-                                    onClearThreats = { viewModel.clearThreats() }
+                                    onClearThreats = { viewModel.clearThreats() },
+                                    onEnableStrictZeroLogMode = { viewModel.enableStrictZeroLogMode(it) },
+                                    onOpenLocationSettings = openLocationSettings
                                 )
                             }
 
@@ -861,6 +891,7 @@ fun NetFvpSuperAppRoot(
                                 val isLoadingUninstallApps by viewModel.isLoadingUninstallApps.collectAsStateWithLifecycle()
                                 val permissionProfiles by viewModel.permissionProfiles.collectAsStateWithLifecycle()
                                 val isLoadingPermissions by viewModel.isLoadingPermissions.collectAsStateWithLifecycle()
+                                val setupFlaws by viewModel.setupFlaws.collectAsStateWithLifecycle()
 
                                 ToolsHubScreen(
                                     initialSubTab = toolsInitialSubTab,
@@ -953,6 +984,24 @@ fun NetFvpSuperAppRoot(
                                     },
                                     onCopyAdbPermissionScript = { targetProfiles ->
                                         viewModel.copyAdbCutoffScript(targetProfiles)
+                                    },
+                                    setupFlaws = setupFlaws,
+                                    onRefreshSetupAudit = { viewModel.refreshSetupAudit() },
+                                    onApplyAllSafeSetupFixes = { viewModel.applyAllSafeSetupFixes() },
+                                    onOpenLocationSettings = openLocationSettings,
+                                    onApplySetupFlawFix = { flaw ->
+                                        when (flaw.action) {
+                                            SetupFixAction.START_VPN -> requestStartOrStopVpn()
+                                            SetupFixAction.OPEN_ALWAYS_ON_VPN -> openAlwaysOnVpnSettings()
+                                            SetupFixAction.OPEN_PRIVATE_DNS_SETTINGS -> openPrivateDnsSettings()
+                                            SetupFixAction.OPEN_BATTERY_OPTIMIZATION -> openBatteryOptimizationSettings()
+                                            SetupFixAction.OPEN_USAGE_ACCESS -> openUsageAccessSettings()
+                                            SetupFixAction.OPEN_LOCATION_SETTINGS -> openLocationSettings()
+                                            SetupFixAction.OPEN_PERMISSIONS_MANAGER -> openToolsAt(TOOLS_SUBTAB_PERMISSIONS)
+                                            SetupFixAction.OPEN_APPS_MATRIX -> navigateTopLevel(ROUTE_APPS)
+                                            SetupFixAction.OPEN_SETTINGS_VAULT -> navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                                            else -> viewModel.applySetupFlawFix(flaw)
+                                        }
                                     }
                                 )
                             }
@@ -1012,6 +1061,7 @@ fun NetFvpSuperAppRoot(
                 IsolatedWebSandboxDialog(
                     isolationState = isolationState,
                     blockedDomains = blockedDomainSet,
+                    blockCleartextHttp = prefs.isolationBlockCleartextQuicStun,
                     onDismissKeepRunning = { showWebSandbox = false },
                     onShredSandboxData = { viewModel.shredWebSandboxData() }
                 )
