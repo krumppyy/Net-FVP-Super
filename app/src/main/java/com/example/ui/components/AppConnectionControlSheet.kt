@@ -74,8 +74,9 @@ import java.util.Date
 import java.util.Locale
 
 private enum class InspectorTab(val label: String) {
-    RULES_MATRIX("Rules & NetGuard"),
-    CONNECTIONS("Connections & DNS")
+    RULES_MATRIX("Rules"),
+    CONNECTIONS("Connections"),
+    AUDIT_POLICY("Audit & Policy")
 }
 
 private enum class ConnFilter(val label: String) {
@@ -147,7 +148,14 @@ fun AppFirewallInspectorSheet(
     onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> },
     onSetPushControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onSetBlockOverlayTriggers: (String, Boolean) -> Unit = { _, _ -> },
-    onSetStreamMediaOnlyMode: (String, Boolean) -> Unit = { _, _ -> }
+    onSetStreamMediaOnlyMode: (String, Boolean) -> Unit = { _, _ -> },
+    prefs: com.example.data.model.FirewallPreferences = com.example.data.model.FirewallPreferences(),
+    permissionProfile: com.example.data.model.AppPermissionProfile? = null,
+    onSetDataDirectionBlock: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSetNoLogPolicy: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockLogSharing: (String, Boolean) -> Unit = { _, _ -> },
+    onSetStreamDefenseControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onApplyAuditSuggestion: (com.example.data.model.AppAuditActionType) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tactical = LocalTacticalColors.current
@@ -289,15 +297,15 @@ fun AppFirewallInspectorSheet(
                 }
             }
 
-            // 2-Tab Selector: Rules Matrix vs Per-App Connections & Domains
+            // 3-Tab Selector: Rules | Connections | Audit & Policy
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilterChip(
                     selected = activeTab == InspectorTab.RULES_MATRIX,
                     onClick = { activeTab = InspectorTab.RULES_MATRIX },
-                    label = { Text(InspectorTab.RULES_MATRIX.label, style = MaterialTheme.typography.labelLarge) },
+                    label = { Text(InspectorTab.RULES_MATRIX.label, style = MaterialTheme.typography.labelMedium, maxLines = 1) },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("inspector_tab_rules")
@@ -307,13 +315,22 @@ fun AppFirewallInspectorSheet(
                     onClick = { activeTab = InspectorTab.CONNECTIONS },
                     label = {
                         Text(
-                            text = "Connections (${aggregatedConnections.size})",
-                            style = MaterialTheme.typography.labelLarge
+                            text = "Links (${aggregatedConnections.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
                         )
                     },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("inspector_tab_connections")
+                )
+                FilterChip(
+                    selected = activeTab == InspectorTab.AUDIT_POLICY,
+                    onClick = { activeTab = InspectorTab.AUDIT_POLICY },
+                    label = { Text("Audit", style = MaterialTheme.typography.labelMedium, maxLines = 1) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("inspector_tab_audit_policy")
                 )
             }
 
@@ -774,6 +791,35 @@ fun AppFirewallInspectorSheet(
                     leftStatusHint = "Nearby/LAN is OPEN · Click to block",
                     rightStatusHint = "Nearby/LAN is BLOCKED (Secured) · Click to open",
                     onToggle = { blocked -> onUpdateRule(rule.copy(allowLanNearby = !blocked)) }
+                )
+            } else if (activeTab == InspectorTab.AUDIT_POLICY) {
+                AppAuditAndPolicyTab(
+                    rule = rule,
+                    prefs = prefs,
+                    recentAppLogs = recentAppLogs,
+                    endpoints = endpoints,
+                    permissionProfile = permissionProfile,
+                    onDisconnectNow = { disconnect ->
+                        onUpdateRule(
+                            rule.copy(
+                                applyRules = true,
+                                allowWifi = !disconnect,
+                                allowSim1 = !disconnect,
+                                allowSim2 = !disconnect,
+                                allowOtherNetwork = !disconnect,
+                                allowForeground = !disconnect,
+                                allowBackground = !disconnect,
+                                allowScreenOff = !disconnect,
+                                isCustomConfigured = true
+                            )
+                        )
+                    },
+                    onSetDataDirectionBlock = onSetDataDirectionBlock,
+                    onSetNoLogPolicy = onSetNoLogPolicy,
+                    onSetBlockLogSharing = onSetBlockLogSharing,
+                    onSetStreamDefenseControls = onSetStreamDefenseControls,
+                    onApplyAuditSuggestion = onApplyAuditSuggestion,
+                    onOpenAllPermissions = onManagePermissions
                 )
             } else {
                 // TAB 2: PER-APP CONNECTIONS, SOLVED & REVERSE-RESOLVED DOMAINS, AND 1-TAP CONNECTION LOCKING

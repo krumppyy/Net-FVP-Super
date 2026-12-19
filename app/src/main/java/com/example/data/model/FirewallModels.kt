@@ -267,7 +267,11 @@ enum class PacketDecision(val label: String) {
     IP_SHARING_BLOCKED("IP SHIELD"),
     LOCATION_BLOCKED("LOC SHIELD"),
     ESSENTIAL_ONLY_BLOCKED("ESSENTIAL"),
-    PUSH_BLOCKED("PUSH BLOCK")
+    PUSH_BLOCKED("PUSH BLOCK"),
+    DIRECTION_BLOCKED("DIR BLOCK"),
+    LOG_SHARE_BLOCKED("LOG BLOCK"),
+    STREAM_CUT_BLOCKED("CUT BLOCK"),
+    KEYLOGGER_BLOCKED("KEYLOG")
 }
 
 enum class EndpointAction(val label: String) {
@@ -483,7 +487,14 @@ data class FirewallPreferences(
     val lockdownEssentialOnlyDefault: Boolean = true,
     // Persisted Isolation Box Session & WebRTC/Geo Hardening
     val isolationSessionActive: Boolean = false,
-    val isolationBlockIpAndLocation: Boolean = true
+    val isolationBlockIpAndLocation: Boolean = true,
+    // v9: Auto Intelligent Mode, Anti-Keylogger, Sinkhole Auto-Seal & Global Log/No-Log Policy
+    val autoIntelligentMode: AutoIntelligentMode = AutoIntelligentMode.AUTO_ADAPT,
+    val antiKeyloggerEnabled: Boolean = true,
+    val sinkholeAutoSealEnabled: Boolean = true,
+    val blockLogSharingGlobal: Boolean = false,
+    val noLogGlobalPolicy: Boolean = false,
+    val lastQuickScanMs: Long = 0L
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||
@@ -911,7 +922,15 @@ enum class SetupFixAction {
     OPEN_SETTINGS_VAULT,
     ENABLE_GLOBAL_PUSH_BLOCK,
     DISABLE_STREAM_OVERLAY_PERM,
-    OPEN_ANTI_KILL_SETTINGS
+    OPEN_ANTI_KILL_SETTINGS,
+    SEAL_ALL_SINKHOLES,
+    ENABLE_LOG_SHARING_BLOCK_ALL,
+    ENABLE_ANTI_KEYLOGGER,
+    ENABLE_ANTI_TAPJACK,
+    ENABLE_ANTI_DDOS,
+    ENABLE_AUTO_INTELLIGENT_MODE,
+    OPEN_ACCESSIBILITY_SETTINGS,
+    OPEN_INPUT_METHOD_SETTINGS
 }
 
 data class SetupFlawItem(
@@ -936,4 +955,62 @@ data class SetupSecurityScore(
     val gradeLabel: String = "A+",
     val nonRootCeilingNote: String = "Rootless Android caps OS-level toggles (revoking another app's permissions, disabling system Always-On UI, or stripping TLS commands inside a remote server's video socket)."
 )
+
+enum class AutoIntelligentMode(val label: String, val shortTag: String, val description: String) {
+    MANUAL("Manual", "MAN", "Follow only your explicit toggles"),
+    AUTO_ADAPT("Auto Adapt", "AUTO", "Automatically tightens payment, stream, sideload & offline rules"),
+    PRIVACY_STRICT("Max Privacy", "PRIV", "Zero-Log, block log/IP/location sharing, strict trackers & push"),
+    LIVESTREAM_FORTRESS("Stream Hold", "LIVE", "Preserves live video while blocking push, overlay, cut signals & telemetry"),
+    BANKING_SHIELD("Payment Guard", "PAY", "Hardens UPI/banking apps, blocks cleartext/QUIC/STUN/overlay & tapjack"),
+    GAMING_LOW_LATENCY("Low Latency", "GAME", "High DDoS ceiling, blocks ads/log-sharing & background noise"),
+    BATTERY_SAVER("Battery Saver", "ECO", "Seals background data, push & screen-off trackers across apps"),
+    ZERO_TRUST_MAX("Zero-Trust", "ZERO", "Lockdown kill-switch, sinkhole auto-seal, block log & data sharing")
+}
+
+data class KeyloggerRiskApp(
+    val packageName: String,
+    val appName: String,
+    val isSystemApp: Boolean,
+    val reason: String,
+    val severity: ThreatSeverity,
+    val isAccessibilityService: Boolean = false,
+    val isCustomIme: Boolean = false,
+    val hasOverlayRisk: Boolean = false
+)
+
+enum class AppAuditActionType {
+    DISCONNECT_APP,
+    BLOCK_OUTGOING,
+    BLOCK_LOG_SHARING,
+    ENABLE_NO_LOG,
+    BLOCK_IP_SHARING,
+    BLOCK_LOCATION,
+    BLOCK_PUSH_BG,
+    BLOCK_OVERLAY_TRIGGERS,
+    ENABLE_STREAM_DEFENSE,
+    OPEN_PERMISSIONS
+}
+
+data class AppAuditSuggestion(
+    val id: String,
+    val title: String,
+    val reason: String,
+    val actionLabel: String,
+    val actionType: AppAuditActionType,
+    val severity: SetupFlawSeverity = SetupFlawSeverity.WARNING
+)
+
+data class PerAppAuditReport(
+    val packageName: String,
+    val onlineLogsCount: Int = 0,
+    val offlineLogsCount: Int = 0,
+    val blockedCount: Int = 0,
+    val bytesOut: Long = 0L,
+    val bytesIn: Long = 0L,
+    val sharingTags: List<String> = emptyList(),
+    val sensitivePermissionsCount: Int = 0,
+    val riskScore: Int = 0,
+    val suggestions: List<AppAuditSuggestion> = emptyList()
+)
+
 

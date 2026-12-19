@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppRowLayoutMode
 import com.example.data.model.AppThemeOption
+import com.example.data.model.AutoIntelligentMode
 import com.example.data.model.DohProvider
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
@@ -163,6 +164,12 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_PUSH_GLOBAL = booleanPreferencesKey("block_push_global")
         val BLOCK_PUSH_MQTT_PORTS = booleanPreferencesKey("block_push_mqtt_ports")
         val BLOCK_OVERLAY_SIGNALING_GLOBAL = booleanPreferencesKey("block_overlay_signaling_global")
+        val AUTO_INTELLIGENT_MODE = stringPreferencesKey("auto_intelligent_mode")
+        val ANTI_KEYLOGGER_ENABLED = booleanPreferencesKey("anti_keylogger_enabled")
+        val SINKHOLE_AUTO_SEAL = booleanPreferencesKey("sinkhole_auto_seal")
+        val BLOCK_LOG_SHARING_GLOBAL = booleanPreferencesKey("block_log_sharing_global")
+        val NO_LOG_GLOBAL_POLICY = booleanPreferencesKey("no_log_global_policy")
+        val LAST_QUICK_SCAN_MS = longPreferencesKey("last_quick_scan_ms")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -297,7 +304,14 @@ class PreferencesRepository(private val context: Context) {
         isolationBlockIpAndLocation = prefs[Keys.ISOLATION_BLOCK_IP_LOC] ?: true,
         blockPushGlobal = prefs[Keys.BLOCK_PUSH_GLOBAL] ?: false,
         blockPushMqttPorts = prefs[Keys.BLOCK_PUSH_MQTT_PORTS] ?: true,
-        blockOverlaySignalingGlobal = prefs[Keys.BLOCK_OVERLAY_SIGNALING_GLOBAL] ?: false
+        blockOverlaySignalingGlobal = prefs[Keys.BLOCK_OVERLAY_SIGNALING_GLOBAL] ?: false,
+        autoIntelligentMode = prefs[Keys.AUTO_INTELLIGENT_MODE]?.let { runCatching { AutoIntelligentMode.valueOf(it) }.getOrNull() }
+            ?: AutoIntelligentMode.AUTO_ADAPT,
+        antiKeyloggerEnabled = prefs[Keys.ANTI_KEYLOGGER_ENABLED] ?: true,
+        sinkholeAutoSealEnabled = prefs[Keys.SINKHOLE_AUTO_SEAL] ?: true,
+        blockLogSharingGlobal = prefs[Keys.BLOCK_LOG_SHARING_GLOBAL] ?: false,
+        noLogGlobalPolicy = prefs[Keys.NO_LOG_GLOBAL_POLICY] ?: false,
+        lastQuickScanMs = prefs[Keys.LAST_QUICK_SCAN_MS] ?: 0L
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -427,6 +441,12 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_PUSH_GLOBAL] = updated.blockPushGlobal
             prefs[Keys.BLOCK_PUSH_MQTT_PORTS] = updated.blockPushMqttPorts
             prefs[Keys.BLOCK_OVERLAY_SIGNALING_GLOBAL] = updated.blockOverlaySignalingGlobal
+            prefs[Keys.AUTO_INTELLIGENT_MODE] = updated.autoIntelligentMode.name
+            prefs[Keys.ANTI_KEYLOGGER_ENABLED] = updated.antiKeyloggerEnabled
+            prefs[Keys.SINKHOLE_AUTO_SEAL] = updated.sinkholeAutoSealEnabled
+            prefs[Keys.BLOCK_LOG_SHARING_GLOBAL] = updated.blockLogSharingGlobal
+            prefs[Keys.NO_LOG_GLOBAL_POLICY] = updated.noLogGlobalPolicy
+            prefs[Keys.LAST_QUICK_SCAN_MS] = updated.lastQuickScanMs
         }
     }
 

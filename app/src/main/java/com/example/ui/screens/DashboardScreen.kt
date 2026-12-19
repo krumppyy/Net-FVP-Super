@@ -87,16 +87,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Widgets
+import androidx.compose.material3.CircularProgressIndicator
 import com.example.R
 import com.example.data.local.AppRuleEntity
 import com.example.data.model.ActiveNetworkState
 import com.example.data.model.ActiveTransport
+import com.example.data.model.AutoIntelligentMode
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.SetupFlawItem
+import com.example.data.model.SetupFlawSeverity
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
 import com.example.isolation.IsolationSessionState
@@ -164,7 +169,12 @@ fun DashboardScreen(
     onOpenTutorialGuide: () -> Unit,
     setupFlawCount: Int = 0,
     pendingDiscoveredCount: Int = 0,
-    onNavigateToTraffic: () -> Unit = {}
+    onNavigateToTraffic: () -> Unit = {},
+    isQuickScanning: Boolean = false,
+    setupFlaws: List<SetupFlawItem> = emptyList(),
+    onRunQuickScan: () -> Unit = {},
+    onApplySetupFix: (SetupFlawItem) -> Unit = {},
+    onSelectAutoIntelligentMode: (AutoIntelligentMode) -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val securityScore = remember(prefs, isVpnRunning, activeNetwork.isWifiUnsecured) {
@@ -250,9 +260,174 @@ fun DashboardScreen(
                     FilledTonalButton(
                         onClick = onFixAction,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text(actionLabel, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        // Mode-Aware Quick Scan & Auto Intelligent Mode Card
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tactical.cyanAccent.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_quick_scan_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = tactical.cyanAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "QUICK SCAN & AUTO INTELLIGENT MODE",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tactical.cyanAccent
+                                )
+                            }
+                            Text(
+                                text = "VPN ${if (isVpnRunning) "ON" else "OFF"} · Kill-Switch ${if (prefs.isLockdownMode) "ON" else "OFF"} · Mode: ${prefs.autoIntelligentMode.label}",
+                                style = MonoTelemetryStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = onRunQuickScan,
+                            enabled = !isQuickScanning,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_quick_scan_button")
+                        ) {
+                            if (isQuickScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Scanning...", style = MaterialTheme.typography.labelSmall)
+                            } else {
+                                Text("Quick Scan", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = prefs.autoIntelligentMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AutoIntelligentMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.autoIntelligentMode == mode,
+                                onClick = { onSelectAutoIntelligentMode(mode) },
+                                label = {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("auto_mode_chip_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    if (setupFlaws.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "MODE-AWARE QUICK SUGGESTIONS (${setupFlaws.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            setupFlaws.take(3).forEach { flaw ->
+                                val accent = when (flaw.severity) {
+                                    SetupFlawSeverity.CRITICAL -> tactical.threat
+                                    SetupFlawSeverity.WARNING -> tactical.warning
+                                    SetupFlawSeverity.TIP -> tactical.cyanAccent
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = accent.copy(alpha = 0.11f),
+                                    border = BorderStroke(0.8.dp, accent.copy(alpha = 0.42f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = flaw.title,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = flaw.howToFix,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        FilledTonalButton(
+                                            onClick = { onApplySetupFix(flaw) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("quick_fix_${flaw.id}")
+                                        ) {
+                                            Text(flaw.fixLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = tactical.safe.copy(alpha = 0.12f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Quick Scan clear for current mode — no urgent fixes detected.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tactical.safe,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }

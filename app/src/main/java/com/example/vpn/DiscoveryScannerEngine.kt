@@ -98,6 +98,26 @@ object DiscoveryScannerEngine {
                     reason = "Live/precise location, A-GPS, or Geo-IP lookup endpoint"
                 )
             }
+            if (RuleEvaluator.isStreamPinLockHost(cleanDomain) || RuleEvaluator.isStreamCutSignalHost(cleanDomain)) {
+                return DiscoveryHit(
+                    packageName = packageName,
+                    appName = appName,
+                    hostOrIp = cleanDomain,
+                    category = DiscoveryCategory.PUSH_CONTROL,
+                    modeSeen = modeSeen,
+                    reason = "Livestream PIN-lock or server-cut signaling endpoint detected (seal to sinkhole)"
+                )
+            }
+            if (RuleEvaluator.isLogSharingHost(cleanDomain)) {
+                return DiscoveryHit(
+                    packageName = packageName,
+                    appName = appName,
+                    hostOrIp = cleanDomain,
+                    category = DiscoveryCategory.TRACKER,
+                    modeSeen = modeSeen,
+                    reason = "Crash/diagnostic log-sharing upload endpoint detected (seal to sinkhole)"
+                )
+            }
             if (RuleEvaluator.isIpSharingHostOrPort(cleanDomain, protocolNumber, destPort)) {
                 return DiscoveryHit(
                     packageName = packageName,

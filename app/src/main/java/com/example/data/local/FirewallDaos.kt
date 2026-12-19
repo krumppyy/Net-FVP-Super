@@ -157,6 +157,42 @@ interface AppRuleDao {
 
     @Query("UPDATE app_rules SET applyRules = 1, lastUpdatedMs = :now WHERE applyRules = 0 AND packageName != :selfPackage")
     suspend fun applyRulesToAllBypassed(selfPackage: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockIncomingData = :blockIn, blockOutgoingData = :blockOut, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setDataDirectionBlock(packageName: String, blockIn: Boolean, blockOut: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET noLogPolicy = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setNoLogPolicy(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET noLogPolicy = :enabled, lastUpdatedMs = :now WHERE packageName != :selfPackage")
+    suspend fun setNoLogPolicyForAll(enabled: Boolean, selfPackage: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockLogSharing = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockLogSharing(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockLogSharing = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName != :selfPackage")
+    suspend fun setBlockLogSharingForAll(enabled: Boolean, selfPackage: String, now: Long = System.currentTimeMillis())
+
+    @Query(
+        """
+        UPDATE app_rules
+        SET streamDisablePinLockTrigger = :disablePin,
+            streamBlockServerCutSignals = :blockCut,
+            streamBlockOverlayEnabled = :blockOverlay,
+            blockOverlayTriggers = :blockOverlay,
+            isLivestreamSafe = CASE WHEN (:disablePin = 1 OR :blockCut = 1 OR :blockOverlay = 1) THEN 1 ELSE isLivestreamSafe END,
+            isCustomConfigured = 1,
+            lastUpdatedMs = :now
+        WHERE packageName = :packageName
+        """
+    )
+    suspend fun setStreamDefenseControls(
+        packageName: String,
+        disablePin: Boolean,
+        blockCut: Boolean,
+        blockOverlay: Boolean,
+        now: Long = System.currentTimeMillis()
+    )
 }
 
 @Dao

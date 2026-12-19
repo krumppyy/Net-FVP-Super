@@ -726,17 +726,20 @@ class NetFvpVpnService : VpnService() {
                     }
                 } else {
                     val reqCopy = buffer.copyOf(length)
-                    serviceScope.launch(Dispatchers.IO) {
-                        val answerPayload = resolveUpstreamDnsWithCache(reqCopy, parsed)
-                        if (answerPayload != null) {
-                            val replyPacket = PacketInspector.wrapUdpResponse(
-                                reqCopy,
-                                parsed,
-                                answerPayload
-                            )
-                            if (replyPacket != null) {
-                                synchronized(writeLock) {
-                                    runCatching { output.write(replyPacket) }
+                    val blockInboundReply = rule?.applyRules == true && rule.blockIncomingData
+                    if (!blockInboundReply) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            val answerPayload = resolveUpstreamDnsWithCache(reqCopy, parsed)
+                            if (answerPayload != null) {
+                                val replyPacket = PacketInspector.wrapUdpResponse(
+                                    reqCopy,
+                                    parsed,
+                                    answerPayload
+                                )
+                                if (replyPacket != null) {
+                                    synchronized(writeLock) {
+                                        runCatching { output.write(replyPacket) }
+                                    }
                                 }
                             }
                         }
@@ -800,8 +803,12 @@ class NetFvpVpnService : VpnService() {
                 }
             }
 
-            // Strict Zero-Log VPN Mode stops persistent connection log disk writes
-            if (!cachedPrefs.vpnStrictZeroLogMode) {
+            // Strict Zero-Log VPN Mode OR global/per-app No-Log Policy stops persistent connection log disk writes
+            val suppressAppLog = cachedPrefs.vpnStrictZeroLogMode ||
+                cachedPrefs.noLogGlobalPolicy ||
+                rule?.noLogPolicy == true
+            val isDeviceOnline = cachedNetState.transport != com.example.data.model.ActiveTransport.NONE
+            if (!suppressAppLog) {
                 logChannel.trySend(
                     ConnectionLogEntity(
                         uid = uid,
@@ -819,7 +826,8 @@ class NetFvpVpnService : VpnService() {
                         decision = eval.decision.name,
                         reason = eval.reason,
                         bytesUp = length.toLong(),
-                        bytesDown = 0L
+                        bytesDown = 0L,
+                        isOnlineState = isDeviceOnline
                     )
                 )
             }
@@ -865,14 +873,20 @@ class NetFvpVpnService : VpnService() {
                                         "PUSH_BLOCKED" -> "Push Messaging Endpoint Blocked"
                                         "IN_APP_OVERLAY_BLOCKED" -> "In-App Overlay / Prompt Trigger Blocked"
                                         "ISOLATION_TRACKER_AD" -> "Isolation Box Stripped Ad / Tracker"
+                                        "LOG_SHARE_BLOCKED" -> "App Log / Crash Upload Blocked"
+                                        "OUTGOING_BLOCKED" -> "Outgoing Data Share Blocked"
+                                        "INCOMING_BLOCKED" -> "Incoming Data Share Blocked"
+                                        "STREAM_PIN_LOCK_BLOCKED" -> "Livestream PIN-Lock Trigger Blocked"
+                                        "STREAM_SERVER_CUT_BLOCKED" -> "Livestream Server-Cut Signal Blocked"
+                                        "KEYLOGGER_BLOCKED" -> "Suspected Keylogger Channel Blocked"
                                         else -> "Firewall Threat Mitigated"
                                     },
                                     description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
                                     sourceInfo = pkgName,
                                     category = eval.threatCategory,
                                     severity = when (eval.threatCategory) {
-                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING" -> ThreatSeverity.CRITICAL.name
-                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK" -> ThreatSeverity.HIGH.name
+                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING", "KEYLOGGER_BLOCKED" -> ThreatSeverity.CRITICAL.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK", "STREAM_PIN_LOCK_BLOCKED", "STREAM_SERVER_CUT_BLOCKED" -> ThreatSeverity.HIGH.name
                                         else -> ThreatSeverity.MEDIUM.name
                                     },
                                     actionTaken = eval.decision.label

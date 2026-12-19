@@ -670,6 +670,63 @@ class FirewallRepository(
             appRuleDao.setStreamMediaOnlyMode(packageName, enabled)
         }
 
+    suspend fun setDataDirectionBlock(packageName: String, blockIn: Boolean, blockOut: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setDataDirectionBlock(packageName, blockIn, blockOut)
+        }
+
+    suspend fun setNoLogPolicy(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setNoLogPolicy(packageName, enabled)
+            if (enabled) connectionLogDao.clearLogsForApp(packageName)
+        }
+
+    suspend fun setNoLogPolicyForAll(enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setNoLogPolicyForAll(enabled, context.packageName)
+            if (enabled) connectionLogDao.clearLogs()
+        }
+
+    suspend fun setBlockLogSharing(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockLogSharing(packageName, enabled)
+        }
+
+    suspend fun setBlockLogSharingForAll(enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockLogSharingForAll(enabled, context.packageName)
+        }
+
+    suspend fun setStreamDefenseControls(
+        packageName: String,
+        disablePin: Boolean,
+        blockCut: Boolean,
+        blockOverlay: Boolean
+    ) = withContext(Dispatchers.IO) {
+        appRuleDao.setStreamDefenseControls(packageName, disablePin, blockCut, blockOverlay)
+    }
+
+    suspend fun sealAllPendingSinkholes(items: List<DiscoveredTrackerEntity>): Int =
+        withContext(Dispatchers.IO) {
+            var sealed = 0
+            for (item in items) {
+                if (item.status == "PENDING" && !item.hostOrIp.startsWith("rule:") && !item.hostOrIp.startsWith("perm:")) {
+                    val cleanHost = item.hostOrIp.substringBefore(':')
+                    if (cleanHost.isNotBlank()) {
+                        val cat = when (item.category) {
+                            "AD" -> BlocklistCategory.ADS
+                            "LIVESTREAM_TELEMETRY", "PUSH_CONTROL" -> BlocklistCategory.TELEMETRY
+                            else -> BlocklistCategory.TRACKERS
+                        }
+                        upsertDnsRule(cleanHost, cat, isAllowException = false)
+                        discoveredTrackerDao.markHostBlockedGlobally(item.hostOrIp)
+                        sealed++
+                    }
+                }
+            }
+            sealed
+        }
+
     suspend fun cutOffAllPermissionsForSingleApp(
         profile: com.example.data.model.AppPermissionProfile,
         lockFullInternet: Boolean = false

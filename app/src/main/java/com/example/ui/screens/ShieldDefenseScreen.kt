@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -72,6 +73,7 @@ import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.KeyloggerRiskApp
 import com.example.data.model.NearbyAuditApp
 import com.example.data.model.ProxyProtocol
 import com.example.data.model.ProxyTestResult
@@ -131,7 +133,15 @@ fun ShieldDefenseScreen(
     onAcknowledgeAllThreats: () -> Unit,
     onClearThreats: () -> Unit,
     onEnableStrictZeroLogMode: (Boolean) -> Unit = {},
-    onOpenLocationSettings: () -> Unit = {}
+    onOpenLocationSettings: () -> Unit = {},
+    pendingSinkholeCount: Int = 0,
+    keyloggerRisks: List<KeyloggerRiskApp> = emptyList(),
+    onSealAllSinkholes: () -> Unit = {},
+    onScanAntiKeyloggers: () -> Unit = {},
+    onOpenInputMethodSettings: () -> Unit = {},
+    onSetBlockLogSharingForAll: (Boolean) -> Unit = {},
+    onSetNoLogPolicyForAll: (Boolean) -> Unit = {},
+    onBlockKeyloggerApp: (String) -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(ShieldTab.TRACKERS_DNS) }
     var customDomain by remember { mutableStateOf("") }
@@ -1048,6 +1058,191 @@ fun ShieldDefenseScreen(
                                 leftHint = "Portals BLOCKED (Strict) · Click to allow login",
                                 rightHint = "Portals OPEN for sign-in · Click to block",
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(captivePortalBypass = it) } }
+                            )
+                        }
+                    }
+
+                    // Newly Found Sinkhole Seal Card
+                    item {
+                        ShieldSectionCard(
+                            title = "SINKHOLE SECURITY & NEWLY FOUND SEAL",
+                            icon = Icons.Filled.Dns,
+                            accent = if (pendingSinkholeCount > 0) tactical.warning else tactical.safe
+                        ) {
+                            Text(
+                                text = if (pendingSinkholeCount > 0) {
+                                    "$pendingSinkholeCount newly discovered tracker, push/control, or log-sharing host(s) awaiting seal."
+                                } else {
+                                    "All discovered tracker & control hosts are sealed in your local DNS sinkhole."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (pendingSinkholeCount > 0) tactical.warning else tactical.safe
+                            )
+                            ShieldSwitchRow(
+                                title = "Auto-Seal Newly Found Sinkhole Hosts",
+                                subtitle = "Automatically promotes newly discovered high-confidence tracker & PIN/cut control hosts to the DNS sinkhole",
+                                checked = prefs.sinkholeAutoSealEnabled,
+                                leftLabel = "MANUAL",
+                                rightLabel = "AUTO-SEAL",
+                                leftHint = "Manual review before sealing · Click for auto-seal",
+                                rightHint = "Auto-sealing newly found hosts · Click for manual",
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(sinkholeAutoSealEnabled = it) } }
+                            )
+                            Button(
+                                onClick = onSealAllSinkholes,
+                                enabled = pendingSinkholeCount > 0,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("shield_seal_sinkholes_button")
+                            ) {
+                                Text(
+                                    if (pendingSinkholeCount > 0) "Seal All $pendingSinkholeCount Newly Found Host(s)"
+                                    else "Sinkhole Sealed (0 Pending)"
+                                )
+                            }
+                        }
+                    }
+
+                    // Anti-Keylogger Scanner Card
+                    item {
+                        ShieldSectionCard(
+                            title = "ANTI-KEYLOGGER & INPUT SHIELD",
+                            icon = Icons.Filled.Security,
+                            accent = if (keyloggerRisks.isNotEmpty()) tactical.threat else tactical.safe
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Anti-Keylogger Active Monitoring",
+                                subtitle = "Flags non-system Accessibility Services and 3rd-party keyboards with Internet permission",
+                                checked = prefs.antiKeyloggerEnabled,
+                                leftLabel = "OFF",
+                                rightLabel = "ARMED",
+                                leftHint = "Anti-keylogger check paused · Click to arm",
+                                rightHint = "Monitoring key-capture risks · Click to pause",
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(antiKeyloggerEnabled = it) } }
+                            )
+                            ShieldSwitchRow(
+                                title = "Anti-Tapjacking Overlay Touch Guard",
+                                subtitle = "Blocks full and partially obscured touch events from screen overlays inside Net FVP Super",
+                                checked = prefs.antiTapjackingEnabled,
+                                leftLabel = "OFF",
+                                rightLabel = "ARMED",
+                                leftHint = "Overlay touch filter paused · Click to arm",
+                                rightHint = "Blocking obscured overlay taps · Click to pause",
+                                onCheckedChange = { onUpdatePrefs { p -> p.copy(antiTapjackingEnabled = it) } }
+                            )
+                            if (keyloggerRisks.isEmpty()) {
+                                Text(
+                                    text = "0 risky Accessibility key-filters or Internet-enabled 3rd-party keyboards found.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tactical.safe
+                                )
+                            } else {
+                                Text(
+                                    text = "${keyloggerRisks.size} potential keylogger surface(s) detected:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tactical.threat
+                                )
+                                keyloggerRisks.take(8).forEach { risk ->
+                                    val sevColor = when (risk.severity) {
+                                        ThreatSeverity.CRITICAL, ThreatSeverity.HIGH -> tactical.threat
+                                        ThreatSeverity.MEDIUM -> tactical.warning
+                                        ThreatSeverity.LOW -> tactical.cyanAccent
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = sevColor.copy(alpha = 0.12f),
+                                        border = BorderStroke(0.8.dp, sevColor.copy(alpha = 0.45f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = risk.appName,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = risk.reason,
+                                                    style = MonoTelemetryStyle,
+                                                    color = sevColor,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (!risk.isSystemApp) {
+                                                Spacer(Modifier.width(6.dp))
+                                                OutlinedButton(
+                                                    onClick = { onBlockKeyloggerApp(risk.packageName) },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) {
+                                                    Text("Block Net", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onScanAntiKeyloggers,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("shield_scan_keyloggers_button")
+                                ) {
+                                    Text("Scan Keyloggers", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenAccessibilitySettings,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text("Accessibility", style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenInputMethodSettings,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text("Keyboards", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    // Global Log Sharing & No-Log Policy Card (All + System Apps)
+                    item {
+                        ShieldSectionCard(
+                            title = "GLOBAL LOG SHARING & NO-LOG POLICY (ALL + SYSTEM)",
+                            icon = Icons.Filled.Shield,
+                            accent = if (prefs.blockLogSharingGlobal && prefs.noLogGlobalPolicy) tactical.safe else tactical.cyanAccent
+                        ) {
+                            ShieldSwitchRow(
+                                title = "Block Log & Crash Sharing (All + System Apps)",
+                                subtitle = "One-tap toggle to block Sentry, Crashlytics, Bugsnag, Datadog, Mixpanel & diagnostics uploads across every installed and system app",
+                                checked = prefs.blockLogSharingGlobal,
+                                leftLabel = "OPEN",
+                                rightLabel = "BLOCKED",
+                                leftHint = "Apps may upload crash/telemetry logs · Click to block all",
+                                rightHint = "Log sharing BLOCKED for all apps · Click to open",
+                                onCheckedChange = onSetBlockLogSharingForAll
+                            )
+                            ShieldSwitchRow(
+                                title = "No-Log Policy (All + System Apps)",
+                                subtitle = "Stops Net FVP Super from storing connection logs on disk for every installed and system app (individual overrides available in App Audit)",
+                                checked = prefs.noLogGlobalPolicy,
+                                leftLabel = "LOGGING",
+                                rightLabel = "NO-LOG",
+                                leftHint = "Local per-app audit logs active · Click for No-Log",
+                                rightHint = "No-Log Policy ACTIVE across all apps · Click to resume",
+                                onCheckedChange = onSetNoLogPolicyForAll
                             )
                         }
                     }

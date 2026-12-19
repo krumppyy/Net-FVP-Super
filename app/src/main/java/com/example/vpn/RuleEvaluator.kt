@@ -195,7 +195,8 @@ class RuleEvaluator {
         reverseMappedDomain: String = "",
         reversePtrHost: String = "",
         nowMs: Long = System.currentTimeMillis(),
-        hourOfDay: Int = currentHour()
+        hourOfDay: Int = currentHour(),
+        isInbound: Boolean = false
     ): EvaluationResult {
         val pkgName = rule?.packageName ?: "uid.$uid"
         val execState = resolveExecutionState(pkgName, net)
@@ -203,11 +204,32 @@ class RuleEvaluator {
         val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
         val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
         val isStreamMediaOnly = rule?.streamMediaOnlyMode == true
-        val isStreamHoldActive = (rule?.streamHoldEnabled == true || isStreamMediaOnly || isStreamSafe) &&
+        val isStreamHoldActive = (rule?.streamHoldEnabled == true || isStreamMediaOnly || isStreamSafe ||
+            rule?.streamBlockServerCutSignals == true || rule?.streamDisablePinLockTrigger == true) &&
             prefs.streamHoldPreserveMediaOnKillSwitch
         val isEssentialOnlyInLockdown = prefs.isLockdownMode &&
             rule?.bypassLockdown == true &&
             rule.lockdownEssentialOnly
+
+        // 0. Per-app Incoming / Outgoing Data Share Direction Block
+        if (rule != null && rule.applyRules) {
+            if (!isInbound && rule.blockOutgoingData) {
+                return EvaluationResult(
+                    decision = PacketDecision.DIRECTION_BLOCKED,
+                    reason = "Outgoing data share blocked for ${rule.appName}",
+                    executionState = execState,
+                    threatCategory = "OUTGOING_BLOCKED"
+                )
+            }
+            if (isInbound && rule.blockIncomingData) {
+                return EvaluationResult(
+                    decision = PacketDecision.DIRECTION_BLOCKED,
+                    reason = "Incoming data share blocked for ${rule.appName}",
+                    executionState = execState,
+                    threatCategory = "INCOMING_BLOCKED"
+                )
+            }
+        }
 
         // 1. Zero-Compromise Lockdown Kill-Switch
         // Stream-Hold / Media-Only apps stay alive on their stream media/core plane even if Kill-Switch is toggled ON/OFF.
@@ -249,7 +271,41 @@ class RuleEvaluator {
         val inAppBlocked = prefs.blockOverlaySignalingGlobal ||
             rule?.blockPushInApp == true ||
             rule?.blockOverlayTriggers == true ||
+            rule?.streamBlockOverlayEnabled == true ||
             isStreamMediaOnly
+
+        // 1-stream-pin-cut. User-assignable Livestream PIN-Lock & Auto Server-Cut Signal Blockers
+        if (checkDomainForPush.isNotBlank()) {
+            if (rule?.streamDisablePinLockTrigger == true && isStreamPinLockHost(checkDomainForPush)) {
+                return EvaluationResult(
+                    decision = PacketDecision.STREAM_CUT_BLOCKED,
+                    reason = "Livestream PIN-lock trigger blocked ($checkDomainForPush)",
+                    executionState = execState,
+                    threatCategory = "STREAM_PIN_LOCK_BLOCKED"
+                )
+            }
+            if (rule?.streamBlockServerCutSignals == true && isStreamCutSignalHost(checkDomainForPush)) {
+                return EvaluationResult(
+                    decision = PacketDecision.STREAM_CUT_BLOCKED,
+                    reason = "Livestream auto server-cut signal blocked ($checkDomainForPush)",
+                    executionState = execState,
+                    threatCategory = "STREAM_SERVER_CUT_BLOCKED"
+                )
+            }
+        }
+
+        // 1-log-share. Per-App & Global Log / Crash / Diagnostics Sharing Blocker
+        if (checkDomainForPush.isNotBlank() &&
+            (prefs.blockLogSharingGlobal || rule?.blockLogSharing == true) &&
+            isLogSharingHost(checkDomainForPush)
+        ) {
+            return EvaluationResult(
+                decision = PacketDecision.LOG_SHARE_BLOCKED,
+                reason = "Log/diagnostic sharing blocked ($checkDomainForPush)",
+                executionState = execState,
+                threatCategory = "LOG_SHARE_BLOCKED"
+            )
+        }
 
         if (isPushEndpoint && pushBlockedForState) {
             return EvaluationResult(
@@ -1164,7 +1220,66 @@ class RuleEvaluator {
             if (destPort == 1935 || destPort in 4700..5000 || destPort in 8000..8009 || destPort == 16285) return true
             val d = domain.lowercase()
             return d.isNotBlank() && !isLivestreamTelemetryHost(d) && !isPushControlHost(d) && !isInAppPromptHost(d) &&
+                !isStreamPinLockHost(d) && !isStreamCutSignalHost(d) &&
                 LIVESTREAM_MEDIA_HOST_HINTS.any { d.contains(it) }
+        }
+
+        private val LOG_SHARING_DOMAINS = setOf(
+            "crashlyticsreports-pa.googleapis.com",
+            "firebaselogging.googleapis.com",
+            "firebaselogging-pa.googleapis.com",
+            "sentry.io",
+            "ingest.sentry.io",
+            "bugsnag.com",
+            "notify.bugsnag.com",
+            "sessions.bugsnag.com",
+            "in.appcenter.ms",
+            "browser-intake-datadoghq.com",
+            "mobile-http-intake.logs.datadoghq.com",
+            "api.instabug.com",
+            "mobile-collector.newrelic.com",
+            "diagmon-sa.samsungdm.com",
+            "diagmon.samsungdm.com",
+            "telemetry.xiaomi.com",
+            "tracking.miui.com",
+            "metrics.oneplus.cn",
+            "metrics.icloud.com",
+            "vortex.data.microsoft.com",
+            "mobile.events.data.microsoft.com",
+            "log-va.tiktokv.com",
+            "log.bigo.tv",
+            "report.bigo.tv",
+            "log-api.zego.im",
+            "weblogger.zego.im",
+            "intl-sdklog.trtc.tencent-cloud.com"
+        )
+
+        fun isLogSharingHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (d.startsWith("log.") || d.startsWith("logs.") || d.startsWith("crash.") ||
+                d.startsWith("diag.") || d.startsWith("telemetry.") || d.startsWith("metrics.") ||
+                d.contains(".crashlytics") || d.contains("sentry.io") || d.contains("bugsnag") ||
+                d.contains("sdklog") || d.contains("logservice")
+            ) return true
+            return LOG_SHARING_DOMAINS.any { d == it || d.endsWith(".$it") }
+        }
+
+        fun isStreamPinLockHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return d.contains("pinlock") || d.contains("roomlock") || d.contains("room-lock") ||
+                d.contains("lockroom") || d.contains("passcode.") || d.contains("verify-pin") ||
+                d.contains("pwd-check") || d.startsWith("lock.")
+        }
+
+        fun isStreamCutSignalHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return d.contains("kick.") || d.contains("force-close") || d.contains("forceclose") ||
+                d.contains("room-close") || d.contains("roomclose") || d.contains("stream-cut") ||
+                d.contains("disconnect-ctrl") || d.contains("logout-push") || d.startsWith("kick-") ||
+                d.startsWith("ctrl-close")
         }
     }
 }

@@ -162,7 +162,9 @@ class MainActivity : ComponentActivity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (antiTapjackingArmed) {
             val isFullyObscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0
-            if (isFullyObscured) {
+            val isPartiallyObscured = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                (ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
+            if (isFullyObscured || isPartiallyObscured) {
                 val now = System.currentTimeMillis()
                 if (now - lastTapjackingToastMs > 3000L) {
                     lastTapjackingToastMs = now
@@ -348,6 +350,14 @@ fun NetFvpSuperAppRoot(
         }
     }
 
+    val openInputMethodSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+        }.onFailure {
+            viewModel.emitMessage("Open Android Settings > System > Languages & Input > On-screen keyboard")
+        }
+    }
+
     val shouldEnforceFlagSecure = prefs.screenPrivacyFlagSecure
     LaunchedEffect(prefs.antiTapjackingEnabled, shouldEnforceFlagSecure) {
         activity?.applyWindowHardening(
@@ -432,6 +442,29 @@ fun NetFvpSuperAppRoot(
             toolsNavNonce++
             viewModel.refreshPermissionProfiles()
             navigateTopLevel(ROUTE_TOOLS)
+        }
+
+        val handleSetupFlawFix: (com.example.data.model.SetupFlawItem) -> Unit = { flaw ->
+            when (flaw.action) {
+                SetupFixAction.START_VPN -> requestStartOrStopVpn()
+                SetupFixAction.OPEN_ALWAYS_ON_VPN -> openAlwaysOnVpnSettings()
+                SetupFixAction.OPEN_ANTI_KILL_SETTINGS -> openAlwaysOnVpnSettings()
+                SetupFixAction.OPEN_PRIVATE_DNS_SETTINGS -> openPrivateDnsSettings()
+                SetupFixAction.OPEN_BATTERY_OPTIMIZATION -> openBatteryOptimizationSettings()
+                SetupFixAction.OPEN_USAGE_ACCESS -> openUsageAccessSettings()
+                SetupFixAction.OPEN_LOCATION_SETTINGS -> openLocationSettings()
+                SetupFixAction.OPEN_ACCESSIBILITY_SETTINGS -> openAccessibilitySettings()
+                SetupFixAction.OPEN_INPUT_METHOD_SETTINGS -> openInputMethodSettings()
+                SetupFixAction.OPEN_PERMISSIONS_MANAGER -> openToolsAt(TOOLS_SUBTAB_PERMISSIONS)
+                SetupFixAction.OPEN_APPS_MATRIX -> navigateTopLevel(ROUTE_APPS)
+                SetupFixAction.OPEN_SETTINGS_VAULT -> navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                SetupFixAction.DISABLE_STREAM_OVERLAY_PERM -> {
+                    val target = flaw.targetPackage
+                    if (target != null) viewModel.openAppOsPermissions(target, true)
+                    else openToolsAt(TOOLS_SUBTAB_PERMISSIONS)
+                }
+                else -> viewModel.applySetupFlawFix(flaw)
+            }
         }
 
         LaunchedEffect(pendingDeepLink) {
@@ -608,6 +641,7 @@ fun NetFvpSuperAppRoot(
                                 val antiDisconnectKillers by viewModel.antiDisconnectKillers.collectAsStateWithLifecycle()
                                 val setupFlaws by viewModel.setupFlaws.collectAsStateWithLifecycle()
                                 val pendingDiscoveredCount by viewModel.pendingDiscoveredCount.collectAsStateWithLifecycle()
+                                val isQuickScanning by viewModel.isQuickScanning.collectAsStateWithLifecycle()
 
                                 val topDataApps = remember(appRules) {
                                     appRules.filter { (it.bytesRx + it.bytesTx) > 0L }
@@ -689,7 +723,12 @@ fun NetFvpSuperAppRoot(
                                     setupFlawCount = setupFlaws.size,
                                     pendingDiscoveredCount = pendingDiscoveredCount,
                                     onOpenToolsSubTab = openToolsAt,
-                                    onOpenTutorialGuide = { showTutorialGuide = true }
+                                    onOpenTutorialGuide = { showTutorialGuide = true },
+                                    isQuickScanning = isQuickScanning,
+                                    setupFlaws = setupFlaws,
+                                    onRunQuickScan = { viewModel.runQuickScanModeAware() },
+                                    onApplySetupFix = handleSetupFlawFix,
+                                    onSelectAutoIntelligentMode = { viewModel.applyAutoIntelligentMode(it) }
                                 )
                             }
 
@@ -700,6 +739,7 @@ fun NetFvpSuperAppRoot(
                                 val isolationState by viewModel.isolationState.collectAsStateWithLifecycle()
                                 val hostResolutionReports by viewModel.hostResolutionReports.collectAsStateWithLifecycle()
                                 val lastUndoLabel by viewModel.lastUndoLabel.collectAsStateWithLifecycle()
+                                val permissionProfiles by viewModel.permissionProfiles.collectAsStateWithLifecycle()
 
                                 AppsFirewallScreen(
                                     rules = appRules,
@@ -774,7 +814,31 @@ fun NetFvpSuperAppRoot(
                                     onReResolveConnection = { domain, ip ->
                                         viewModel.reResolveConnection(domain, ip)
                                     },
-                                    onClearAppLogs = { pkg -> viewModel.clearLogsForApp(pkg) }
+                                    onClearAppLogs = { pkg -> viewModel.clearLogsForApp(pkg) },
+                                    permissionProfiles = permissionProfiles,
+                                    onSetDataDirectionBlock = { pkg, blockIn, blockOut ->
+                                        viewModel.setDataDirectionBlock(pkg, blockIn, blockOut)
+                                    },
+                                    onSetNoLogPolicy = { pkg, enabled ->
+                                        viewModel.setNoLogPolicy(pkg, enabled)
+                                    },
+                                    onSetNoLogPolicyForAll = { enabled ->
+                                        viewModel.setNoLogPolicyForAll(enabled)
+                                    },
+                                    onSetBlockLogSharing = { pkg, enabled ->
+                                        viewModel.setBlockLogSharing(pkg, enabled)
+                                    },
+                                    onSetBlockLogSharingForAll = { enabled ->
+                                        viewModel.setBlockLogSharingForAll(enabled)
+                                    },
+                                    onSetStreamDefenseControls = { pkg, disablePin, blockCut, blockOverlay ->
+                                        viewModel.setStreamDefenseControls(pkg, disablePin, blockCut, blockOverlay)
+                                    },
+                                    onApplyAuditSuggestion = { rule, actionType ->
+                                        viewModel.applyAppAuditSuggestion(rule, actionType) {
+                                            openAppPermissionsFor(rule.packageName)
+                                        }
+                                    }
                                 )
                             }
 
@@ -831,6 +895,8 @@ fun NetFvpSuperAppRoot(
                                 val installedVpnCompanions by viewModel.installedVpnCompanions.collectAsStateWithLifecycle()
                                 val deviceSecurityAudit by viewModel.deviceSecurityAudit.collectAsStateWithLifecycle()
                                 val antiDisconnectKillers by viewModel.antiDisconnectKillers.collectAsStateWithLifecycle()
+                                val keyloggerRisks by viewModel.keyloggerRisks.collectAsStateWithLifecycle()
+                                val pendingDiscoveredCount by viewModel.pendingDiscoveredCount.collectAsStateWithLifecycle()
 
                                 ShieldDefenseScreen(
                                     prefs = prefs,
@@ -871,7 +937,15 @@ fun NetFvpSuperAppRoot(
                                     onAcknowledgeAllThreats = { viewModel.acknowledgeAllThreats() },
                                     onClearThreats = { viewModel.clearThreats() },
                                     onEnableStrictZeroLogMode = { viewModel.enableStrictZeroLogMode(it) },
-                                    onOpenLocationSettings = openLocationSettings
+                                    onOpenLocationSettings = openLocationSettings,
+                                    pendingSinkholeCount = pendingDiscoveredCount,
+                                    keyloggerRisks = keyloggerRisks,
+                                    onSealAllSinkholes = { viewModel.sealAllPendingSinkholes() },
+                                    onScanAntiKeyloggers = { viewModel.scanAntiKeyloggersNow() },
+                                    onOpenInputMethodSettings = openInputMethodSettings,
+                                    onSetBlockLogSharingForAll = { viewModel.setBlockLogSharingForAll(it) },
+                                    onSetNoLogPolicyForAll = { viewModel.setNoLogPolicyForAll(it) },
+                                    onBlockKeyloggerApp = { pkg -> viewModel.blockPackageFromAudit(pkg) }
                                 )
                             }
 
@@ -995,26 +1069,7 @@ fun NetFvpSuperAppRoot(
                                     onRefreshSetupAudit = { viewModel.refreshSetupAudit() },
                                     onApplyAllSafeSetupFixes = { viewModel.applyAllSafeSetupFixes() },
                                     onOpenLocationSettings = openLocationSettings,
-                                    onApplySetupFlawFix = { flaw ->
-                                        when (flaw.action) {
-                                            SetupFixAction.START_VPN -> requestStartOrStopVpn()
-                                            SetupFixAction.OPEN_ALWAYS_ON_VPN -> openAlwaysOnVpnSettings()
-                                            SetupFixAction.OPEN_ANTI_KILL_SETTINGS -> openAlwaysOnVpnSettings()
-                                            SetupFixAction.OPEN_PRIVATE_DNS_SETTINGS -> openPrivateDnsSettings()
-                                            SetupFixAction.OPEN_BATTERY_OPTIMIZATION -> openBatteryOptimizationSettings()
-                                            SetupFixAction.OPEN_USAGE_ACCESS -> openUsageAccessSettings()
-                                            SetupFixAction.OPEN_LOCATION_SETTINGS -> openLocationSettings()
-                                            SetupFixAction.OPEN_PERMISSIONS_MANAGER -> openToolsAt(TOOLS_SUBTAB_PERMISSIONS)
-                                            SetupFixAction.OPEN_APPS_MATRIX -> navigateTopLevel(ROUTE_APPS)
-                                            SetupFixAction.OPEN_SETTINGS_VAULT -> navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
-                                            SetupFixAction.DISABLE_STREAM_OVERLAY_PERM -> {
-                                                val target = flaw.targetPackage
-                                                if (target != null) viewModel.openAppOsPermissions(target, true)
-                                                else openToolsAt(TOOLS_SUBTAB_PERMISSIONS)
-                                            }
-                                            else -> viewModel.applySetupFlawFix(flaw)
-                                        }
-                                    }
+                                    onApplySetupFlawFix = handleSetupFlawFix
                                 )
                             }
 

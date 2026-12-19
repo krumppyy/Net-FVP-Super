@@ -1979,7 +1979,9 @@ class ExampleUnitTest {
                 preventAutoDisconnect = true,
                 autoReconnectOnRevoke = true,
                 pinVaultEnabled = true,
-                pinHash = "sha256_configured_hash"
+                pinHash = "sha256_configured_hash",
+                blockLogSharingGlobal = true,
+                autoIntelligentMode = com.example.data.model.AutoIntelligentMode.AUTO_ADAPT
             ),
             net = wifiFgNet,
             audit = com.example.data.model.DeviceSecurityAuditReport(),
@@ -2006,7 +2008,284 @@ class ExampleUnitTest {
         assertEquals(93, score.score)
         assertEquals("A", score.gradeLabel)
     }
+
+    @Test
+    fun v8_perAppAudit_directionBlock_noLog_logShare_streamControls_sinkholeSeal_and_autoMode() {
+        val evaluator = RuleEvaluator()
+        val wifiFgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            foregroundPackage = "sg.bigo.live"
+        )
+        fun tcpPacket(domain: String, destPort: Int = 443, proto: Int = 6, destIp: String = "93.184.216.34") = ParsedPacket(
+            ipVersion = 4,
+            protocolNumber = proto,
+            protocolName = if (proto == 17) "UDP" else "TCP",
+            sourceIp = "10.215.173.1",
+            destIp = destIp,
+            sourcePort = 52123,
+            destPort = destPort,
+            headerLength = 20,
+            payloadOffset = 40,
+            payloadLength = 32,
+            totalLength = 72,
+            dnsQueryDomain = domain
+        )
+
+        // 1. Incoming / Outgoing data share blocking
+        val dirRule = AppRuleEntity(
+            packageName = "com.dir.test",
+            uid = 10501,
+            appName = "Dir Test",
+            isSystemApp = false,
+            blockOutgoingData = true,
+            blockIncomingData = false
+        )
+        val openPrefs = FirewallPreferences(adBlockerGlobalEnabled = false)
+        assertEquals(
+            PacketDecision.DIRECTION_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10501, rule = dirRule, packet = tcpPacket("api.dir.test"),
+                prefs = openPrefs, net = wifiFgNet.copy(foregroundPackage = "com.dir.test"),
+                endpoints = emptyList(), dnsBlocklist = emptyList(), isInbound = false
+            ).decision
+        )
+        assertEquals(
+            PacketDecision.ALLOWED,
+            evaluator.evaluatePacket(
+                uid = 10501, rule = dirRule, packet = tcpPacket("api.dir.test"),
+                prefs = openPrefs, net = wifiFgNet.copy(foregroundPackage = "com.dir.test"),
+                endpoints = emptyList(), dnsBlocklist = emptyList(), isInbound = true
+            ).decision
+        )
+        val inBlockRule = dirRule.copy(blockOutgoingData = false, blockIncomingData = true)
+        assertEquals(
+            PacketDecision.DIRECTION_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10501, rule = inBlockRule, packet = tcpPacket("api.dir.test"),
+                prefs = openPrefs, net = wifiFgNet.copy(foregroundPackage = "com.dir.test"),
+                endpoints = emptyList(), dnsBlocklist = emptyList(), isInbound = true
+            ).decision
+        )
+
+        // 2. Per-app & Global Log/Crash sharing blocking
+        val logShareRule = AppRuleEntity(
+            packageName = "com.log.test",
+            uid = 10502,
+            appName = "Log Test",
+            isSystemApp = false,
+            blockLogSharing = true
+        )
+        assertEquals(
+            PacketDecision.LOG_SHARE_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10502, rule = logShareRule, packet = tcpPacket("ingest.sentry.io"),
+                prefs = openPrefs, net = wifiFgNet.copy(foregroundPackage = "com.log.test"),
+                endpoints = emptyList(), dnsBlocklist = emptyList()
+            ).decision
+        )
+        val globalLogPrefs = openPrefs.copy(blockLogSharingGlobal = true)
+        assertEquals(
+            PacketDecision.LOG_SHARE_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10502, rule = logShareRule.copy(blockLogSharing = false),
+                packet = tcpPacket("crashlyticsreports-pa.googleapis.com"),
+                prefs = globalLogPrefs, net = wifiFgNet.copy(foregroundPackage = "com.log.test"),
+                endpoints = emptyList(), dnsBlocklist = emptyList()
+            ).decision
+        )
+
+        // 3. Livestream PIN-lock trigger & server-cut signal blocking while live media stays ALLOWED
+        val streamRule = AppRuleEntity(
+            packageName = "sg.bigo.live",
+            uid = 10503,
+            appName = "Bigo Live",
+            isSystemApp = false,
+            isLivestreamSafe = true,
+            streamHoldEnabled = true,
+            streamDisablePinLockTrigger = true,
+            streamBlockServerCutSignals = true,
+            streamBlockOverlayEnabled = true
+        )
+        val streamPrefs = openPrefs.copy(
+            isLockdownMode = true,
+            livestreamAntiCutEnabled = true,
+            streamHoldPreserveMediaOnKillSwitch = true
+        )
+        assertEquals(
+            PacketDecision.STREAM_CUT_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10503, rule = streamRule, packet = tcpPacket("pinlock.bigo.tv"),
+                prefs = streamPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            ).decision
+        )
+        assertEquals(
+            PacketDecision.STREAM_CUT_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10503, rule = streamRule, packet = tcpPacket("kick.bigo.tv"),
+                prefs = streamPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            ).decision
+        )
+        assertEquals(
+            PacketDecision.ALLOWED,
+            evaluator.evaluatePacket(
+                uid = 10503, rule = streamRule, packet = tcpPacket("live-media.bigo.tv"),
+                prefs = streamPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            ).decision
+        )
+
+        // 4. DiscoveryScannerEngine classifies PIN-lock/cut hosts & log-sharing hosts for sinkhole seal
+        assertEquals(
+            com.example.data.model.DiscoveryCategory.PUSH_CONTROL,
+            com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+                "sg.bigo.live", "Bigo Live", "pinlock.bigo.tv", "1.2.3.4", 6, 443, PacketDecision.ALLOWED, "OPEN"
+            )?.category
+        )
+        assertEquals(
+            com.example.data.model.DiscoveryCategory.TRACKER,
+            com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+                "com.log.test", "Log Test", "ingest.sentry.io", "1.2.3.5", 6, 443, PacketDecision.ALLOWED, "OPEN"
+            )?.category
+        )
+
+        // 5. AppAuditAndSecurityEngine.buildPerAppAudit counts online/offline logs, sharing tags & suggestions
+        val sampleLogs = listOf(
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = 1L,
+                uid = 10503,
+                packageName = "sg.bigo.live",
+                appName = "Bigo Live",
+                transportLabel = "Wi-Fi",
+                protocol = "TCP",
+                sourceIp = "10.215.173.1",
+                destIp = "1.1.1.1",
+                destPort = 443,
+                resolvedDomain = "ingest.sentry.io",
+                decision = PacketDecision.ALLOWED.name,
+                bytesUp = 512L,
+                isOnlineState = true
+            ),
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = 2L,
+                uid = 10503,
+                packageName = "sg.bigo.live",
+                appName = "Bigo Live",
+                transportLabel = "No Active Link",
+                protocol = "TCP",
+                sourceIp = "10.215.173.1",
+                destIp = "1.1.1.2",
+                destPort = 443,
+                resolvedDomain = "api.ipify.org",
+                decision = PacketDecision.ALLOWED.name,
+                bytesUp = 256L,
+                isOnlineState = false
+            )
+        )
+        val report = com.example.vpn.AppAuditAndSecurityEngine.buildPerAppAudit(
+            rule = AppRuleEntity(
+                packageName = "sg.bigo.live", uid = 10503, appName = "Bigo Live",
+                isSystemApp = false, isLivestreamSafe = true
+            ),
+            logs = sampleLogs,
+            permProfile = null,
+            endpoints = emptyList(),
+            prefs = openPrefs
+        )
+        assertEquals(1, report.onlineLogsCount)
+        assertEquals(1, report.offlineLogsCount)
+        assertTrue(report.sharingTags.any { it.contains("Crash") || it.contains("Log") })
+        assertTrue(report.sharingTags.any { it.contains("IP") || it.contains("STUN") })
+        assertTrue(report.suggestions.isNotEmpty())
+
+        // 6. AutoIntelligentMode presets configure security posture as expected
+        val privPreset = com.example.vpn.AppAuditAndSecurityEngine.applyIntelligentModePreset(
+            openPrefs, com.example.data.model.AutoIntelligentMode.PRIVACY_STRICT
+        )
+        assertTrue(privPreset.vpnStrictZeroLogMode)
+        assertTrue(privPreset.blockLogSharingGlobal)
+        assertTrue(privPreset.blockIpSharingGlobal)
+        assertTrue(privPreset.antiKeyloggerEnabled)
+
+        val livePreset = com.example.vpn.AppAuditAndSecurityEngine.applyIntelligentModePreset(
+            openPrefs, com.example.data.model.AutoIntelligentMode.LIVESTREAM_FORTRESS
+        )
+        assertTrue(livePreset.livestreamAntiCutEnabled)
+        assertTrue(livePreset.streamHoldPreserveMediaOnKillSwitch)
+        assertTrue(livePreset.streamBlockPushAndTelemetry)
+
+        val payPreset = com.example.vpn.AppAuditAndSecurityEngine.applyIntelligentModePreset(
+            openPrefs, com.example.data.model.AutoIntelligentMode.BANKING_SHIELD
+        )
+        assertTrue(payPreset.paymentShieldMode)
+        assertTrue(payPreset.antiTapjackingEnabled)
+        assertTrue(payPreset.blockPlaintextHttp)
+
+        val ztPreset = com.example.vpn.AppAuditAndSecurityEngine.applyIntelligentModePreset(
+            openPrefs, com.example.data.model.AutoIntelligentMode.ZERO_TRUST_MAX
+        )
+        assertTrue(ztPreset.isLockdownMode)
+        assertTrue(ztPreset.sinkholeAutoSealEnabled)
+        assertTrue(ztPreset.noLogGlobalPolicy)
+
+        // 7. SetupAuditEngine mode-aware v9 findings
+        val v9Flaws = com.example.vpn.SetupAuditEngine.analyze(
+            isVpnRunning = true,
+            prefs = openPrefs.copy(
+                blockLogSharingGlobal = false,
+                ddosProtectionEnabled = false,
+                antiTapjackingEnabled = false,
+                antiKeyloggerEnabled = false,
+                autoIntelligentMode = com.example.data.model.AutoIntelligentMode.MANUAL
+            ),
+            net = wifiFgNet,
+            audit = com.example.data.model.DeviceSecurityAuditReport(),
+            readiness = com.example.ui.PermissionReadinessState(
+                hasPhoneState = true, hasNotifications = true, hasUsageAccess = true, isBatteryUnrestricted = true
+            ),
+            appRules = emptyList(),
+            permissionProfiles = emptyList(),
+            antiDisconnectKillers = emptyList(),
+            pendingSinkholeCount = 4,
+            keyloggerRisks = listOf(
+                com.example.data.model.KeyloggerRiskApp(
+                    packageName = "com.bad.ime",
+                    appName = "Bad Keyboard",
+                    isSystemApp = false,
+                    reason = "3rd-party keyboard with INTERNET",
+                    severity = com.example.data.model.ThreatSeverity.HIGH,
+                    isCustomIme = true
+                )
+            )
+        )
+        val v9Ids = v9Flaws.map { it.id }.toSet()
+        assertTrue(v9Ids.contains("unsealed_sinkhole_items"))
+        assertTrue(v9Ids.contains("log_sharing_open"))
+        assertTrue(v9Ids.contains("anti_ddos_off"))
+        assertTrue(v9Ids.contains("anti_tapjack_off"))
+        assertTrue(v9Ids.contains("anti_keylogger_off"))
+        assertTrue(v9Ids.contains("auto_mode_manual"))
+
+        val keylogOnFlaws = com.example.vpn.SetupAuditEngine.analyze(
+            isVpnRunning = true,
+            prefs = openPrefs.copy(antiKeyloggerEnabled = true),
+            net = wifiFgNet,
+            audit = com.example.data.model.DeviceSecurityAuditReport(),
+            readiness = com.example.ui.PermissionReadinessState(
+                hasPhoneState = true, hasNotifications = true, hasUsageAccess = true, isBatteryUnrestricted = true
+            ),
+            appRules = emptyList(),
+            permissionProfiles = emptyList(),
+            antiDisconnectKillers = emptyList(),
+            keyloggerRisks = listOf(
+                com.example.data.model.KeyloggerRiskApp(
+                    packageName = "com.bad.ime",
+                    appName = "Bad Keyboard",
+                    isSystemApp = false,
+                    reason = "3rd-party keyboard with INTERNET",
+                    severity = com.example.data.model.ThreatSeverity.HIGH,
+                    isCustomIme = true
+                )
+            )
+        )
+        assertTrue(keylogOnFlaws.any { it.id == "keylogger_risk_detected" })
+    }
 }
-
-
-

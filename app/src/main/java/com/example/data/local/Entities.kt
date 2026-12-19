@@ -63,6 +63,15 @@ data class AppRuleEntity(
     val blockOverlayTriggers: Boolean = false,
     // Livestream media-only hold: pins media stream sockets across toggles while blocking push/overlay/telemetry
     val streamMediaOnlyMode: Boolean = false,
+    // v9: Per-app data direction blocks, no-log privacy policy & log/crash sharing blocker
+    val blockIncomingData: Boolean = false,
+    val blockOutgoingData: Boolean = false,
+    val noLogPolicy: Boolean = false,
+    val blockLogSharing: Boolean = false,
+    // v9: User-assignable livestream controls (PIN-lock trigger, server-cut signaling, overlay trigger)
+    val streamDisablePinLockTrigger: Boolean = false,
+    val streamBlockServerCutSignals: Boolean = false,
+    val streamBlockOverlayEnabled: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,
@@ -119,7 +128,8 @@ data class ConnectionLogEntity(
     val decision: String = PacketDecision.ALLOWED.name,
     val reason: String = "",
     val bytesUp: Long = 0L,
-    val bytesDown: Long = 0L
+    val bytesDown: Long = 0L,
+    val isOnlineState: Boolean = true
 )
 
 @Entity(

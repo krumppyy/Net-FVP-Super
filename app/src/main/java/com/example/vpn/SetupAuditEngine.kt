@@ -11,6 +11,8 @@ import com.example.data.model.SetupFixAction
 import com.example.data.model.SetupFlawCategory
 import com.example.data.model.SetupFlawItem
 import com.example.data.model.SetupFlawSeverity
+import com.example.data.model.AutoIntelligentMode
+import com.example.data.model.KeyloggerRiskApp
 import com.example.data.model.SetupSecurityScore
 import com.example.ui.PermissionReadinessState
 
@@ -31,7 +33,9 @@ object SetupAuditEngine {
         appRules: List<AppRuleEntity>,
         permissionProfiles: List<AppPermissionProfile>,
         antiDisconnectKillers: List<Pair<String, String>>,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        pendingSinkholeCount: Int = 0,
+        keyloggerRisks: List<KeyloggerRiskApp> = emptyList()
     ): List<SetupFlawItem> {
         val flaws = mutableListOf<SetupFlawItem>()
 
@@ -491,6 +495,124 @@ object SetupAuditEngine {
                     fixLabel = "Configure Vault",
                     action = SetupFixAction.OPEN_SETTINGS_VAULT,
                     isAutoFixable = false
+                )
+            )
+        }
+
+        // 14. Newly Found Sinkhole Seal (works while VPN/Kill-Switch ON or OFF)
+        if (pendingSinkholeCount > 0) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "unsealed_sinkhole_items",
+                    title = "$pendingSinkholeCount newly found domain(s) waiting to be sinkholed",
+                    severity = SetupFlawSeverity.WARNING,
+                    category = SetupFlawCategory.LEAK_GUARD,
+                    explanation = "Background Discovery found new tracker, push, log-sharing, or control endpoints that aren't sealed into your local sinkhole blocklist yet.",
+                    howToFix = "Seal all newly discovered hosts into your DNS sinkhole with one tap.",
+                    fixLabel = "Seal Sinkholes",
+                    action = SetupFixAction.SEAL_ALL_SINKHOLES,
+                    isAutoFixable = true
+                )
+            )
+        }
+
+        // 15. Global Log / Crash Sharing Blocker
+        if (!prefs.blockLogSharingGlobal) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "log_sharing_open",
+                    title = "App crash & log-sharing uploads are allowed",
+                    severity = SetupFlawSeverity.TIP,
+                    category = SetupFlawCategory.PRIVACY_LOGS,
+                    explanation = "Apps (including system apps) can upload diagnostic logs, crash dumps, and device telemetry to Crashlytics, Sentry, Bugsnag, and OEM servers.",
+                    howToFix = "Block log sharing across all installed and system apps in one tap.",
+                    fixLabel = "Block Log Sharing",
+                    action = SetupFixAction.ENABLE_LOG_SHARING_BLOCK_ALL,
+                    isAutoFixable = true
+                )
+            )
+        }
+
+        // 16. Anti-DDoS, Anti-Tapjack & Anti-Keylogger Quick Scan Checks
+        if (!prefs.ddosProtectionEnabled) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "anti_ddos_off",
+                    title = "Anti-DDoS flood rate limiter is OFF",
+                    severity = SetupFlawSeverity.WARNING,
+                    category = SetupFlawCategory.PROTECTION,
+                    explanation = "High-rate packet bursts or abusive background retry loops won't be throttled.",
+                    howToFix = "Turn on Anti-DDoS packet-flood protection.",
+                    fixLabel = "Enable Anti-DDoS",
+                    action = SetupFixAction.ENABLE_ANTI_DDOS,
+                    isAutoFixable = true
+                )
+            )
+        }
+
+        if (!prefs.antiTapjackingEnabled) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "anti_tapjack_off",
+                    title = "Anti-Tapjacking overlay shield is OFF",
+                    severity = SetupFlawSeverity.CRITICAL,
+                    category = SetupFlawCategory.PROTECTION,
+                    explanation = "Floating overlays could trick you into tapping hidden buttons inside Net FVP Super.",
+                    howToFix = "Enable Anti-Tapjacking Shield to drop obscured/overlay touch events immediately.",
+                    fixLabel = "Enable Anti-Tapjack",
+                    action = SetupFixAction.ENABLE_ANTI_TAPJACK,
+                    isAutoFixable = true
+                )
+            )
+        }
+
+        if (!prefs.antiKeyloggerEnabled) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "anti_keylogger_off",
+                    title = "Anti-Keylogger monitoring is OFF",
+                    severity = SetupFlawSeverity.WARNING,
+                    category = SetupFlawCategory.PROTECTION,
+                    explanation = "Third-party keyboards or Accessibility Services with key-capture power won't be flagged.",
+                    howToFix = "Enable Anti-Keylogger monitoring.",
+                    fixLabel = "Enable Anti-Keylog",
+                    action = SetupFixAction.ENABLE_ANTI_KEYLOGGER,
+                    isAutoFixable = true
+                )
+            )
+        } else if (keyloggerRisks.isNotEmpty()) {
+            val topRisk = keyloggerRisks.first()
+            flaws.add(
+                SetupFlawItem(
+                    id = "keylogger_risk_detected",
+                    title = "${keyloggerRisks.size} potential keylogger / input-capture app(s) found",
+                    severity = if (topRisk.isAccessibilityService) SetupFlawSeverity.CRITICAL else SetupFlawSeverity.WARNING,
+                    category = SetupFlawCategory.PERMISSIONS,
+                    explanation = "${topRisk.appName}: ${topRisk.reason}",
+                    howToFix = if (topRisk.isAccessibilityService) "Review Accessibility Services in Android Settings."
+                    else "Review enabled third-party Keyboards in Android Settings.",
+                    fixLabel = if (topRisk.isAccessibilityService) "Open Accessibility" else "Open Keyboards",
+                    action = if (topRisk.isAccessibilityService) SetupFixAction.OPEN_ACCESSIBILITY_SETTINGS
+                    else SetupFixAction.OPEN_INPUT_METHOD_SETTINGS,
+                    isAutoFixable = false,
+                    targetPackage = topRisk.packageName
+                )
+            )
+        }
+
+        // 17. Auto Intelligent Mode Tip
+        if (prefs.autoIntelligentMode == AutoIntelligentMode.MANUAL) {
+            flaws.add(
+                SetupFlawItem(
+                    id = "auto_mode_manual",
+                    title = "Auto Intelligent Mode is set to Manual",
+                    severity = SetupFlawSeverity.TIP,
+                    category = SetupFlawCategory.PROTECTION,
+                    explanation = "Enabling Auto Adapt automatically balances Payment Shield, Stream Hold, Anti-Keylogger, Sinkhole Auto-Seal, and Anti-Kill.",
+                    howToFix = "Switch to Auto Adapt mode based on your needs.",
+                    fixLabel = "Enable Auto Adapt",
+                    action = SetupFixAction.ENABLE_AUTO_INTELLIGENT_MODE,
+                    isAutoFixable = true
                 )
             )
         }

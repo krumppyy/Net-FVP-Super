@@ -513,6 +513,9 @@ private fun TrafficLogCard(
         PacketDecision.IP_SHARING_BLOCKED, PacketDecision.LOCATION_BLOCKED -> tactical.cyanAccent
         PacketDecision.ESSENTIAL_ONLY_BLOCKED -> tactical.warning
         PacketDecision.PUSH_BLOCKED -> tactical.trackerAccent
+        PacketDecision.LOG_SHARE_BLOCKED -> tactical.trackerAccent
+        PacketDecision.DIRECTION_BLOCKED, PacketDecision.KEYLOGGER_BLOCKED -> tactical.threat
+        PacketDecision.STREAM_CUT_BLOCKED -> tactical.cyanAccent
         PacketDecision.RATE_LIMITED, PacketDecision.PORT_HARDENING_BLOCKED, PacketDecision.SCHEDULE_LOCKED -> tactical.warning
         else -> tactical.threat
     }
@@ -534,6 +537,10 @@ private fun TrafficLogCard(
         PacketDecision.LOCATION_BLOCKED -> "Blocked live/Geo-IP location endpoint $destination from ${log.appName}."
         PacketDecision.ESSENTIAL_ONLY_BLOCKED -> "Essential-Only Lockdown blocked non-essential endpoint $destination from ${log.appName}."
         PacketDecision.PUSH_BLOCKED -> "Blocked push/in-app overlay signaling $destination from ${log.appName} $stateWord."
+        PacketDecision.LOG_SHARE_BLOCKED -> "Blocked crash/diagnostic log upload to $destination from ${log.appName}."
+        PacketDecision.DIRECTION_BLOCKED -> "Data direction block dropped ${log.appName} traffic to $destination."
+        PacketDecision.STREAM_CUT_BLOCKED -> "Blocked livestream PIN-lock/server-cut signal $destination from ${log.appName}."
+        PacketDecision.KEYLOGGER_BLOCKED -> "Blocked suspected keylogger channel $destination from ${log.appName}."
         else -> "Blocked ${log.appName} from contacting $destination $stateWord."
     }
 

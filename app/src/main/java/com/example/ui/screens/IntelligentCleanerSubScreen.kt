@@ -540,7 +540,7 @@ fun IntelligentCleanerSubScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    IconButton(onClick = { onRemoveFolder(uriStr) }, modifier = Modifier.size(32.dp)) {
+                                    IconButton(onClick = { onRemoveFolder(uriStr) }) {
                                         Icon(Icons.Filled.FolderOff, contentDescription = "Revoke folder", modifier = Modifier.size(18.dp))
                                     }
                                 }

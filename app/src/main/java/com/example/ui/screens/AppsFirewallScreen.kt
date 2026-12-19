@@ -212,7 +212,15 @@ fun AppsFirewallScreen(
     onSetBlockLocationSharing: (String, Boolean) -> Unit = { _, _ -> },
     onSetPushControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onSetBlockOverlayTriggers: (String, Boolean) -> Unit = { _, _ -> },
-    onSetStreamMediaOnlyMode: (String, Boolean) -> Unit = { _, _ -> }
+    onSetStreamMediaOnlyMode: (String, Boolean) -> Unit = { _, _ -> },
+    permissionProfiles: List<com.example.data.model.AppPermissionProfile> = emptyList(),
+    onSetDataDirectionBlock: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSetNoLogPolicy: (String, Boolean) -> Unit = { _, _ -> },
+    onSetNoLogPolicyForAll: (Boolean) -> Unit = {},
+    onSetBlockLogSharing: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockLogSharingForAll: (Boolean) -> Unit = {},
+    onSetStreamDefenseControls: (String, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onApplyAuditSuggestion: (AppRuleEntity, com.example.data.model.AppAuditActionType) -> Unit = { _, _ -> }
 ) {
     val tactical = LocalTacticalColors.current
     val listState = rememberLazyListState()
@@ -371,7 +379,7 @@ fun AppsFirewallScreen(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.size(42.dp).testTag("apps_bulk_menu_button")
+                    modifier = Modifier.size(48.dp).testTag("apps_bulk_menu_button")
                 ) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "Bulk lock & SIM actions")
                 }
@@ -478,6 +486,22 @@ fun AppsFirewallScreen(
             GlobalSimQuickPill("SIM 1", locked = prefs.lockSim1Global, onClick = onToggleGlobalSim1Lock)
             GlobalSimQuickPill("SIM 2", locked = prefs.lockSim2Global, onClick = onToggleGlobalSim2Lock)
             GlobalSimQuickPill("ALL SIM", locked = prefs.lockAllMobileData, onClick = onToggleGlobalAllMobileLock)
+            GlobalSimQuickPill(
+                label = "LOG-BLK ALL",
+                locked = prefs.blockLogSharingGlobal,
+                openIcon = Icons.Filled.Visibility,
+                lockedIcon = Icons.Filled.VisibilityOff,
+                testTag = "apps_one_tap_log_share_all",
+                onClick = { onSetBlockLogSharingForAll(!prefs.blockLogSharingGlobal) }
+            )
+            GlobalSimQuickPill(
+                label = "NO-LOG ALL",
+                locked = prefs.noLogGlobalPolicy,
+                openIcon = Icons.Filled.Visibility,
+                lockedIcon = Icons.Filled.VisibilityOff,
+                testTag = "apps_one_tap_no_log_all",
+                onClick = { onSetNoLogPolicyForAll(!prefs.noLogGlobalPolicy) }
+            )
 
             AppFilterTab.entries.forEach { tab ->
                 FilterChip(
@@ -519,8 +543,8 @@ fun AppsFirewallScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("UNDO", fontWeight = FontWeight.Bold)
                     }
-                    IconButton(onClick = onDismissUndo, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Dismiss undo", modifier = Modifier.size(16.dp))
+                    IconButton(onClick = onDismissUndo) {
+                        Icon(Icons.Filled.Close, contentDescription = "Dismiss undo", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -943,7 +967,14 @@ fun AppsFirewallScreen(
             onSetBlockLocationSharing = onSetBlockLocationSharing,
             onSetPushControls = onSetPushControls,
             onSetBlockOverlayTriggers = onSetBlockOverlayTriggers,
-            onSetStreamMediaOnlyMode = onSetStreamMediaOnlyMode
+            onSetStreamMediaOnlyMode = onSetStreamMediaOnlyMode,
+            prefs = prefs,
+            permissionProfile = permissionProfiles.firstOrNull { it.packageName == activeRule.packageName },
+            onSetDataDirectionBlock = onSetDataDirectionBlock,
+            onSetNoLogPolicy = onSetNoLogPolicy,
+            onSetBlockLogSharing = onSetBlockLogSharing,
+            onSetStreamDefenseControls = onSetStreamDefenseControls,
+            onApplyAuditSuggestion = { actionType -> onApplyAuditSuggestion(activeRule, actionType) }
         )
     }
 }
@@ -1255,6 +1286,21 @@ private fun AppHeaderLine(
         if (rule.blockPushForeground || rule.blockPushBackground || rule.blockPushInApp) {
             Spacer(Modifier.width(4.dp))
             TinyTag("PUSH", tactical.trackerAccent)
+        }
+        if (rule.blockLogSharing || rule.noLogPolicy) {
+            Spacer(Modifier.width(4.dp))
+            TinyTag(if (rule.noLogPolicy) "NO-LOG" else "LOG-BLK", tactical.safe)
+        }
+        if (rule.blockIncomingData || rule.blockOutgoingData) {
+            Spacer(Modifier.width(4.dp))
+            TinyTag(
+                text = when {
+                    rule.blockIncomingData && rule.blockOutgoingData -> "IN/OUT"
+                    rule.blockOutgoingData -> "NO-OUT"
+                    else -> "NO-IN"
+                },
+                color = tactical.threat
+            )
         }
         if (rule.isSystemApp) {
             Spacer(Modifier.width(4.dp))

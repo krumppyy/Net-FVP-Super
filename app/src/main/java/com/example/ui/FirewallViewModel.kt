@@ -26,7 +26,11 @@ import com.example.data.model.AppPermissionProfile
 import com.example.data.model.PermissionBulkPreset
 import com.example.data.model.SetupFixAction
 import com.example.data.model.SetupFlawItem
+import com.example.data.model.AppAuditActionType
+import com.example.data.model.AutoIntelligentMode
+import com.example.data.model.KeyloggerRiskApp
 import com.example.data.model.SetupSecurityScore
+import com.example.vpn.AppAuditAndSecurityEngine
 import com.example.vpn.DiscoveryScannerEngine
 import com.example.vpn.SetupAuditEngine
 import com.example.data.model.AppStorageUsageInfo
@@ -211,6 +215,12 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
 
     private val _setupFlaws = MutableStateFlow<List<SetupFlawItem>>(emptyList())
     val setupFlaws: StateFlow<List<SetupFlawItem>> = _setupFlaws.asStateFlow()
+
+    private val _keyloggerRisks = MutableStateFlow<List<KeyloggerRiskApp>>(emptyList())
+    val keyloggerRisks: StateFlow<List<KeyloggerRiskApp>> = _keyloggerRisks.asStateFlow()
+
+    private val _isQuickScanning = MutableStateFlow(false)
+    val isQuickScanning: StateFlow<Boolean> = _isQuickScanning.asStateFlow()
 
     private val _nearbyAuditApps = MutableStateFlow<List<NearbyAuditApp>>(emptyList())
     val nearbyAuditApps: StateFlow<List<NearbyAuditApp>> = _nearbyAuditApps.asStateFlow()
@@ -867,6 +877,14 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     fun refreshSetupAudit() {
         viewModelScope.launch(Dispatchers.IO) {
             val rules = appRules.value.ifEmpty { repository.getAllRulesSnapshot() }
+            val pendingSinkholes = discoveredTrackers.value.count {
+                it.status == "PENDING" && !it.hostOrIp.startsWith("rule:") && !it.hostOrIp.startsWith("perm:")
+            }
+            val keyloggers = if (preferences.value.antiKeyloggerEnabled) {
+                AppAuditAndSecurityEngine.scanAntiKeyloggers(app).also { _keyloggerRisks.value = it }
+            } else {
+                _keyloggerRisks.value
+            }
             val flaws = SetupAuditEngine.analyze(
                 isVpnRunning = isVpnRunning.value,
                 prefs = preferences.value,
@@ -875,9 +893,71 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 readiness = _permissionReadiness.value,
                 appRules = rules,
                 permissionProfiles = _permissionProfiles.value,
-                antiDisconnectKillers = _antiDisconnectKillers.value
+                antiDisconnectKillers = _antiDisconnectKillers.value,
+                pendingSinkholeCount = pendingSinkholes,
+                keyloggerRisks = keyloggers
             )
             _setupFlaws.value = flaws
+        }
+    }
+
+    /**
+     * Mode-aware Quick Scan that runs cleanly regardless of whether VPN, Security, or Kill-Switch are ON or OFF.
+     */
+    fun runQuickScanModeAware() {
+        if (_isQuickScanning.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isQuickScanning.value = true
+            val rules = repository.getAllRulesSnapshot()
+            val policies = repository.getPermissionPoliciesSnapshot()
+            val profiles = AppPermissionsEngine.loadPermissionProfiles(app, rules.associateBy { it.packageName }, policies)
+            _permissionProfiles.value = profiles
+            val auditReport = DeviceSecurityAuditor.runFullAudit(app, rules.associate { it.packageName to it.appName })
+            _deviceSecurityAudit.value = auditReport
+            val killers = MalwareAntivirusEngine.detectCompetingKillerApps(app)
+            _antiDisconnectKillers.value = killers
+            val keyloggers = AppAuditAndSecurityEngine.scanAntiKeyloggers(app)
+            _keyloggerRisks.value = keyloggers
+            val modeSeen = DiscoveryScannerEngine.currentModeLabel(preferences.value)
+            val modFindings = DiscoveryScannerEngine.scanForModifications(rules, profiles, modeSeen)
+            repository.recordModificationFindings(modFindings)
+            val pendingSinkholes = discoveredTrackers.value.count {
+                it.status == "PENDING" && !it.hostOrIp.startsWith("rule:") && !it.hostOrIp.startsWith("perm:")
+            }
+            val flaws = SetupAuditEngine.analyze(
+                isVpnRunning = isVpnRunning.value,
+                prefs = preferences.value,
+                net = activeNetwork.value,
+                audit = auditReport,
+                readiness = _permissionReadiness.value,
+                appRules = rules,
+                permissionProfiles = profiles,
+                antiDisconnectKillers = killers,
+                pendingSinkholeCount = pendingSinkholes,
+                keyloggerRisks = keyloggers
+            )
+            _setupFlaws.value = flaws
+            val score = SetupAuditEngine.computeSecurityScore(flaws)
+            prefsRepo.update { it.copy(lastQuickScanMs = System.currentTimeMillis()) }
+            _isQuickScanning.value = false
+            val posture = buildString {
+                append(if (isVpnRunning.value) "VPN ON" else "VPN OFF")
+                append(" · ")
+                append(if (preferences.value.isLockdownMode) "Kill-Switch ON" else "Kill-Switch OFF")
+            }
+            emitMessage("Quick Scan ($posture): Score ${score.score}/100 · ${flaws.size} suggestion(s)")
+        }
+    }
+
+    fun scanAntiKeyloggersNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val found = AppAuditAndSecurityEngine.scanAntiKeyloggers(app)
+            _keyloggerRisks.value = found
+            refreshSetupAudit()
+            emitMessage(
+                if (found.isEmpty()) "Anti-Keylogger Scan clean — no risky Accessibility or 3rd-party IME found"
+                else "Anti-Keylogger found ${found.size} risky input/accessibility app(s)"
+            )
         }
     }
 
@@ -957,9 +1037,125 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                     FirewallRuntimeHub.reloadVpnRules(app)
                     emitMessage("Global Push & In-App Overlay Signaling Blocker enabled")
                 }
+                SetupFixAction.SEAL_ALL_SINKHOLES -> sealAllPendingSinkholes()
+                SetupFixAction.ENABLE_LOG_SHARING_BLOCK_ALL -> setBlockLogSharingForAll(true)
+                SetupFixAction.ENABLE_ANTI_KEYLOGGER -> {
+                    prefsRepo.update { it.copy(antiKeyloggerEnabled = true) }
+                    scanAntiKeyloggersNow()
+                }
+                SetupFixAction.ENABLE_ANTI_TAPJACK -> {
+                    prefsRepo.update { it.copy(antiTapjackingEnabled = true) }
+                    emitMessage("Anti-Tapjacking Overlay Shield enabled")
+                }
+                SetupFixAction.ENABLE_ANTI_DDOS -> {
+                    prefsRepo.update { it.copy(ddosProtectionEnabled = true, portScanDetectionEnabled = true) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                    emitMessage("Anti-DDoS & Port-Scan Shield enabled")
+                }
+                SetupFixAction.ENABLE_AUTO_INTELLIGENT_MODE -> applyAutoIntelligentMode(AutoIntelligentMode.AUTO_ADAPT)
                 else -> Unit
             }
             refreshSetupAudit()
+        }
+    }
+
+    fun setDataDirectionBlock(packageName: String, blockIn: Boolean, blockOut: Boolean) {
+        viewModelScope.launch {
+            repository.setDataDirectionBlock(packageName, blockIn, blockOut)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Data Share updated (Incoming:${if (blockIn) "BLK" else "ON"} · Outgoing:${if (blockOut) "BLK" else "ON"})")
+        }
+    }
+
+    fun setNoLogPolicy(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setNoLogPolicy(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "No-Log Policy ON — app logs wiped & stopped" else "Per-app logging resumed")
+        }
+    }
+
+    fun setNoLogPolicyForAll(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setNoLogPolicyForAll(enabled)
+            prefsRepo.update { it.copy(noLogGlobalPolicy = enabled) }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage(if (enabled) "No-Log Policy ON for ALL apps (incl. System)" else "No-Log Policy OFF for all apps")
+        }
+    }
+
+    fun setBlockLogSharing(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockLogSharing(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Log & crash sharing BLOCKED for app" else "Log & crash sharing allowed for app")
+        }
+    }
+
+    fun setBlockLogSharingForAll(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockLogSharingForAll(enabled)
+            prefsRepo.update { it.copy(blockLogSharingGlobal = enabled) }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage(if (enabled) "Log & crash sharing BLOCKED for ALL apps (incl. System)" else "Log sharing restored for all apps")
+        }
+    }
+
+    fun setStreamDefenseControls(packageName: String, disablePin: Boolean, blockCut: Boolean, blockOverlay: Boolean) {
+        viewModelScope.launch {
+            repository.setStreamDefenseControls(packageName, disablePin, blockCut, blockOverlay)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage("Livestream defense updated (PIN:${if (disablePin) "BLK" else "ON"} · Cut:${if (blockCut) "BLK" else "ON"} · Overlay:${if (blockOverlay) "BLK" else "ON"})")
+        }
+    }
+
+    fun sealAllPendingSinkholes() {
+        viewModelScope.launch {
+            val count = repository.sealAllPendingSinkholes(discoveredTrackers.value)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage(if (count > 0) "Sealed $count newly discovered host(s) into DNS Sinkhole" else "No unsealed tracker/control hosts pending")
+        }
+    }
+
+    fun applyAutoIntelligentMode(mode: AutoIntelligentMode) {
+        viewModelScope.launch {
+            prefsRepo.update { cur -> AppAuditAndSecurityEngine.applyIntelligentModePreset(cur, mode) }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage("Auto Intelligent Mode set to ${mode.label}")
+        }
+    }
+
+    fun applyAppAuditSuggestion(rule: AppRuleEntity, actionType: AppAuditActionType, onOpenPermissions: () -> Unit) {
+        when (actionType) {
+            AppAuditActionType.DISCONNECT_APP -> {
+                updateAppRule(
+                    rule.copy(
+                        applyRules = true,
+                        allowWifi = false,
+                        allowSim1 = false,
+                        allowSim2 = false,
+                        allowOtherNetwork = false,
+                        allowForeground = false,
+                        allowBackground = false,
+                        allowScreenOff = false,
+                        isCustomConfigured = true
+                    )
+                )
+            }
+            AppAuditActionType.BLOCK_OUTGOING -> setDataDirectionBlock(rule.packageName, rule.blockIncomingData, true)
+            AppAuditActionType.BLOCK_LOG_SHARING -> setBlockLogSharing(rule.packageName, true)
+            AppAuditActionType.ENABLE_NO_LOG -> setNoLogPolicy(rule.packageName, true)
+            AppAuditActionType.BLOCK_IP_SHARING -> setBlockIpSharing(rule.packageName, true)
+            AppAuditActionType.BLOCK_LOCATION -> setBlockLocationSharing(rule.packageName, true)
+            AppAuditActionType.BLOCK_PUSH_BG -> setPushControls(rule.packageName, rule.blockPushForeground, true, rule.blockPushInApp)
+            AppAuditActionType.BLOCK_OVERLAY_TRIGGERS -> setBlockOverlayTriggers(rule.packageName, true)
+            AppAuditActionType.ENABLE_STREAM_DEFENSE -> setStreamDefenseControls(rule.packageName, true, true, true)
+            AppAuditActionType.OPEN_PERMISSIONS -> onOpenPermissions()
         }
     }
 
