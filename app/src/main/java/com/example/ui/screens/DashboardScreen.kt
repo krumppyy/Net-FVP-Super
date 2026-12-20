@@ -268,6 +268,56 @@ fun DashboardScreen(
             }
         }
 
+        // Kill-Switch Diagnostic Banner (shows allowed vs blocked apps honestly whenever Lockdown is ON)
+        if (prefs.isLockdownMode) {
+            item {
+                val blockedByKill = (totalAppsCount - lockdownAllowedCount).coerceAtLeast(0)
+                val zeroAllowed = lockdownAllowedCount == 0
+                val accent = if (zeroAllowed) tactical.threat else tactical.warning
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = accent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.2.dp, accent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_killswitch_diagnostic_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (zeroAllowed) "Kill-Switch ON · 0 Apps Allowed!" else "Kill-Switch ON · $lockdownAllowedCount Allowed / $blockedByKill Sealed",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (zeroAllowed) {
+                                    "Every app is currently blackholed. Allow essential or Stream-Hold apps so they work."
+                                } else {
+                                    "Only allowed & Stream-Hold apps pass through. All other apps are hard-blocked."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = onOpenLockdownManager,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Manage", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
         // Mode-Aware Quick Scan & Auto Intelligent Mode Card
         item {
             Card(

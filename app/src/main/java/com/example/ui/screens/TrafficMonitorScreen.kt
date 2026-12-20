@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -101,7 +102,8 @@ fun TrafficMonitorScreen(
     onBlockDiscoveredGlobal: (DiscoveredTrackerEntity) -> Unit = {},
     onTrustDiscovered: (DiscoveredTrackerEntity) -> Unit = {},
     onClearDiscovered: () -> Unit = {},
-    onScanModifications: () -> Unit = {}
+    onScanModifications: () -> Unit = {},
+    onSealAllNew: () -> Unit = {}
 ) {
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Live Traffic, 1 = Discovered Trackers & Changes
     var search by remember { mutableStateOf("") }
@@ -211,6 +213,7 @@ fun TrafficMonitorScreen(
                 timeFormatter = timeFormatter,
                 onScanModifications = onScanModifications,
                 onClearDiscovered = onClearDiscovered,
+                onSealAllNew = onSealAllNew,
                 onBlockApp = onBlockDiscoveredApp,
                 onBlockGlobal = onBlockDiscoveredGlobal,
                 onTrust = onTrustDiscovered
@@ -514,10 +517,10 @@ private fun TrafficLogCard(
         PacketDecision.ESSENTIAL_ONLY_BLOCKED -> tactical.warning
         PacketDecision.PUSH_BLOCKED -> tactical.trackerAccent
         PacketDecision.LOG_SHARE_BLOCKED -> tactical.trackerAccent
-        PacketDecision.DIRECTION_BLOCKED, PacketDecision.KEYLOGGER_BLOCKED, PacketDecision.OTHER_VPN_BLOCKED -> tactical.threat
-        PacketDecision.STREAM_CUT_BLOCKED, PacketDecision.BLUR_OVERLAY_BLOCKED -> tactical.cyanAccent
-        PacketDecision.SHORT_CONN_BLOCKED, PacketDecision.RAW_IP_BLOCKED, PacketDecision.CROSS_APP_BLOCKED -> tactical.warning
-        PacketDecision.PLAY_SERVICES_BLOCKED -> tactical.trackerAccent
+        PacketDecision.DIRECTION_BLOCKED, PacketDecision.KEYLOGGER_BLOCKED, PacketDecision.OTHER_VPN_BLOCKED, PacketDecision.VPN_KILLSWITCH_BLOCKED, PacketDecision.CLOUD_EXFIL_BLOCKED, PacketDecision.REMOTE_P2P_BLOCKED -> tactical.threat
+        PacketDecision.STREAM_CUT_BLOCKED, PacketDecision.BLUR_OVERLAY_BLOCKED, PacketDecision.WEBRTC_BLOCKED -> tactical.cyanAccent
+        PacketDecision.SHORT_CONN_BLOCKED, PacketDecision.RAW_IP_BLOCKED, PacketDecision.CROSS_APP_BLOCKED, PacketDecision.AUTO_UPDATE_BLOCKED, PacketDecision.SMTP_BLOCKED -> tactical.warning
+        PacketDecision.PLAY_SERVICES_BLOCKED, PacketDecision.FINGERPRINT_BLOCKED -> tactical.trackerAccent
         PacketDecision.RATE_LIMITED, PacketDecision.PORT_HARDENING_BLOCKED, PacketDecision.SCHEDULE_LOCKED -> tactical.warning
         else -> tactical.threat
     }
@@ -549,6 +552,13 @@ private fun TrafficLogCard(
         PacketDecision.RAW_IP_BLOCKED -> "Blocked direct raw-IP connection (no DNS/SNI) to $destination from ${log.appName}."
         PacketDecision.CROSS_APP_BLOCKED -> "Blocked cross-app / local loopback IPC probe $destination from ${log.appName}."
         PacketDecision.BLUR_OVERLAY_BLOCKED -> "Blocked blur-screen / overlay scrim trigger $destination from ${log.appName}."
+        PacketDecision.VPN_KILLSWITCH_BLOCKED -> "Per-app VPN Kill Switch prevented leak to $destination from ${log.appName}."
+        PacketDecision.FINGERPRINT_BLOCKED -> "Blocked fingerprinting/session-replay SDK $destination from ${log.appName}."
+        PacketDecision.AUTO_UPDATE_BLOCKED -> "Blocked silent auto-update/OTA endpoint $destination from ${log.appName}."
+        PacketDecision.WEBRTC_BLOCKED -> "Blocked WebRTC/STUN/TURN leak $destination from ${log.appName}."
+        PacketDecision.SMTP_BLOCKED -> "Blocked SMTP mail-relay exfiltration to $destination from ${log.appName}."
+        PacketDecision.REMOTE_P2P_BLOCKED -> "Blocked remote-access/P2P port $destination from ${log.appName}."
+        PacketDecision.CLOUD_EXFIL_BLOCKED -> "Blocked cloud-drive/bot/paste exfiltration to $destination from ${log.appName}."
         else -> "Blocked ${log.appName} from contacting $destination $stateWord."
     }
 
@@ -661,51 +671,49 @@ private fun DiscoveredTrackersTab(
     timeFormatter: SimpleDateFormat,
     onScanModifications: () -> Unit,
     onClearDiscovered: () -> Unit,
+    onSealAllNew: () -> Unit,
     onBlockApp: (DiscoveredTrackerEntity) -> Unit,
     onBlockGlobal: (DiscoveredTrackerEntity) -> Unit,
     onTrust: (DiscoveredTrackerEntity) -> Unit
 ) {
     val tactical = LocalTacticalColors.current
+    // 0 = New Found (PENDING, default), 1 = Blocked, 2 = Allowed, 3 = All
+    var statusTab by remember { mutableIntStateOf(0) }
     var categoryFilter by remember { mutableStateOf<DiscoveryCategory?>(null) }
 
-    val filtered = remember(items, categoryFilter) {
-        items.filter { entry ->
+    val newItems = remember(items) { items.filter { it.status == DiscoveryStatus.PENDING.name } }
+    val blockedItems = remember(items) {
+        items.filter { it.status == DiscoveryStatus.BLOCKED_APP.name || it.status == DiscoveryStatus.BLOCKED_GLOBAL.name }
+    }
+    val trustedItems = remember(items) { items.filter { it.status == DiscoveryStatus.TRUSTED.name } }
+    val pendingHostCount = remember(newItems) {
+        newItems.count { !it.hostOrIp.startsWith("rule:") && !it.hostOrIp.startsWith("perm:") }
+    }
+
+    val statusScoped = remember(items, statusTab) {
+        when (statusTab) {
+            0 -> newItems
+            1 -> blockedItems
+            2 -> trustedItems
+            else -> items
+        }
+    }
+
+    val filtered = remember(statusScoped, categoryFilter) {
+        statusScoped.filter { entry ->
             categoryFilter == null || entry.category == categoryFilter?.name
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().testTag("discovered_trackers_tab")) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = onScanModifications,
-                modifier = Modifier
-                    .weight(1.2f)
-                    .height(48.dp)
-                    .testTag("discovered_scan_now_button")
-            ) {
-                Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Scan Now")
-            }
-            OutlinedButton(
-                onClick = onClearDiscovered,
-                enabled = items.isNotEmpty(),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("discovered_clear_button")
-            ) {
-                Icon(Icons.Filled.DeleteSweep, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Clear")
-            }
-        }
+    val trackerFindings = remember(filtered) {
+        filtered.filterNot { it.hostOrIp.startsWith("rule:") || it.hostOrIp.startsWith("perm:") }
+    }
+    val modificationFindings = remember(filtered) {
+        filtered.filter { it.hostOrIp.startsWith("rule:") || it.hostOrIp.startsWith("perm:") }
+    }
 
+    Column(modifier = Modifier.fillMaxSize().testTag("discovered_trackers_tab")) {
+        // Status Tabs: New Found (default) | Blocked | Allowed | All
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -714,12 +722,103 @@ private fun DiscoveredTrackersTab(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             FilterChip(
+                selected = statusTab == 0,
+                onClick = { statusTab = 0 },
+                label = {
+                    Text(
+                        "New Found (${newItems.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (statusTab == 0) FontWeight.Bold else FontWeight.Medium
+                    )
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("discovered_tab_new_found")
+            )
+            FilterChip(
+                selected = statusTab == 1,
+                onClick = { statusTab = 1 },
+                label = { Text("Blocked (${blockedItems.size})", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("discovered_tab_blocked")
+            )
+            FilterChip(
+                selected = statusTab == 2,
+                onClick = { statusTab = 2 },
+                label = { Text("Allowed (${trustedItems.size})", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("discovered_tab_allowed")
+            )
+            FilterChip(
+                selected = statusTab == 3,
+                onClick = { statusTab = 3 },
+                label = { Text("All (${items.size})", style = MaterialTheme.typography.labelSmall) },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("discovered_tab_all")
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onScanModifications,
+                modifier = Modifier
+                    .weight(1.1f)
+                    .height(48.dp)
+                    .testTag("discovered_scan_now_button")
+            ) {
+                Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Scan Now", style = MaterialTheme.typography.labelSmall)
+            }
+            if (statusTab == 0 && pendingHostCount > 0) {
+                FilledTonalButton(
+                    onClick = onSealAllNew,
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(48.dp)
+                        .testTag("discovered_seal_all_new_button")
+                ) {
+                    Icon(Icons.Filled.PublicOff, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Seal All ($pendingHostCount)", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            OutlinedButton(
+                onClick = onClearDiscovered,
+                enabled = items.isNotEmpty(),
+                modifier = Modifier
+                    .weight(0.9f)
+                    .height(48.dp)
+                    .testTag("discovered_clear_button")
+            ) {
+                Icon(Icons.Filled.DeleteSweep, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Clear", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
                 selected = categoryFilter == null,
                 onClick = { categoryFilter = null },
-                label = { Text("All (${items.size})", style = MaterialTheme.typography.labelSmall) }
+                label = { Text("All Types (${statusScoped.size})", style = MaterialTheme.typography.labelSmall) }
             )
             DiscoveryCategory.entries.forEach { cat ->
-                val count = items.count { it.category == cat.name }
+                val count = statusScoped.count { it.category == cat.name }
                 if (count > 0) {
                     FilterChip(
                         selected = categoryFilter == cat,
@@ -740,10 +839,13 @@ private fun DiscoveredTrackersTab(
             ) {
                 Icon(Icons.Filled.CheckCircle, null, tint = tactical.safe, modifier = Modifier.size(48.dp))
                 Spacer(Modifier.height(10.dp))
-                Text("No newly discovered trackers or changes", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (statusTab == 0) "No new unreviewed trackers right now" else "No entries in this view",
+                    style = MaterialTheme.typography.titleMedium
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Background scanning watches Open, Secure, and Kill-Switch modes for new trackers, push/control hosts, IP-sharing, location APIs, and permission drift. Tap Scan Now to inspect app rules immediately.",
+                    text = "Background discovery runs in Open, Secure, Apex Zero-Trust, and Kill-Switch ON/OFF modes (even in Strict Zero-Log mode). Newly spotted trackers, push/PIN-lock signals, and permission drift appear under New Found first.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -754,7 +856,18 @@ private fun DiscoveredTrackersTab(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(filtered, key = { it.id }) { entry ->
+                if (statusTab == 0 && trackerFindings.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "NEWLY FOUND TRACKERS & SIGNALS (${trackerFindings.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tactical.warning,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                }
+                val firstList = if (statusTab == 0) trackerFindings else filtered
+                items(firstList, key = { it.id }) { entry ->
                     val cat = runCatching { DiscoveryCategory.valueOf(entry.category) }.getOrDefault(DiscoveryCategory.TRACKER)
                     val status = runCatching { DiscoveryStatus.valueOf(entry.status) }.getOrDefault(DiscoveryStatus.PENDING)
                     val catColor = when (cat) {
@@ -862,6 +975,64 @@ private fun DiscoveredTrackersTab(
                                     modifier = Modifier.height(48.dp)
                                 ) {
                                     Text("Allow", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (statusTab == 0 && modificationFindings.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "RULE & PERMISSION CHANGES (${modificationFindings.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tactical.threat,
+                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(modificationFindings, key = { "mod_${it.id}" }) { entry ->
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, tactical.threat.copy(alpha = 0.48f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = entry.appName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TagBadge("Change", tactical.threat)
+                                }
+                                Text(entry.hostOrIp, style = MonoTelemetryStyle, color = MaterialTheme.colorScheme.primary)
+                                Text(entry.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Button(
+                                        onClick = { onBlockApp(entry) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(48.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Block, null, Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Fix Rule", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(
+                                        onClick = { onTrust(entry) },
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text("Ignore", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }

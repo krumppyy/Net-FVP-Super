@@ -84,7 +84,15 @@ fun AppAuditAndPolicyTab(
     onSetBlockCleartextHttpPerApp: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockQuicPerApp: (String, Boolean) -> Unit = { _, _ -> },
     onOpenWriteSettings: () -> Unit = {},
-    onOpenOverlaySettings: () -> Unit = {}
+    onOpenOverlaySettings: () -> Unit = {},
+    onSetRouteThroughVpn: (String, Boolean) -> Unit = { _, _ -> },
+    onSetPerAppKillSwitch: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockTelemetryFingerprinting: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockAutoUpdateEndpoints: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockWebRtcStunTurn: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockSmtpMailRelay: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockRemoteDesktopP2p: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val isSelfApp = rule.packageName == context.packageName
@@ -638,6 +646,163 @@ fun AppAuditAndPolicyTab(
                     text = "Non-root Android limit: Network rules (GMS, Ads, Raw-IP, Short Probes, Loopback IPC, Other VPNs, HTTP/QUIC) are enforced in real time by Net FVP Super's VPN tunnel. Special OS permissions (Write Settings, Draw Over Other Apps, Runtime Location, Cross-App package queries) must be revoked directly via Android's OS Settings buttons above.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 7. Individual Per-App VPN Routing & Kill Switch (v11)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = tactical.cyanAccent.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, tactical.cyanAccent.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("app_audit_vpn_routing_card")
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "INDIVIDUAL VPN ROUTING & KILL SWITCH",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tactical.cyanAccent,
+                    fontWeight = FontWeight.Bold
+                )
+                if (isSelfApp) {
+                    Text(
+                        text = "Net FVP Super always exempts its own control sockets to prevent VPN loops.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tactical.safe
+                    )
+                } else {
+                    TacticalSwitchRow(
+                        title = "Route This App Through VPN",
+                        subtitle = if (rule.routeThroughVpn) {
+                            "Active: Traffic routes inside Net FVP Super's encrypted VPN tunnel"
+                        } else {
+                            "Direct Split-Tunnel: App bypasses VPN & goes straight to network"
+                        },
+                        isRightSelected = rule.routeThroughVpn,
+                        leftLabel = "DIRECT",
+                        rightLabel = "VIA VPN",
+                        leftColor = tactical.warning,
+                        rightColor = tactical.safe,
+                        leftStatusHint = "Bypassing VPN · Filters disabled for this app",
+                        rightStatusHint = "Protected inside Net FVP Super VPN tunnel",
+                        onToggle = { onSetRouteThroughVpn(rule.packageName, it) }
+                    )
+                    HorizontalDivider(color = tactical.cardBorder)
+                    TacticalSwitchRow(
+                        title = "Per-App VPN Kill Switch",
+                        subtitle = "Works WITH or WITHOUT global Kill Switch! Forces app onto VPN tunnel & blocks plaintext/VPN leaks",
+                        isRightSelected = rule.perAppKillSwitch,
+                        leftLabel = "OFF",
+                        rightLabel = "LOCKED",
+                        leftColor = tactical.warning,
+                        rightColor = tactical.threat,
+                        leftStatusHint = "Follows normal routing / global Kill Switch",
+                        rightStatusHint = "Strictly locked to VPN (even if global Kill Switch is OFF)",
+                        onToggle = { onSetPerAppKillSwitch(rule.packageName, it) }
+                    )
+                    Text(
+                        text = "Split-tunnel mode: ${if (prefs.vpnOnlySelectedAppsMode) "Allowlist ON — ONLY apps marked VIA VPN enter the tunnel." else "Standard — all apps enter the VPN except apps marked DIRECT."} Changes hot-swap the Android TUN immediately.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // 8. Additional Per-App Security Guards (v11)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            border = BorderStroke(1.dp, tactical.cardBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("app_audit_v11_security_card")
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "EXTRA PER-APP SECURITY GUARDS",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                TacticalSwitchRow(
+                    title = "Anti-Fingerprinting & Session Replay",
+                    subtitle = "Blocks Amplitude, Mixpanel, AppsFlyer, Branch, Adjust, FullStory, Hotjar, Clarity & FingerprintJS",
+                    isRightSelected = rule.blockTelemetryFingerprinting,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Analytics/replay SDKs allowed",
+                    rightStatusHint = "Fingerprinting & session replay BLOCKED",
+                    onToggle = { onSetBlockTelemetryFingerprinting(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Silent Auto-Updates / OTA",
+                    subtitle = "Blocks self-update, hotfix & dynamic patch CDNs so this app cannot silently change behavior",
+                    isRightSelected = rule.blockAutoUpdateEndpoints,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Auto-update endpoints allowed",
+                    rightStatusHint = "Silent auto-update / OTA BLOCKED",
+                    onToggle = { onSetBlockAutoUpdateEndpoints(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block WebRTC / STUN / TURN (Per-App)",
+                    subtitle = "Stops real-IP leaks over ports 3478/3479/5349/5350/19302–19309 just for this app",
+                    isRightSelected = rule.blockWebRtcStunTurn,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "WebRTC/STUN allowed for this app",
+                    rightStatusHint = "WebRTC / STUN / TURN BLOCKED",
+                    onToggle = { onSetBlockWebRtcStunTurn(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block SMTP Mail-Relay Exfiltration",
+                    subtitle = "Drops covert mail-relay ports (25, 465, 587, 2525) used by spyware to email stolen logs",
+                    isRightSelected = rule.blockSmtpMailRelay,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "SMTP mail ports allowed",
+                    rightStatusHint = "SMTP mail-relay exfil BLOCKED",
+                    onToggle = { onSetBlockSmtpMailRelay(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Remote Access / P2P / Share",
+                    subtitle = "Blocks RDP (3389), VNC (5900), ADB (5555), SSH (22), BitTorrent & TeamViewer/AnyDesk/RustDesk",
+                    isRightSelected = rule.blockRemoteDesktopP2p,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Remote/P2P ports allowed",
+                    rightStatusHint = "Remote-access / P2P BLOCKED",
+                    onToggle = { onSetBlockRemoteDesktopP2p(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Block Cloud-Drive / Bot Exfiltration",
+                    subtitle = "Blocks Telegram Bot API, Discord webhooks, Pastebin, ngrok, Mega & file-drop endpoints",
+                    isRightSelected = rule.blockCloudStorageExfil,
+                    leftLabel = "ALLOW",
+                    rightLabel = "BLOCK",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Cloud/bot drop endpoints allowed",
+                    rightStatusHint = "Cloud-drive / bot exfil BLOCKED",
+                    onToggle = { onSetBlockCloudStorageExfil(rule.packageName, it) }
                 )
             }
         }

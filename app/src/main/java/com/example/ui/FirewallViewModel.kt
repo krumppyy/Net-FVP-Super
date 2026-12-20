@@ -1141,9 +1141,23 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     fun applyAutoIntelligentMode(mode: AutoIntelligentMode) {
         viewModelScope.launch {
             prefsRepo.update { cur -> AppAuditAndSecurityEngine.applyIntelligentModePreset(cur, mode) }
-            FirewallRuntimeHub.reloadVpnRules(app)
-            refreshSetupAudit()
-            emitMessage("Auto Intelligent Mode set to ${mode.label}")
+            if (mode == AutoIntelligentMode.APEX_ZERO_TRUST_STREAM ||
+                mode == AutoIntelligentMode.LIVESTREAM_FORTRESS ||
+                mode == AutoIntelligentMode.ZERO_TRUST_MAX
+            ) {
+                val armed = repository.enableStreamHoldForAllLivestreamApps()
+                if (mode == AutoIntelligentMode.APEX_ZERO_TRUST_STREAM) {
+                    repository.clearConnectionLogs()
+                }
+                FirewallRuntimeHub.reloadVpnRules(app)
+                refreshSetupAudit()
+                val extra = if (armed > 0) " · Stream Hold armed on $armed live app(s)" else ""
+                emitMessage("${mode.label} ON — user permissions kept intact$extra")
+            } else {
+                FirewallRuntimeHub.reloadVpnRules(app)
+                refreshSetupAudit()
+                emitMessage("Auto Intelligent Mode set to ${mode.label}")
+            }
         }
     }
 
@@ -1241,6 +1255,118 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             repository.setBlockQuicPerApp(packageName, enabled)
             FirewallRuntimeHub.reloadVpnRules(app)
             emitMessage(if (enabled) "QUIC / UDP 443 BLOCKED for app" else "QUIC / UDP 443 allowed for app")
+        }
+    }
+
+    fun setRouteThroughVpn(packageName: String, routeVpn: Boolean) {
+        if (packageName == app.packageName) {
+            emitMessage("Net FVP Super always protects its own control sockets directly.")
+            return
+        }
+        viewModelScope.launch {
+            repository.setRouteThroughVpn(packageName, routeVpn)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (routeVpn) "App routed THROUGH Net FVP VPN tunnel"
+                else "App set to DIRECT (bypassing VPN tunnel)"
+            )
+        }
+    }
+
+    fun setPerAppKillSwitch(packageName: String, enabled: Boolean) {
+        if (packageName == app.packageName) {
+            emitMessage("Net FVP Super cannot apply a Kill Switch to itself.")
+            return
+        }
+        viewModelScope.launch {
+            repository.setPerAppKillSwitch(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (enabled) "Per-App VPN Kill Switch ON (works even if global Kill Switch is OFF)"
+                else "Per-App VPN Kill Switch OFF (still follows global routing)"
+            )
+        }
+    }
+
+    fun setVpnOnlySelectedAppsMode(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.update { it.copy(vpnOnlySelectedAppsMode = enabled) }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshSetupAudit()
+            emitMessage(
+                if (enabled) "Split-Tunnel Allowlist ON — ONLY selected apps run through VPN"
+                else "Split-Tunnel Allowlist OFF — all apps run through VPN unless bypassed"
+            )
+        }
+    }
+
+    fun setRouteThroughVpnForAll(routeVpn: Boolean) {
+        viewModelScope.launch {
+            repository.setRouteThroughVpnForAll(routeVpn)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (routeVpn) "All apps set to route THROUGH VPN"
+                else "All apps set to DIRECT bypass (except isolated/kill-switch apps)"
+            )
+        }
+    }
+
+    fun setPerAppKillSwitchForAll(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setPerAppKillSwitchForAll(enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                if (enabled) "Per-App VPN Kill Switch ON for ALL apps"
+                else "Per-App VPN Kill Switch cleared for all apps"
+            )
+        }
+    }
+
+    fun setBlockTelemetryFingerprinting(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockTelemetryFingerprinting(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Anti-Fingerprinting & replay blocker ON" else "Anti-Fingerprinting blocker OFF")
+        }
+    }
+
+    fun setBlockAutoUpdateEndpoints(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockAutoUpdateEndpoints(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Silent auto-update / OTA blocker ON" else "Silent auto-update blocker OFF")
+        }
+    }
+
+    fun setBlockWebRtcStunTurn(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockWebRtcStunTurn(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "WebRTC / STUN / TURN leak blocker ON" else "WebRTC / STUN / TURN allowed")
+        }
+    }
+
+    fun setBlockSmtpMailRelay(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockSmtpMailRelay(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "SMTP mail-relay exfiltration BLOCKED" else "SMTP mail-relay allowed")
+        }
+    }
+
+    fun setBlockRemoteDesktopP2p(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockRemoteDesktopP2p(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Remote-access / P2P / file-share BLOCKED" else "Remote-access / P2P allowed")
+        }
+    }
+
+    fun setBlockCloudStorageExfil(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setBlockCloudStorageExfil(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Cloud-drive / bot / paste exfiltration BLOCKED" else "Cloud-drive / bot exfiltration allowed")
         }
     }
 
@@ -1354,6 +1480,13 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             AppAuditActionType.BLOCK_BLUR_OVERLAY -> setBlockBlurScreenOverlay(rule.packageName, true)
             AppAuditActionType.BLOCK_PLAY_SERVICES -> setBlockGooglePlayServices(rule.packageName, true)
             AppAuditActionType.BLOCK_OTHER_VPN -> setBlockOtherVpnAccess(rule.packageName, true)
+            AppAuditActionType.ENABLE_PER_APP_VPN_KILLSWITCH -> setPerAppKillSwitch(rule.packageName, true)
+            AppAuditActionType.BLOCK_FINGERPRINTING -> setBlockTelemetryFingerprinting(rule.packageName, true)
+            AppAuditActionType.BLOCK_AUTO_UPDATES -> setBlockAutoUpdateEndpoints(rule.packageName, true)
+            AppAuditActionType.BLOCK_WEBRTC_STUN -> setBlockWebRtcStunTurn(rule.packageName, true)
+            AppAuditActionType.BLOCK_SMTP_RELAY -> setBlockSmtpMailRelay(rule.packageName, true)
+            AppAuditActionType.BLOCK_REMOTE_P2P -> setBlockRemoteDesktopP2p(rule.packageName, true)
+            AppAuditActionType.BLOCK_CLOUD_EXFIL -> setBlockCloudStorageExfil(rule.packageName, true)
             AppAuditActionType.OPEN_PERMISSIONS -> onOpenPermissions()
         }
     }

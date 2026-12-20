@@ -65,6 +65,12 @@ object AppAuditAndSecurityEngine {
         var sawShortProbe = false
         var sawWriteSettings = false
         var sawOtherAppAccess = false
+        var sawFingerprint = false
+        var sawAutoUpdate = false
+        var sawWebRtc = false
+        var sawSmtp = false
+        var sawRemoteP2p = false
+        var sawCloudExfil = false
 
         for (log in logs) {
             val host = log.resolvedDomain.ifBlank { log.reverseResolvedHost }.lowercase()
@@ -97,6 +103,36 @@ object AppAuditAndSecurityEngine {
                 log.decision == PacketDecision.SHORT_CONN_BLOCKED.name -> {
                     sawShortProbe = true
                     sharingTags.add("Short Probes")
+                }
+                log.decision == PacketDecision.FINGERPRINT_BLOCKED.name ||
+                    RuleEvaluator.isFingerprintingOrReplayHost(host) -> {
+                    sawFingerprint = true
+                    sharingTags.add("Fingerprinting / Replay")
+                }
+                log.decision == PacketDecision.AUTO_UPDATE_BLOCKED.name ||
+                    RuleEvaluator.isAutoUpdateHost(host) -> {
+                    sawAutoUpdate = true
+                    sharingTags.add("Auto-Update / OTA")
+                }
+                log.decision == PacketDecision.WEBRTC_BLOCKED.name ||
+                    RuleEvaluator.isWebRtcStunTurnEndpoint(host, port) -> {
+                    sawWebRtc = true
+                    sharingTags.add("WebRTC / STUN")
+                }
+                log.decision == PacketDecision.SMTP_BLOCKED.name ||
+                    port in RuleEvaluator.SMTP_RELAY_PORTS -> {
+                    sawSmtp = true
+                    sharingTags.add("SMTP Mail Relay")
+                }
+                log.decision == PacketDecision.REMOTE_P2P_BLOCKED.name ||
+                    RuleEvaluator.isRemoteDesktopOrP2pEndpoint(host, port) -> {
+                    sawRemoteP2p = true
+                    sharingTags.add("Remote / P2P")
+                }
+                log.decision == PacketDecision.CLOUD_EXFIL_BLOCKED.name ||
+                    RuleEvaluator.isCloudExfilDropHost(host) -> {
+                    sawCloudExfil = true
+                    sharingTags.add("Cloud / Bot Drop")
                 }
                 log.decision == PacketDecision.IP_SHARING_BLOCKED.name ||
                     RuleEvaluator.isIpSharingHostOrPort(host, if (log.protocol.equals("UDP", true)) 17 else 6, port) -> {
@@ -404,6 +440,90 @@ object AppAuditAndSecurityEngine {
                 )
             )
         }
+        if (!rule.perAppKillSwitch && (rule.isPaymentApp || sensitivePerms >= 3 || sawCloudExfil || sawOtherVpn)) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "vpn_ks_${rule.packageName}",
+                    title = "Enable Per-App VPN Kill Switch",
+                    reason = "Locks this app inside Net FVP Super's VPN tunnel even if global Kill Switch is OFF.",
+                    actionLabel = "VPN Lock",
+                    actionType = AppAuditActionType.ENABLE_PER_APP_VPN_KILLSWITCH,
+                    severity = SetupFlawSeverity.WARNING
+                )
+            )
+        }
+        if (sawFingerprint && !rule.blockTelemetryFingerprinting) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "fp_${rule.packageName}",
+                    title = "Block fingerprinting & session replay",
+                    reason = "App contacted behavioral analytics or session-replay SDK endpoints.",
+                    actionLabel = "Anti-FP",
+                    actionType = AppAuditActionType.BLOCK_FINGERPRINTING,
+                    severity = SetupFlawSeverity.WARNING
+                )
+            )
+        }
+        if (sawAutoUpdate && !rule.blockAutoUpdateEndpoints) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "ota_${rule.packageName}",
+                    title = "Optional: Block silent auto-updates",
+                    reason = "App contacted OTA / self-update / hotfix endpoints.",
+                    actionLabel = "No Update",
+                    actionType = AppAuditActionType.BLOCK_AUTO_UPDATES,
+                    severity = SetupFlawSeverity.TIP
+                )
+            )
+        }
+        if (sawWebRtc && !rule.blockWebRtcStunTurn) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "webrtc_${rule.packageName}",
+                    title = "Block WebRTC / STUN / TURN IP leaks",
+                    reason = "App opened WebRTC signaling ports or STUN/TURN lookup hosts.",
+                    actionLabel = "Block WebRTC",
+                    actionType = AppAuditActionType.BLOCK_WEBRTC_STUN,
+                    severity = SetupFlawSeverity.WARNING
+                )
+            )
+        }
+        if (sawSmtp && !rule.blockSmtpMailRelay) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "smtp_${rule.packageName}",
+                    title = "Block SMTP mail-relay exfiltration",
+                    reason = "App used SMTP/SMTPS ports (25/465/587/2525).",
+                    actionLabel = "Block SMTP",
+                    actionType = AppAuditActionType.BLOCK_SMTP_RELAY,
+                    severity = SetupFlawSeverity.CRITICAL
+                )
+            )
+        }
+        if (sawRemoteP2p && !rule.blockRemoteDesktopP2p) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "p2p_${rule.packageName}",
+                    title = "Block remote-access / P2P ports",
+                    reason = "App contacted remote-desktop, SSH/VNC/ADB, or P2P endpoints.",
+                    actionLabel = "Block P2P",
+                    actionType = AppAuditActionType.BLOCK_REMOTE_P2P,
+                    severity = SetupFlawSeverity.CRITICAL
+                )
+            )
+        }
+        if (sawCloudExfil && !rule.blockCloudStorageExfil) {
+            suggestions.add(
+                AppAuditSuggestion(
+                    id = "exfil_${rule.packageName}",
+                    title = "Block cloud-drive / bot exfiltration",
+                    reason = "App contacted Telegram Bot API, Discord webhook, paste, or file-drop hosts.",
+                    actionLabel = "Block Exfil",
+                    actionType = AppAuditActionType.BLOCK_CLOUD_EXFIL,
+                    severity = SetupFlawSeverity.CRITICAL
+                )
+            )
+        }
 
         val risk = computeAppRiskScore(
             rule = rule,
@@ -458,6 +578,12 @@ object AppAuditAndSecurityEngine {
         if (rule.blockOtherVpnAccess) score -= 4
         if (rule.blockDirectRawIp) score -= 3
         if (rule.blockGooglePlayServices) score -= 3
+        if (rule.perAppKillSwitch) score -= 5
+        if (rule.blockTelemetryFingerprinting) score -= 4
+        if (rule.blockWebRtcStunTurn) score -= 3
+        if (rule.blockSmtpMailRelay) score -= 3
+        if (rule.blockRemoteDesktopP2p) score -= 3
+        if (rule.blockCloudStorageExfil) score -= 4
         score -= (endpointBlocks * 2).coerceAtMost(12)
         return score.coerceIn(0, 100)
     }
@@ -618,6 +744,8 @@ object AppAuditAndSecurityEngine {
             AutoIntelligentMode.ZERO_TRUST_MAX -> prefs.copy(
                 autoIntelligentMode = mode,
                 isLockdownMode = true,
+                posture = com.example.data.model.FirewallPosture.ZERO_TRUST,
+                engineMode = com.example.data.model.EngineMode.HYBRID_TUN,
                 vpnStrictZeroLogMode = true,
                 noLogGlobalPolicy = true,
                 blockLogSharingGlobal = true,
@@ -633,7 +761,66 @@ object AppAuditAndSecurityEngine {
                 antiKeyloggerEnabled = true,
                 antiTapjackingEnabled = true,
                 ddosProtectionEnabled = true,
-                blockHomographPhishingDns = true
+                ddosPpsThreshold = 180,
+                blockHomographPhishingDns = true,
+                livestreamAntiCutEnabled = true,
+                streamHoldPreserveMediaOnKillSwitch = true,
+                preventAutoDisconnect = true,
+                autoReconnectOnRevoke = true,
+                backgroundDiscoveryScanEnabled = true
+            )
+            AutoIntelligentMode.APEX_ZERO_TRUST_STREAM -> prefs.copy(
+                autoIntelligentMode = mode,
+                // Keep user's isLockdownMode choice untouched — stays hardened whether Kill-Switch is ON or OFF!
+                posture = com.example.data.model.FirewallPosture.ZERO_TRUST,
+                engineMode = com.example.data.model.EngineMode.HYBRID_TUN,
+                dohEnabled = true,
+                dohProvider = if (prefs.dohProvider.isStrictZeroLog) prefs.dohProvider else com.example.data.model.DohProvider.MULLVAD_ADBLOCK,
+                vpnStrictZeroLogMode = true,
+                noLogGlobalPolicy = true,
+                blockLogSharingGlobal = true,
+                disableSystemPtrLookups = true,
+                allowPlaintextDnsFallback = false,
+                adBlockerGlobalEnabled = true,
+                categoryAdsEnabled = true,
+                categoryTrackersEnabled = true,
+                categoryTelemetryEnabled = true,
+                categoryMalwareEnabled = true,
+                categoryCryptoEnabled = true,
+                blockBackgroundTrackersGlobal = true,
+                blockForegroundTrackersGlobal = true,
+                autoBlockBgTrackersWithStrictMode = true,
+                // Auto-disconnect OFF = keep VPN shield alive and auto-reconnect if revoked
+                preventAutoDisconnect = true,
+                autoReconnectOnRevoke = true,
+                // Stream Hold ON across ALL livestream apps
+                livestreamAntiCutEnabled = true,
+                streamHoldPreserveMediaOnKillSwitch = true,
+                streamBlockPushAndTelemetry = true,
+                blockOverlaySignalingGlobal = true,
+                // Hardened Zero-Panic protections without breaking live video streams
+                blockIpSharingGlobal = true,
+                blockLocationEndpointsGlobal = true,
+                ipv6LeakProtection = true,
+                blockStunWebRtcLeaks = true,
+                blockQuicUdp443 = false,
+                blockDnsBypassPorts = true,
+                blockDangerousPorts = true,
+                blockDohCanaryAndResolvers = true,
+                blockCloudC2Abuse = true,
+                blockHomographPhishingDns = true,
+                blockOtherVpnsGlobal = true,
+                exploitPayloadInspectionEnabled = true,
+                dnsRebindingGuardEnabled = true,
+                antiTapjackingEnabled = true,
+                antiKeyloggerEnabled = true,
+                ddosProtectionEnabled = true,
+                ddosPpsThreshold = 180,
+                portScanDetectionEnabled = true,
+                wifiEvilTwinMonitorEnabled = true,
+                // Always scan & list newly found trackers under Discovery > New Found instead of hiding them
+                backgroundDiscoveryScanEnabled = true,
+                sinkholeAutoSealEnabled = false
             )
         }
     }

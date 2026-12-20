@@ -42,6 +42,8 @@ object DiscoveryScannerEngine {
     private val HIGH_RISK_PORTS = setOf(21, 22, 23, 135, 445, 3389, 4444, 5555, 5900, 6667, 8081)
 
     fun currentModeLabel(prefs: FirewallPreferences): String = when {
+        prefs.autoIntelligentMode == com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM && prefs.isLockdownMode -> "APEX+LOCKDOWN"
+        prefs.autoIntelligentMode == com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM -> "APEX_ZERO_TRUST"
         prefs.isLockdownMode -> "LOCKDOWN"
         prefs.posture == FirewallPosture.ZERO_TRUST || prefs.adBlockerGlobalEnabled -> "SECURE"
         else -> "OPEN"
@@ -136,6 +138,36 @@ object DiscoveryScannerEngine {
                     category = DiscoveryCategory.AD,
                     modeSeen = modeSeen,
                     reason = "Advertising SDK / ad exchange domain detected"
+                )
+            }
+            if (RuleEvaluator.isFingerprintingOrReplayHost(cleanDomain)) {
+                return DiscoveryHit(
+                    packageName = packageName,
+                    appName = appName,
+                    hostOrIp = cleanDomain,
+                    category = DiscoveryCategory.TRACKER,
+                    modeSeen = modeSeen,
+                    reason = "Session-replay / device-fingerprinting SDK detected"
+                )
+            }
+            if (RuleEvaluator.isCloudExfilDropHost(cleanDomain)) {
+                return DiscoveryHit(
+                    packageName = packageName,
+                    appName = appName,
+                    hostOrIp = cleanDomain,
+                    category = DiscoveryCategory.SUSPICIOUS_PORT,
+                    modeSeen = modeSeen,
+                    reason = "Cloud-drive / webhook / bot exfiltration endpoint detected"
+                )
+            }
+            if (RuleEvaluator.isAutoUpdateHost(cleanDomain)) {
+                return DiscoveryHit(
+                    packageName = packageName,
+                    appName = appName,
+                    hostOrIp = cleanDomain,
+                    category = DiscoveryCategory.MODIFICATION,
+                    modeSeen = modeSeen,
+                    reason = "Silent OTA / self-update endpoint detected"
                 )
             }
             if (TRACKER_HOST_TOKENS.any { cleanDomain.contains(it) }) {

@@ -648,8 +648,15 @@ fun NetFvpSuperAppRoot(
                                         .sortedByDescending { it.bytesRx + it.bytesTx }
                                         .take(4)
                                 }
-                                val lockdownAllowedCount = remember(appRules) {
-                                    appRules.count { it.bypassLockdown }
+                                val lockdownAllowedCount = remember(appRules, prefs) {
+                                    appRules.count { rule ->
+                                        val streamHold = prefs.streamHoldPreserveMediaOnKillSwitch && (
+                                            rule.streamHoldEnabled ||
+                                                rule.streamMediaOnlyMode ||
+                                                (prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe)
+                                            )
+                                        rule.bypassLockdown || streamHold
+                                    }
                                 }
                                 val blockedAppsCount = remember(appRules) {
                                     appRules.count { it.isAnyNetworkBlocked }
@@ -851,7 +858,17 @@ fun NetFvpSuperAppRoot(
                                     onSetBlockCleartextHttpPerApp = { pkg, enabled -> viewModel.setBlockCleartextHttpPerApp(pkg, enabled) },
                                     onSetBlockQuicPerApp = { pkg, enabled -> viewModel.setBlockQuicPerApp(pkg, enabled) },
                                     onOpenWriteSettings = { pkg -> viewModel.openAppWriteSettings(pkg) },
-                                    onOpenOverlaySettings = { pkg -> viewModel.openAppOsPermissions(pkg, true) }
+                                    onOpenOverlaySettings = { pkg -> viewModel.openAppOsPermissions(pkg, true) },
+                                    onSetRouteThroughVpn = { pkg, routeVpn -> viewModel.setRouteThroughVpn(pkg, routeVpn) },
+                                    onSetPerAppKillSwitch = { pkg, enabled -> viewModel.setPerAppKillSwitch(pkg, enabled) },
+                                    onSetVpnOnlySelectedAppsMode = { enabled -> viewModel.setVpnOnlySelectedAppsMode(enabled) },
+                                    onSetPerAppKillSwitchForAll = { enabled -> viewModel.setPerAppKillSwitchForAll(enabled) },
+                                    onSetBlockTelemetryFingerprinting = { pkg, enabled -> viewModel.setBlockTelemetryFingerprinting(pkg, enabled) },
+                                    onSetBlockAutoUpdateEndpoints = { pkg, enabled -> viewModel.setBlockAutoUpdateEndpoints(pkg, enabled) },
+                                    onSetBlockWebRtcStunTurn = { pkg, enabled -> viewModel.setBlockWebRtcStunTurn(pkg, enabled) },
+                                    onSetBlockSmtpMailRelay = { pkg, enabled -> viewModel.setBlockSmtpMailRelay(pkg, enabled) },
+                                    onSetBlockRemoteDesktopP2p = { pkg, enabled -> viewModel.setBlockRemoteDesktopP2p(pkg, enabled) },
+                                    onSetBlockCloudStorageExfil = { pkg, enabled -> viewModel.setBlockCloudStorageExfil(pkg, enabled) }
                                 )
                             }
 
@@ -888,7 +905,8 @@ fun NetFvpSuperAppRoot(
                                     onBlockDiscoveredGlobal = { viewModel.blockDiscoveredGlobally(it) },
                                     onTrustDiscovered = { viewModel.trustDiscoveredItem(it) },
                                     onClearDiscovered = { viewModel.clearDiscoveredTrackers() },
-                                    onScanModifications = { viewModel.runModificationDiscoveryScan() }
+                                    onScanModifications = { viewModel.runModificationDiscoveryScan() },
+                                    onSealAllNew = { viewModel.sealAllPendingSinkholes() }
                                 )
                             }
 

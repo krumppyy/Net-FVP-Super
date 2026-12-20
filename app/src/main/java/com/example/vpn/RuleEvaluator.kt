@@ -113,6 +113,7 @@ class RuleEvaluator {
 
         // 3. Scheduled Night Lockdown (blocks background & screen-off unless whitelisted or livestream-safe)
         if (!isStreamSafe &&
+            !isStreamHoldActive &&
             isNightScheduleActive(prefs, hourOfDay) &&
             !rule.bypassLockdown &&
             execState != AppExecutionState.FOREGROUND
@@ -121,18 +122,26 @@ class RuleEvaluator {
         }
 
         // 4. Posture Zero-Trust for unconfigured apps
-        if (prefs.posture == FirewallPosture.ZERO_TRUST && !rule.isCustomConfigured) {
+        // Never blindly block Stream-Hold/Livestream apps or essential Android networking stacks!
+        if (prefs.posture == FirewallPosture.ZERO_TRUST &&
+            !rule.isCustomConfigured &&
+            !isStreamHoldActive &&
+            !isStreamSafe &&
+            !rule.bypassLockdown &&
+            !isEssentialSystemNetPackage(rule.packageName)
+        ) {
             return true to "Zero-Trust default block"
         }
 
-        // 5. App Execution State (Screen-Off / Background / Foreground; Livestream-Safe keeps PiP/audio alive)
-        if (execState == AppExecutionState.SCREEN_OFF && !rule.allowScreenOff && !isStreamSafe) {
+        // 5. App Execution State (Screen-Off / Background / Foreground; Livestream-Safe/Hold keeps PiP/audio alive)
+        val keepStreamAlive = isStreamSafe || isStreamHoldActive
+        if (execState == AppExecutionState.SCREEN_OFF && !rule.allowScreenOff && !keepStreamAlive) {
             return true to "Blocked while Screen-Off"
         }
-        if (execState == AppExecutionState.BACKGROUND && !rule.allowBackground && !isStreamSafe) {
+        if (execState == AppExecutionState.BACKGROUND && !rule.allowBackground && !keepStreamAlive) {
             return true to "Blocked in Background"
         }
-        if (execState == AppExecutionState.FOREGROUND && !rule.allowForeground) {
+        if (execState == AppExecutionState.FOREGROUND && !rule.allowForeground && !isStreamHoldActive) {
             return true to "Blocked in Foreground"
         }
 
@@ -197,7 +206,8 @@ class RuleEvaluator {
         nowMs: Long = System.currentTimeMillis(),
         hourOfDay: Int = currentHour(),
         isInbound: Boolean = false,
-        selfPackage: String = ""
+        selfPackage: String = "",
+        isVpnTunnelActive: Boolean = true
     ): EvaluationResult {
         val pkgName = rule?.packageName ?: "uid.$uid"
         val isSelfApp = selfPackage.isNotBlank() && pkgName == selfPackage
@@ -213,8 +223,38 @@ class RuleEvaluator {
             rule?.bypassLockdown == true &&
             rule.lockdownEssentialOnly
 
+        // -1. Independent Per-App VPN Kill Switch (enforced WITH or WITHOUT global Kill Switch!)
+        if (rule?.perAppKillSwitch == true && !isSelfApp) {
+            if (!isVpnTunnelActive) {
+                return EvaluationResult(
+                    decision = PacketDecision.VPN_KILLSWITCH_BLOCKED,
+                    reason = "Per-app VPN Kill Switch locked (${rule.appName} blocked because VPN is inactive)",
+                    executionState = execState,
+                    threatCategory = "VPN_KILLSWITCH_BLOCKED"
+                )
+            }
+            val effectiveKillHost = inspectedDomain.ifBlank { reversePtrHost }
+            val isDnsLike = packet.destPort == 53 || packet.dnsQueryDomain.isNotBlank()
+            if (isOtherVpnEndpoint(effectiveKillHost, packet.destPort)) {
+                return EvaluationResult(
+                    decision = PacketDecision.OTHER_VPN_BLOCKED,
+                    reason = "Per-app Kill Switch blocked competing VPN tunnel (${effectiveKillHost.ifBlank { "port ${packet.destPort}" }})",
+                    executionState = execState,
+                    threatCategory = "OTHER_VPN_BLOCKED"
+                )
+            }
+            if (!isDnsLike && packet.protocolNumber == 6 && packet.destPort == 80 && !(net.isCaptivePortal && prefs.captivePortalBypass)) {
+                return EvaluationResult(
+                    decision = PacketDecision.VPN_KILLSWITCH_BLOCKED,
+                    reason = "Per-app Kill Switch blocked unencrypted HTTP leak",
+                    executionState = execState,
+                    threatCategory = "VPN_KILLSWITCH_BLOCKED"
+                )
+            }
+        }
+
         // 0. Per-app Incoming / Outgoing Data Share Direction Block
-        if (rule != null && rule.applyRules) {
+        if (rule != null && (rule.applyRules || rule.perAppKillSwitch)) {
             if (!isInbound && rule.blockOutgoingData) {
                 return EvaluationResult(
                     decision = PacketDecision.DIRECTION_BLOCKED,
@@ -328,6 +368,7 @@ class RuleEvaluator {
         }
         if (rule?.blockQuicPerApp == true &&
             !isStreamSafe &&
+            !isStreamHoldActive &&
             packet.protocolNumber == 17 &&
             packet.destPort == 443
         ) {
@@ -336,6 +377,56 @@ class RuleEvaluator {
                 reason = "Per-app QUIC/HTTP3 (UDP 443) blocked",
                 executionState = execState,
                 threatCategory = "QUIC_BYPASS"
+            )
+        }
+
+        // 0i. v11 Additional User-Assignable Per-App Security Features
+        if (rule?.blockTelemetryFingerprinting == true && !isSelfApp && isFingerprintingOrReplayHost(effectiveHost)) {
+            return EvaluationResult(
+                decision = PacketDecision.FINGERPRINT_BLOCKED,
+                reason = "Anti-fingerprinting/replay SDK blocked ($effectiveHost)",
+                executionState = execState,
+                threatCategory = "FINGERPRINT_BLOCKED"
+            )
+        }
+        if (rule?.blockAutoUpdateEndpoints == true && !isSelfApp && isAutoUpdateHost(effectiveHost)) {
+            return EvaluationResult(
+                decision = PacketDecision.AUTO_UPDATE_BLOCKED,
+                reason = "Silent auto-update / OTA endpoint blocked ($effectiveHost)",
+                executionState = execState,
+                threatCategory = "AUTO_UPDATE_BLOCKED"
+            )
+        }
+        if (rule?.blockWebRtcStunTurn == true && !isSelfApp && !isStreamSafe && !isStreamHoldActive && isWebRtcStunTurnEndpoint(effectiveHost, packet.destPort)) {
+            return EvaluationResult(
+                decision = PacketDecision.WEBRTC_BLOCKED,
+                reason = "WebRTC / STUN / TURN blocked (${effectiveHost.ifBlank { "port ${packet.destPort}" }})",
+                executionState = execState,
+                threatCategory = "WEBRTC_BLOCKED"
+            )
+        }
+        if (rule?.blockSmtpMailRelay == true && !isSelfApp && packet.destPort in SMTP_RELAY_PORTS) {
+            return EvaluationResult(
+                decision = PacketDecision.SMTP_BLOCKED,
+                reason = "SMTP mail relay exfiltration blocked (port ${packet.destPort})",
+                executionState = execState,
+                threatCategory = "SMTP_BLOCKED"
+            )
+        }
+        if (rule?.blockRemoteDesktopP2p == true && !isSelfApp && isRemoteDesktopOrP2pEndpoint(effectiveHost, packet.destPort)) {
+            return EvaluationResult(
+                decision = PacketDecision.REMOTE_P2P_BLOCKED,
+                reason = "Remote-access / P2P / file-share blocked (${effectiveHost.ifBlank { "port ${packet.destPort}" }})",
+                executionState = execState,
+                threatCategory = "REMOTE_P2P_BLOCKED"
+            )
+        }
+        if (rule?.blockCloudStorageExfil == true && !isSelfApp && isCloudExfilDropHost(effectiveHost)) {
+            return EvaluationResult(
+                decision = PacketDecision.CLOUD_EXFIL_BLOCKED,
+                reason = "Cloud-drive / paste / bot exfil blocked ($effectiveHost)",
+                executionState = execState,
+                threatCategory = "CLOUD_EXFIL_BLOCKED"
             )
         }
 
@@ -630,17 +721,18 @@ class RuleEvaluator {
             }
         }
 
-        // 3. DDoS Flood & Port-Scan Intrusion Shield (Livestream Anti-Cut uses high burst ceiling to prevent stream freezes!)
+        // 3. DDoS Flood & Port-Scan Intrusion Shield (Livestream Anti-Cut / Stream-Hold uses high burst ceiling to prevent stream freezes!)
+        val streamBurstExempt = isStreamSafe || isStreamHoldActive
         if (prefs.ddosProtectionEnabled || prefs.portScanDetectionEnabled) {
-            val effectivePpsLimit = if (isStreamSafe) {
+            val effectivePpsLimit = if (streamBurstExempt) {
                 maxOf(prefs.ddosPpsThreshold * 10, 3200)
             } else {
                 prefs.ddosPpsThreshold
             }
-            val effectivePortScanLimit = if (isStreamSafe) 32 else 18
+            val effectivePortScanLimit = if (streamBurstExempt) 48 else 18
             val window = rateTrackers.getOrPut(uid) { RateWindow(windowStartMs = nowMs) }
             synchronized(window) {
-                if (!isStreamSafe && nowMs < window.quarantineUntilMs) {
+                if (!streamBurstExempt && nowMs < window.quarantineUntilMs) {
                     return EvaluationResult(
                         decision = PacketDecision.RATE_LIMITED,
                         reason = "Host/UID quarantined for DDoS burst",
@@ -741,8 +833,8 @@ class RuleEvaluator {
                 targetMatches(inspectedDomain.ifBlank { reversePtrHost }, packet.destIp, entry.domain)
         }
 
-        // 4b. QUIC / HTTP3 / DoH3 Anti-Bypass Guard (Livestream-Safe keeps low-latency UDP 443 media flowing!)
-        if (prefs.blockQuicUdp443 && !isStreamSafe && !explicitEndpointAllow && packet.protocolNumber == 17 && packet.destPort == 443) {
+        // 4b. QUIC / HTTP3 / DoH3 Anti-Bypass Guard (Livestream-Safe/Hold keeps low-latency UDP 443 media flowing!)
+        if (prefs.blockQuicUdp443 && !isStreamSafe && !isStreamHoldActive && !explicitEndpointAllow && packet.protocolNumber == 17 && packet.destPort == 443) {
             return EvaluationResult(
                 decision = PacketDecision.PORT_HARDENING_BLOCKED,
                 reason = "QUIC/HTTP3 (UDP 443) blocked to prevent firewall/SNI bypass",
@@ -1220,14 +1312,42 @@ class RuleEvaluator {
             "analytics.bigo.tv",
             "ad.bigo.tv",
             "data.bigo.sg",
+            "log.papaya.live",
+            "report.papaya.live",
+            "analytics.papaya.live",
+            "log.mangolive.tv",
+            "report.mangolive.tv",
+            "analytics.mangolive.tv",
+            "log.mango.live",
+            "report.mango.live",
+            "log.happs.tv",
+            "log.tango.me",
+            "log.chamet.com",
+            "log.poppo.live",
+            "log.micous.com",
+            "log.upliveapp.com",
             "log-api.zego.im",
-            "weblogger.zego.im"
+            "weblogger.zego.im",
+            "log-api.rongcloud.net",
+            "log.netease.im"
         )
 
         val PUSH_SIGNALING_PORTS = setOf(1883, 8883, 5228, 5229, 5230)
 
         val PUSH_CONTROL_DOMAINS = setOf(
             "push.bigo.tv",
+            "push.papaya.live",
+            "push.mangolive.tv",
+            "push.mango.live",
+            "push.happs.tv",
+            "push.tango.me",
+            "push.chamet.com",
+            "push.poppo.live",
+            "push.micous.com",
+            "push.upliveapp.com",
+            "push.nimo.tv",
+            "push.nonolive.com",
+            "push.liveme.com",
             "fcm.googleapis.com",
             "firebaseinstallations.googleapis.com",
             "mtalk.google.com",
@@ -1259,9 +1379,7 @@ class RuleEvaluator {
             "ws.batch.com",
             "sockjs.pusher.com",
             "realtime.ably.io",
-            "ps.pndsn.com",
-            "push.papaya.live",
-            "push.happs.tv"
+            "ps.pndsn.com"
         )
 
         val IN_APP_PROMPT_DOMAINS = setOf(
@@ -1270,6 +1388,16 @@ class RuleEvaluator {
             "popup.bigo.tv",
             "notice.bigo.tv",
             "event.bigo.tv",
+            "popup.papaya.live",
+            "notice.papaya.live",
+            "popup.mangolive.tv",
+            "notice.mangolive.tv",
+            "popup.mango.live",
+            "notice.mango.live",
+            "popup.happs.tv",
+            "popup.tango.me",
+            "popup.chamet.com",
+            "popup.poppo.live",
             "inapp.braze.com",
             "inapp.clevertap.com",
             "inapp.moengage.com",
@@ -1286,8 +1414,34 @@ class RuleEvaluator {
         val LIVESTREAM_MEDIA_HOST_HINTS = listOf(
             "sd-rtn.com", "agora.io", "rtnsvc.com", "rtesvc.com",
             "trtc.tencent-cloud.com", "rtc-web.com", "rtc-web.io",
-            "bigo.tv", "bigolive", "papaya", "happs", "zego.im", "zegocloud.com"
+            "bigo.tv", "bigolive", "papaya", "mangolive", "mango.live", "happs",
+            "tango.me", "chamet", "poppo", "micous", "uplive", "nimo.tv",
+            "nonolive", "liveme", "likee", "sugarlive", "dreamlive", "kittylive",
+            "hot51", "honeylive", "memelive", "zego.im", "zegocloud.com",
+            "live-cdn", "hls.", "flv.", "rtmp.", "webrtc.", "ttvnw.net", "kick.com"
         )
+
+        val ESSENTIAL_SYSTEM_NET_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.networkstack",
+            "com.google.android.networkstack",
+            "com.android.networkstack.tethering",
+            "com.android.captiveportallogin",
+            "com.google.android.captiveportallogin",
+            "com.android.providers.settings",
+            "com.android.server.telecom",
+            "com.android.phone",
+            "com.android.webview",
+            "com.google.android.webview"
+        )
+
+        fun isEssentialSystemNetPackage(packageName: String): Boolean {
+            val pkg = packageName.lowercase()
+            return pkg in ESSENTIAL_SYSTEM_NET_PACKAGES ||
+                pkg.endsWith(".networkstack") ||
+                pkg.endsWith(".captiveportallogin")
+        }
 
         fun isIpSharingHostOrPort(domain: String, protocolNumber: Int, destPort: Int): Boolean {
             if (protocolNumber == 17 && destPort in STUN_WEBRTC_PORTS) return true
@@ -1381,18 +1535,24 @@ class RuleEvaluator {
         fun isStreamPinLockHost(domain: String): Boolean {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
-            return d.contains("pinlock") || d.contains("roomlock") || d.contains("room-lock") ||
-                d.contains("lockroom") || d.contains("passcode.") || d.contains("verify-pin") ||
-                d.contains("pwd-check") || d.startsWith("lock.")
+            return d.contains("pinlock") || d.contains("pin-lock") || d.contains("roomlock") ||
+                d.contains("room-lock") || d.contains("lockroom") || d.contains("lock-room") ||
+                d.contains("passcode.") || d.contains("verify-pin") || d.contains("verifypin") ||
+                d.contains("room-pwd") || d.contains("roompwd") || d.contains("pwd-check") ||
+                d.contains("password-lock") || d.contains("auth-room") || d.startsWith("lock.")
         }
 
         fun isStreamCutSignalHost(domain: String): Boolean {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
-            return d.contains("kick.") || d.contains("force-close") || d.contains("forceclose") ||
-                d.contains("room-close") || d.contains("roomclose") || d.contains("stream-cut") ||
-                d.contains("disconnect-ctrl") || d.contains("logout-push") || d.startsWith("kick-") ||
-                d.startsWith("ctrl-close")
+            return d.contains("kick.") || d.contains("kickout") || d.contains("kick-out") ||
+                d.contains("force-close") || d.contains("forceclose") ||
+                d.contains("room-close") || d.contains("roomclose") || d.contains("close-room") ||
+                d.contains("stream-cut") || d.contains("streamcut") || d.contains("live-end") ||
+                d.contains("host-logout") || d.contains("force-logout") ||
+                d.contains("disconnect-ctrl") || d.contains("logout-push") ||
+                d.contains("ban-room") || d.contains("room-ban") ||
+                d.startsWith("kick-") || d.startsWith("ctrl-close")
         }
 
         val OTHER_VPN_PORTS = setOf(500, 1080, 1081, 1194, 1701, 1723, 3128, 4500, 8118, 9050, 9051, 10808, 51820)
@@ -1460,6 +1620,68 @@ class RuleEvaluator {
         fun isShortProbePacket(packet: ParsedPacket): Boolean {
             if (packet.payloadLength in 1..96 && packet.destPort !in setOf(53, 853, 123)) return true
             return packet.isTcpSynOnly && packet.payloadLength == 0 && packet.destPort != 443 && packet.destPort != 80
+        }
+
+        private val FINGERPRINT_REPLAY_HINTS = listOf(
+            "amplitude.com", "mixpanel.com", "appsflyer.com", "branch.io", "adjust.com",
+            "fullstory.com", "hotjar.com", "kochava.com", "singular.net", "fpjs.io",
+            "fingerprintjs", "segment.io", "segment.com", "braze.com", "clevertap.com",
+            "moengage.com", "clarity.ms", "logrocket.com", "smartlook.com", "heap.io",
+            "heapanalytics.com", "onesignal.com", "sensor.data", "telemetry."
+        )
+
+        fun isFingerprintingOrReplayHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return FINGERPRINT_REPLAY_HINTS.any { d == it || d.endsWith(".$it") || d.contains(it) }
+        }
+
+        private val AUTO_UPDATE_HINTS = listOf(
+            "ota.", "update.", "updater.", "autoupdate", "app-update", "checkupdate",
+            "apk-update", "hotfix", "patch-cdn", "selfupdate", "upgrade-api", "updatecheck"
+        )
+
+        fun isAutoUpdateHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return AUTO_UPDATE_HINTS.any { d.startsWith(it) || d.contains(".$it") || d.contains(it) }
+        }
+
+        private val WEBRTC_STUN_TURN_PORTS = setOf(3478, 3479, 5349, 5350) + (19302..19309).toSet()
+
+        fun isWebRtcStunTurnEndpoint(domain: String, destPort: Int): Boolean {
+            if (destPort in WEBRTC_STUN_TURN_PORTS) return true
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return d.startsWith("stun.") || d.startsWith("turn.") || d.contains(".stun.") ||
+                d.contains(".turn.") || d.contains("stunprotocol") || d.contains("webrtc")
+        }
+
+        val SMTP_RELAY_PORTS = setOf(25, 465, 587, 2525)
+
+        private val REMOTE_P2P_PORTS = setOf(22, 23, 445, 3389, 5555, 5900, 5901, 5902) + (6881..6889).toSet()
+        private val REMOTE_P2P_HINTS = listOf(
+            "teamviewer", "anydesk", "rustdesk", "parsec.", "splashtop", "logmein",
+            "torrent", "tracker.opentrackr", "dht."
+        )
+
+        fun isRemoteDesktopOrP2pEndpoint(domain: String, destPort: Int): Boolean {
+            if (destPort in REMOTE_P2P_PORTS) return true
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return REMOTE_P2P_HINTS.any { d.contains(it) }
+        }
+
+        private val CLOUD_EXFIL_HINTS = listOf(
+            "api.telegram.org", "pastebin.com", "transfer.sh", "gofile.io", "anonfiles",
+            "file.io", "webhook.site", "requestbin", "ngrok.io", "ngrok-free.app",
+            "trycloudflare.com", "discord.com", "discordapp.com", "mega.nz", "paste.ee"
+        )
+
+        fun isCloudExfilDropHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return CLOUD_EXFIL_HINTS.any { d == it || d.endsWith(".$it") || d.contains(it) }
         }
     }
 }

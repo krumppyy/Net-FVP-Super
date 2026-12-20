@@ -171,6 +171,7 @@ class PreferencesRepository(private val context: Context) {
         val NO_LOG_GLOBAL_POLICY = booleanPreferencesKey("no_log_global_policy")
         val LAST_QUICK_SCAN_MS = longPreferencesKey("last_quick_scan_ms")
         val BLOCK_OTHER_VPNS_GLOBAL = booleanPreferencesKey("block_other_vpns_global")
+        val VPN_ONLY_SELECTED_APPS_MODE = booleanPreferencesKey("vpn_only_selected_apps_mode")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -313,7 +314,8 @@ class PreferencesRepository(private val context: Context) {
         blockLogSharingGlobal = prefs[Keys.BLOCK_LOG_SHARING_GLOBAL] ?: false,
         noLogGlobalPolicy = prefs[Keys.NO_LOG_GLOBAL_POLICY] ?: false,
         lastQuickScanMs = prefs[Keys.LAST_QUICK_SCAN_MS] ?: 0L,
-        blockOtherVpnsGlobal = prefs[Keys.BLOCK_OTHER_VPNS_GLOBAL] ?: false
+        blockOtherVpnsGlobal = prefs[Keys.BLOCK_OTHER_VPNS_GLOBAL] ?: false,
+        vpnOnlySelectedAppsMode = prefs[Keys.VPN_ONLY_SELECTED_APPS_MODE] ?: false
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -450,6 +452,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.NO_LOG_GLOBAL_POLICY] = updated.noLogGlobalPolicy
             prefs[Keys.LAST_QUICK_SCAN_MS] = updated.lastQuickScanMs
             prefs[Keys.BLOCK_OTHER_VPNS_GLOBAL] = updated.blockOtherVpnsGlobal
+            prefs[Keys.VPN_ONLY_SELECTED_APPS_MODE] = updated.vpnOnlySelectedAppsMode
         }
     }
 

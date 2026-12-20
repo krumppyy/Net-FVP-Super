@@ -338,7 +338,7 @@ fun ShieldDefenseScreen(
                             )
                             ShieldSwitchRow(
                                 title = "Livestream Anti-Cut Keep-Alive Guard",
-                                subtitle = "Prevents high-bitrate livestreams (Bigo, Papaya, Happs, YouTube, Twitch, Kick, TikTok, Discord) from cutting out under burst limits",
+                                subtitle = "Prevents high-bitrate livestreams (Papaya, Mango, Bigo, Happs, Tango, Chamet, Poppo, Mico, Uplive, Nimo, YouTube, Twitch, Kick, TikTok & custom live apps) from cutting out under burst limits",
                                 checked = prefs.livestreamAntiCutEnabled,
                                 onCheckedChange = { onUpdatePrefs { p -> p.copy(livestreamAntiCutEnabled = it) } }
                             )

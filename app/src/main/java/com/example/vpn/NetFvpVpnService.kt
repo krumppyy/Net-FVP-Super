@@ -526,7 +526,8 @@ class NetFvpVpnService : VpnService() {
 
         val blockedPackages = cachedRulesByPkg.values
             .filter { rule ->
-                ruleEvaluator.evaluateAppBlockedForCurrentNetwork(rule, prefs, net).first
+                rule.packageName != packageName &&
+                    ruleEvaluator.evaluateAppBlockedForCurrentNetwork(rule, prefs, net).first
             }
             .map { it.packageName }
 
@@ -534,7 +535,8 @@ class NetFvpVpnService : VpnService() {
             prefs.engineMode == EngineMode.SINKHOLE_FAST || prefs.isLockdownMode
 
         if (useStrictSinkholeRouting) {
-            // Hard Layer-3 blackhole strictly for blocked apps (zero latency for allowed apps)
+            // Hard Layer-3 blackhole strictly for genuinely blocked apps so allowed/bypass/stream-hold apps keep working.
+            // (Rootless DNS/blackhole TUN has no userspace TCP/UDP forwarder, so routing allowed apps to 0.0.0.0/0 would drop them!)
             if (blockedPackages.isEmpty()) {
                 // Keep VPN alive via local DNS route only; NEVER add 0.0.0.0/0 for our own package
                 builder.addDnsServer(LOCAL_DNS_IPV4)
@@ -558,9 +560,7 @@ class NetFvpVpnService : VpnService() {
                     }
                 }
                 for (pkg in blockedPackages) {
-                    if (pkg != packageName) {
-                        runCatching { builder.addAllowedApplication(pkg) }
-                    }
+                    runCatching { builder.addAllowedApplication(pkg) }
                 }
             }
         } else {
@@ -613,7 +613,6 @@ class NetFvpVpnService : VpnService() {
                     }
                 }
             }
-            runCatching { builder.addDisallowedApplication(packageName) }
             // Apply native HTTP proxy chaining on Android 10+ when HTTP_CONNECT proxy chaining is enabled
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 prefs.proxyChainEnabled &&
@@ -632,11 +631,32 @@ class NetFvpVpnService : VpnService() {
                     )
                 }
             }
-            // NetGuard-style Apply Rules OFF -> natively exclude app from TUN unless Lockdown or Isolation Box is active
-            if (!prefs.isLockdownMode) {
+            if (prefs.vpnOnlySelectedAppsMode) {
+                // Allowlist mode: ONLY apps with routeThroughVpn=true, perAppKillSwitch=true, or active Isolation Box use the VPN tunnel.
+                val selectedForVpn = cachedRulesByPkg.values.filter { rule ->
+                    rule.packageName != packageName && (
+                        rule.routeThroughVpn ||
+                            rule.perAppKillSwitch ||
+                            com.example.isolation.IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName)
+                        )
+                }
+                if (selectedForVpn.isNotEmpty()) {
+                    selectedForVpn.forEach { target ->
+                        runCatching { builder.addAllowedApplication(target.packageName) }
+                    }
+                } else {
+                    // Nothing selected: keep self out so tunnel stays idle without routing self
+                    runCatching { builder.addDisallowedApplication(packageName) }
+                }
+            } else {
+                runCatching { builder.addDisallowedApplication(packageName) }
+                // Split-tunnel bypass: exclude apps explicitly set Direct (!routeThroughVpn) OR Apply Rules OFF (unless Kill Switch or Isolation active)
                 cachedRulesByPkg.values
                     .filter { rule ->
-                        !rule.applyRules && !com.example.isolation.IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName)
+                        val isolated = com.example.isolation.IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName)
+                        !isolated && !rule.perAppKillSwitch && (
+                            !rule.routeThroughVpn || (!prefs.isLockdownMode && !rule.applyRules)
+                            )
                     }
                     .forEach { bypassed ->
                         runCatching { builder.addDisallowedApplication(bypassed.packageName) }
@@ -706,7 +726,8 @@ class NetFvpVpnService : VpnService() {
                 dnsBlocklist = cachedBlocklist,
                 reverseMappedDomain = forwardMappedDomain,
                 reversePtrHost = cachedPtrHost,
-                selfPackage = packageName
+                selfPackage = packageName,
+                isVpnTunnelActive = true
             )
 
             val isBlocked = eval.decision != PacketDecision.ALLOWED
@@ -892,14 +913,21 @@ class NetFvpVpnService : VpnService() {
                                         "RAW_IP_BLOCKED" -> "Direct Raw-IP Access Blocked"
                                         "CROSS_APP_BLOCKED" -> "Cross-App / Local IPC Blocked"
                                         "BLUR_OVERLAY_BLOCKED" -> "Blur / Scrim Overlay Trigger Blocked"
+                                        "VPN_KILLSWITCH_BLOCKED" -> "Per-App VPN Kill Switch Locked"
+                                        "FINGERPRINT_BLOCKED" -> "Anti-Fingerprinting / Replay SDK Blocked"
+                                        "AUTO_UPDATE_BLOCKED" -> "Silent Auto-Update / OTA Blocked"
+                                        "WEBRTC_BLOCKED" -> "WebRTC / STUN / TURN Leak Blocked"
+                                        "SMTP_BLOCKED" -> "SMTP Mail Relay Exfiltration Blocked"
+                                        "REMOTE_P2P_BLOCKED" -> "Remote-Access / P2P Port Blocked"
+                                        "CLOUD_EXFIL_BLOCKED" -> "Cloud-Drive / Bot Exfiltration Blocked"
                                         else -> "Firewall Threat Mitigated"
                                     },
                                     description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
                                     sourceInfo = pkgName,
                                     category = eval.threatCategory,
                                     severity = when (eval.threatCategory) {
-                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING", "KEYLOGGER_BLOCKED", "OTHER_VPN_BLOCKED" -> ThreatSeverity.CRITICAL.name
-                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK", "STREAM_PIN_LOCK_BLOCKED", "STREAM_SERVER_CUT_BLOCKED", "RAW_IP_BLOCKED", "BLUR_OVERLAY_BLOCKED", "CROSS_APP_BLOCKED" -> ThreatSeverity.HIGH.name
+                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING", "KEYLOGGER_BLOCKED", "OTHER_VPN_BLOCKED", "VPN_KILLSWITCH_BLOCKED", "CLOUD_EXFIL_BLOCKED", "REMOTE_P2P_BLOCKED" -> ThreatSeverity.CRITICAL.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK", "STREAM_PIN_LOCK_BLOCKED", "STREAM_SERVER_CUT_BLOCKED", "RAW_IP_BLOCKED", "BLUR_OVERLAY_BLOCKED", "CROSS_APP_BLOCKED", "WEBRTC_BLOCKED", "SMTP_BLOCKED" -> ThreatSeverity.HIGH.name
                                         else -> ThreatSeverity.MEDIUM.name
                                     },
                                     actionTaken = eval.decision.label

@@ -200,6 +200,10 @@ class FirewallRepository(
                     allowLanNearby = !prefs.blockNearbyLanGlobal,
                     bypassLockdown = false,
                     isLivestreamSafe = detectedStream,
+                    streamHoldEnabled = detectedStream && prefs.streamHoldPreserveMediaOnKillSwitch,
+                    streamDisablePinLockTrigger = detectedStream,
+                    streamBlockServerCutSignals = detectedStream,
+                    streamBlockOverlayEnabled = detectedStream,
                     isPaymentApp = detectedPayment,
                     isCustomConfigured = false,
                     bytesRx = rx,
@@ -208,13 +212,16 @@ class FirewallRepository(
             } else {
                 val autoTagPay = !existing.isCustomConfigured && !existing.isPaymentApp && detectedPayment
                 val autoTagStream = !existing.isCustomConfigured && !existing.isLivestreamSafe && detectedStream
+                val autoArmStreamHold = !existing.isCustomConfigured && (existing.isLivestreamSafe || autoTagStream) &&
+                    !existing.streamHoldEnabled && prefs.streamHoldPreserveMediaOnKillSwitch
                 val changed = existing.uid != appInfo.uid ||
                     existing.bytesRx != rx ||
                     existing.bytesTx != tx ||
                     existing.hasNearbyPermissions != hasNearby ||
                     existing.hasInternetPermission != hasInternet ||
                     autoTagPay ||
-                    autoTagStream
+                    autoTagStream ||
+                    autoArmStreamHold
                 if (changed) {
                     existing.copy(
                         uid = appInfo.uid,
@@ -222,6 +229,10 @@ class FirewallRepository(
                         hasNearbyPermissions = hasNearby,
                         isPaymentApp = existing.isPaymentApp || autoTagPay,
                         isLivestreamSafe = existing.isLivestreamSafe || autoTagStream,
+                        streamHoldEnabled = existing.streamHoldEnabled || autoArmStreamHold,
+                        streamDisablePinLockTrigger = existing.streamDisablePinLockTrigger || autoTagStream || autoArmStreamHold,
+                        streamBlockServerCutSignals = existing.streamBlockServerCutSignals || autoTagStream || autoArmStreamHold,
+                        streamBlockOverlayEnabled = existing.streamBlockOverlayEnabled || autoTagStream || autoArmStreamHold,
                         bytesRx = rx,
                         bytesTx = tx
                     ).also { rulesToUpsert.add(it) }
@@ -567,8 +578,30 @@ class FirewallRepository(
     }
 
     suspend fun enableStreamHoldForAllLivestreamApps(): Int = withContext(Dispatchers.IO) {
-        val targets = appRuleDao.getAllRulesSnapshot().filter { it.isLivestreamSafe && !it.streamHoldEnabled }
-        targets.forEach { appRuleDao.setStreamHold(it.packageName, true) }
+        val allRules = appRuleDao.getAllRulesSnapshot()
+        val targets = allRules.filter { rule ->
+            val matchesStream = rule.isLivestreamSafe || isKnownLivestreamPackage(rule.packageName, rule.appName)
+            matchesStream && (
+                !rule.streamHoldEnabled ||
+                    !rule.streamDisablePinLockTrigger ||
+                    !rule.streamBlockServerCutSignals ||
+                    !rule.streamBlockOverlayEnabled
+                )
+        }
+        val now = System.currentTimeMillis()
+        targets.forEach { rule ->
+            appRuleDao.upsertRule(
+                rule.copy(
+                    isLivestreamSafe = true,
+                    streamHoldEnabled = true,
+                    streamDisablePinLockTrigger = true,
+                    streamBlockServerCutSignals = true,
+                    streamBlockOverlayEnabled = true,
+                    blockOverlayTriggers = true,
+                    lastUpdatedMs = now
+                )
+            )
+        }
         targets.size
     }
 
@@ -759,6 +792,56 @@ class FirewallRepository(
     suspend fun setBlockQuicPerApp(packageName: String, enabled: Boolean) =
         withContext(Dispatchers.IO) {
             appRuleDao.setBlockQuicPerApp(packageName, enabled)
+        }
+
+    suspend fun setRouteThroughVpn(packageName: String, routeVpn: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setRouteThroughVpn(packageName, routeVpn)
+        }
+
+    suspend fun setPerAppKillSwitch(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setPerAppKillSwitch(packageName, enabled)
+        }
+
+    suspend fun setRouteThroughVpnForAll(routeVpn: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setRouteThroughVpnForAll(routeVpn, context.packageName)
+        }
+
+    suspend fun setPerAppKillSwitchForAll(enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setPerAppKillSwitchForAll(enabled, context.packageName)
+        }
+
+    suspend fun setBlockTelemetryFingerprinting(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockTelemetryFingerprinting(packageName, enabled)
+        }
+
+    suspend fun setBlockAutoUpdateEndpoints(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockAutoUpdateEndpoints(packageName, enabled)
+        }
+
+    suspend fun setBlockWebRtcStunTurn(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockWebRtcStunTurn(packageName, enabled)
+        }
+
+    suspend fun setBlockSmtpMailRelay(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockSmtpMailRelay(packageName, enabled)
+        }
+
+    suspend fun setBlockRemoteDesktopP2p(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockRemoteDesktopP2p(packageName, enabled)
+        }
+
+    suspend fun setBlockCloudStorageExfil(packageName: String, enabled: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setBlockCloudStorageExfil(packageName, enabled)
         }
 
     suspend fun sealAllPendingSinkholes(items: List<DiscoveredTrackerEntity>): Int =
@@ -1185,12 +1268,15 @@ class FirewallRepository(
                     it.copy(
                         activeProfile = profile,
                         posture = FirewallPosture.ZERO_TRUST,
-                        engineMode = EngineMode.FULL_PCAP,
-                        isLockdownMode = false,
+                        engineMode = EngineMode.HYBRID_TUN,
                         dohEnabled = true,
                         ipv6LeakProtection = true,
+                        vpnStrictZeroLogMode = true,
+                        noLogGlobalPolicy = true,
+                        blockLogSharingGlobal = true,
                         blockBackgroundTrackersGlobal = true,
                         blockForegroundTrackersGlobal = true,
+                        autoBlockBgTrackersWithStrictMode = true,
                         blockNearbyLanGlobal = true,
                         blockMdns = true,
                         blockSsdpUpnp = true,
@@ -1204,14 +1290,28 @@ class FirewallRepository(
                         blockDohCanaryAndResolvers = true,
                         blockStunWebRtcLeaks = true,
                         blockCloudC2Abuse = true,
+                        blockHomographPhishingDns = true,
+                        blockIpSharingGlobal = true,
+                        blockLocationEndpointsGlobal = true,
+                        blockOverlaySignalingGlobal = true,
+                        antiTapjackingEnabled = true,
+                        antiKeyloggerEnabled = true,
+                        livestreamAntiCutEnabled = true,
+                        streamHoldPreserveMediaOnKillSwitch = true,
+                        streamBlockPushAndTelemetry = true,
+                        preventAutoDisconnect = true,
+                        autoReconnectOnRevoke = true,
+                        backgroundDiscoveryScanEnabled = true,
                         quarantineNewInstalledApps = true,
                         ddosProtectionEnabled = true,
-                        ddosPpsThreshold = 60,
+                        ddosPpsThreshold = 180,
                         portScanDetectionEnabled = true,
                         nightScheduleEnabled = true
                     )
                 }
-                appRuleDao.blockAllSystemApps()
+                // Intentionally do NOT call blockAllSystemApps() — killing core system networking breaks all apps!
+                // Also preserve user-configured permissions & rules; only arm Stream Hold on livestream apps.
+                enableStreamHoldForAllLivestreamApps()
             }
         }
     }
@@ -1989,11 +2089,16 @@ class FirewallRepository(
         )
 
         private val LIVESTREAM_HINTS = listOf(
-            "bigo", "sg.bigo.live", "papaya", "happs", "tango", "yalla", "chamet",
-            "poppo", "mico", "uplive", "nimo", "agora", "zego", "trtc",
+            "bigo", "sg.bigo.live", "bigolive", "papaya", "papayalive", "papaya.live",
+            "mango live", "mangolive", "mango.live", "com.mango", "tv.mango",
+            "happs", "tango", "yalla", "chamet", "poppo", "mico", "uplive", "nimo",
+            "likee", "nonolive", "liveme", "sugarlive", "dreamlive", "kittylive",
+            "hot51", "honeylive", "memelive", "starmaker", "smule", "clubhouse", "rave",
+            "agora", "zego", "trtc", "tencent.liteav", "rongcloud",
             "youtube", "twitch", "kick.com", "tv.twitch", "tiktok", "zhiliaoapp", "instagram",
             "hotstar", "jio", "sonyliv", "zee5", "vimeo", "livestream", "obs", "streamlabs",
-            "prism", "discord", "zoom", "teams", "meet", "vlc", "kodi", "plex", "spotify"
+            "prism", "discord", "zoom", "teams", "meet", "vlc", "kodi", "plex", "spotify",
+            ".live", " live"
         )
 
         private val NEARBY_PERMISSION_SET = setOf(

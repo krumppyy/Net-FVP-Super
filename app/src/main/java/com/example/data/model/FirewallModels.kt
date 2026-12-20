@@ -277,7 +277,14 @@ enum class PacketDecision(val label: String) {
     OTHER_VPN_BLOCKED("OTHER VPN"),
     RAW_IP_BLOCKED("RAW IP"),
     CROSS_APP_BLOCKED("IPC BLOCK"),
-    BLUR_OVERLAY_BLOCKED("BLUR/SCRIM")
+    BLUR_OVERLAY_BLOCKED("BLUR/SCRIM"),
+    VPN_KILLSWITCH_BLOCKED("VPN LOCK"),
+    FINGERPRINT_BLOCKED("ANTI-FP"),
+    AUTO_UPDATE_BLOCKED("NO UPDATE"),
+    WEBRTC_BLOCKED("WEBRTC BLK"),
+    SMTP_BLOCKED("SMTP BLK"),
+    REMOTE_P2P_BLOCKED("NO P2P/RDP"),
+    CLOUD_EXFIL_BLOCKED("NO EXFIL")
 }
 
 enum class EndpointAction(val label: String) {
@@ -502,7 +509,9 @@ data class FirewallPreferences(
     val noLogGlobalPolicy: Boolean = false,
     val lastQuickScanMs: Long = 0L,
     // v10: Global block for other VPN protocols/endpoints (always excludes Net FVP Super itself)
-    val blockOtherVpnsGlobal: Boolean = false
+    val blockOtherVpnsGlobal: Boolean = false,
+    // v11: Global split-tunnel routing mode (false = all apps except bypassed; true = ONLY selected apps through VPN)
+    val vpnOnlySelectedAppsMode: Boolean = false
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||
@@ -972,7 +981,12 @@ enum class AutoIntelligentMode(val label: String, val shortTag: String, val desc
     BANKING_SHIELD("Payment Guard", "PAY", "Hardens UPI/banking apps, blocks cleartext/QUIC/STUN/overlay & tapjack"),
     GAMING_LOW_LATENCY("Low Latency", "GAME", "High DDoS ceiling, blocks ads/log-sharing & background noise"),
     BATTERY_SAVER("Battery Saver", "ECO", "Seals background data, push & screen-off trackers across apps"),
-    ZERO_TRUST_MAX("Zero-Trust", "ZERO", "Lockdown kill-switch, sinkhole auto-seal, block log & data sharing")
+    ZERO_TRUST_MAX("Zero-Trust", "ZERO", "Lockdown kill-switch, sinkhole auto-seal, block log & data sharing"),
+    APEX_ZERO_TRUST_STREAM(
+        "Apex Zero-Trust",
+        "APEX",
+        "Zero-Trust + Zero-Log + Auto-Adapt + FG/BG tracker lock + Stream Hold + Anti-Disconnect + keeps your per-app permissions intact (Kill-Switch ON or OFF)"
+    )
 }
 
 data class KeyloggerRiskApp(
@@ -1004,7 +1018,14 @@ enum class AppAuditActionType {
     BLOCK_RAW_IP,
     BLOCK_BLUR_OVERLAY,
     BLOCK_PLAY_SERVICES,
-    BLOCK_OTHER_VPN
+    BLOCK_OTHER_VPN,
+    ENABLE_PER_APP_VPN_KILLSWITCH,
+    BLOCK_FINGERPRINTING,
+    BLOCK_AUTO_UPDATES,
+    BLOCK_WEBRTC_STUN,
+    BLOCK_SMTP_RELAY,
+    BLOCK_REMOTE_P2P,
+    BLOCK_CLOUD_EXFIL
 }
 
 data class AppAuditSuggestion(

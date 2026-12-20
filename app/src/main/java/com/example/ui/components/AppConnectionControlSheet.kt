@@ -167,7 +167,15 @@ fun AppFirewallInspectorSheet(
     onSetBlockCleartextHttpPerApp: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockQuicPerApp: (String, Boolean) -> Unit = { _, _ -> },
     onOpenWriteSettings: (String) -> Unit = {},
-    onOpenOverlaySettings: (String) -> Unit = {}
+    onOpenOverlaySettings: (String) -> Unit = {},
+    onSetRouteThroughVpn: (String, Boolean) -> Unit = { _, _ -> },
+    onSetPerAppKillSwitch: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockTelemetryFingerprinting: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockAutoUpdateEndpoints: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockWebRtcStunTurn: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockSmtpMailRelay: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockRemoteDesktopP2p: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tactical = LocalTacticalColors.current
@@ -844,7 +852,15 @@ fun AppFirewallInspectorSheet(
                     onSetBlockCleartextHttpPerApp = onSetBlockCleartextHttpPerApp,
                     onSetBlockQuicPerApp = onSetBlockQuicPerApp,
                     onOpenWriteSettings = { onOpenWriteSettings(rule.packageName) },
-                    onOpenOverlaySettings = { onOpenOverlaySettings(rule.packageName) }
+                    onOpenOverlaySettings = { onOpenOverlaySettings(rule.packageName) },
+                    onSetRouteThroughVpn = onSetRouteThroughVpn,
+                    onSetPerAppKillSwitch = onSetPerAppKillSwitch,
+                    onSetBlockTelemetryFingerprinting = onSetBlockTelemetryFingerprinting,
+                    onSetBlockAutoUpdateEndpoints = onSetBlockAutoUpdateEndpoints,
+                    onSetBlockWebRtcStunTurn = onSetBlockWebRtcStunTurn,
+                    onSetBlockSmtpMailRelay = onSetBlockSmtpMailRelay,
+                    onSetBlockRemoteDesktopP2p = onSetBlockRemoteDesktopP2p,
+                    onSetBlockCloudStorageExfil = onSetBlockCloudStorageExfil
                 )
             } else {
                 // TAB 2: PER-APP CONNECTIONS, SOLVED & REVERSE-RESOLVED DOMAINS, AND 1-TAP CONNECTION LOCKING

@@ -226,6 +226,36 @@ interface AppRuleDao {
 
     @Query("UPDATE app_rules SET blockQuicPerApp = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun setBlockQuicPerApp(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET routeThroughVpn = :routeVpn, perAppKillSwitch = CASE WHEN :routeVpn = 0 THEN 0 ELSE perAppKillSwitch END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setRouteThroughVpn(packageName: String, routeVpn: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET perAppKillSwitch = :enabled, routeThroughVpn = CASE WHEN :enabled = 1 THEN 1 ELSE routeThroughVpn END, applyRules = CASE WHEN :enabled = 1 THEN 1 ELSE applyRules END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setPerAppKillSwitch(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET routeThroughVpn = :routeVpn, perAppKillSwitch = CASE WHEN :routeVpn = 0 THEN 0 ELSE perAppKillSwitch END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName != :selfPackage")
+    suspend fun setRouteThroughVpnForAll(routeVpn: Boolean, selfPackage: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET perAppKillSwitch = :enabled, routeThroughVpn = CASE WHEN :enabled = 1 THEN 1 ELSE routeThroughVpn END, applyRules = CASE WHEN :enabled = 1 THEN 1 ELSE applyRules END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName != :selfPackage")
+    suspend fun setPerAppKillSwitchForAll(enabled: Boolean, selfPackage: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockTelemetryFingerprinting = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockTelemetryFingerprinting(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockAutoUpdateEndpoints = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockAutoUpdateEndpoints(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockWebRtcStunTurn = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockWebRtcStunTurn(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockSmtpMailRelay = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockSmtpMailRelay(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockRemoteDesktopP2p = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockRemoteDesktopP2p(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockCloudStorageExfil = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setBlockCloudStorageExfil(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
 }
 
 @Dao

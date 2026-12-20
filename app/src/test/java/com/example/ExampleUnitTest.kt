@@ -2519,4 +2519,321 @@ class ExampleUnitTest {
         assertTrue(v10Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.BLOCK_PLAY_SERVICES })
         assertTrue(v10Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.BLOCK_OTHER_VPN })
     }
+
+    @Test
+    fun v11_perAppVpnRouting_killSwitch_and_extraSecurityGuards() {
+        val evaluator = RuleEvaluator()
+        val selfPkg = "com.aistudio.netfvpsuper.xkwmvr"
+        val targetPkg = "com.example.vaultapp"
+        val baseRule = AppRuleEntity(
+            packageName = targetPkg,
+            uid = 10995,
+            appName = "Vault App",
+            isSystemApp = false,
+            allowWifi = true,
+            allowForeground = true,
+            allowBackground = true,
+            routeThroughVpn = true,
+            perAppKillSwitch = false
+        )
+        val selfRule = baseRule.copy(packageName = selfPkg, uid = 10999, appName = "Net FVP Super")
+        val openPrefs = FirewallPreferences(
+            isLockdownMode = false,
+            adBlockerGlobalEnabled = false,
+            blockPlaintextHttp = false,
+            blockQuicUdp443 = false,
+            vpnOnlySelectedAppsMode = true
+        )
+        val wifiFgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = targetPkg
+        )
+        val httpsPkt = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "93.184.216.34",
+            sourcePort = 55000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 200, totalLength = 240,
+            tlsSniDomain = "api.vault.example.org"
+        )
+
+        // 1. Independent Per-App VPN Kill Switch works WITH global Kill Switch OFF
+        val ksRule = baseRule.copy(perAppKillSwitch = true, applyRules = false)
+        val ksAllowedWhenVpnUp = evaluator.evaluatePacket(
+            uid = 10995, rule = ksRule, packet = httpsPkt,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg, isVpnTunnelActive = true
+        )
+        assertEquals(PacketDecision.ALLOWED, ksAllowedWhenVpnUp.decision)
+
+        val ksBlockedWhenVpnDown = evaluator.evaluatePacket(
+            uid = 10995, rule = ksRule, packet = httpsPkt,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg, isVpnTunnelActive = false
+        )
+        assertEquals(PacketDecision.VPN_KILLSWITCH_BLOCKED, ksBlockedWhenVpnDown.decision)
+
+        // Kill Switch blocks plaintext HTTP leak even if global blockPlaintextHttp is OFF
+        val httpLeak = httpsPkt.copy(destPort = 80, tlsSniDomain = "plain.example.org")
+        val ksHttpBlocked = evaluator.evaluatePacket(
+            uid = 10995, rule = ksRule, packet = httpLeak,
+            prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg, isVpnTunnelActive = true
+        )
+        assertEquals(PacketDecision.VPN_KILLSWITCH_BLOCKED, ksHttpBlocked.decision)
+
+        // Kill Switch never locks Net FVP Super itself
+        val selfSafe = evaluator.evaluatePacket(
+            uid = 10999, rule = selfRule.copy(perAppKillSwitch = true), packet = httpsPkt,
+            prefs = openPrefs, net = wifiFgNet.copy(foregroundPackage = selfPkg),
+            endpoints = emptyList(), dnsBlocklist = emptyList(),
+            selfPackage = selfPkg, isVpnTunnelActive = false
+        )
+        assertTrue(selfSafe.decision != PacketDecision.VPN_KILLSWITCH_BLOCKED)
+
+        // 2. Anti-fingerprinting & session replay blocker
+        assertTrue(RuleEvaluator.isFingerprintingOrReplayHost("rs.fullstory.com"))
+        val fpPkt = httpsPkt.copy(tlsSniDomain = "api.amplitude.com")
+        assertEquals(
+            PacketDecision.FINGERPRINT_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10995, rule = baseRule.copy(blockTelemetryFingerprinting = true), packet = fpPkt,
+                prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+                selfPackage = selfPkg
+            ).decision
+        )
+
+        // 3. Silent auto-update / OTA blocker
+        assertTrue(RuleEvaluator.isAutoUpdateHost("ota.vendor.example.com"))
+        val otaPkt = httpsPkt.copy(tlsSniDomain = "app-update.example.com")
+        assertEquals(
+            PacketDecision.AUTO_UPDATE_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10995, rule = baseRule.copy(blockAutoUpdateEndpoints = true), packet = otaPkt,
+                prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+                selfPackage = selfPkg
+            ).decision
+        )
+
+        // 4. WebRTC / STUN / TURN per-app blocker
+        assertTrue(RuleEvaluator.isWebRtcStunTurnEndpoint("stun.l.google.com", 443))
+        val stunPkt = httpsPkt.copy(protocolNumber = 17, protocolName = "UDP", destPort = 3478, tlsSniDomain = "")
+        assertEquals(
+            PacketDecision.WEBRTC_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10995, rule = baseRule.copy(blockWebRtcStunTurn = true), packet = stunPkt,
+                prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+                selfPackage = selfPkg
+            ).decision
+        )
+
+        // 5. SMTP mail-relay exfiltration blocker
+        val smtpPkt = httpsPkt.copy(destPort = 587, tlsSniDomain = "smtp.evil.example")
+        assertEquals(
+            PacketDecision.SMTP_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10995, rule = baseRule.copy(blockSmtpMailRelay = true), packet = smtpPkt,
+                prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+                selfPackage = selfPkg
+            ).decision
+        )
+
+        // 6. Remote desktop / P2P / file-share blocker
+        assertTrue(RuleEvaluator.isRemoteDesktopOrP2pEndpoint("relay.anydesk.com", 443))
+        val rdpPkt = httpsPkt.copy(destPort = 3389, tlsSniDomain = "")
+        assertEquals(
+            PacketDecision.REMOTE_P2P_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10995, rule = baseRule.copy(blockRemoteDesktopP2p = true), packet = rdpPkt,
+                prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+                selfPackage = selfPkg
+            ).decision
+        )
+
+        // 7. Cloud-drive / bot / paste exfiltration blocker
+        assertTrue(RuleEvaluator.isCloudExfilDropHost("api.telegram.org"))
+        val exfilPkt = httpsPkt.copy(tlsSniDomain = "pastebin.com")
+        assertEquals(
+            PacketDecision.CLOUD_EXFIL_BLOCKED,
+            evaluator.evaluatePacket(
+                uid = 10995, rule = baseRule.copy(blockCloudStorageExfil = true), packet = exfilPkt,
+                prefs = openPrefs, net = wifiFgNet, endpoints = emptyList(), dnsBlocklist = emptyList(),
+                selfPackage = selfPkg
+            ).decision
+        )
+
+        // 8. Per-app audit surfaces new v11 tags & suggestions
+        val now = System.currentTimeMillis()
+        val v11Logs = listOf(
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = now - 3000, uid = 10995, packageName = targetPkg, appName = "Vault App",
+                transportLabel = "Wi-Fi", protocol = "TCP", sourceIp = "10.215.173.1",
+                destIp = "149.154.167.220", destPort = 443, resolvedDomain = "api.telegram.org",
+                decision = PacketDecision.ALLOWED.name, executionState = "FOREGROUND", bytesUp = 600L, isOnlineState = true
+            ),
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = now - 2000, uid = 10995, packageName = targetPkg, appName = "Vault App",
+                transportLabel = "Wi-Fi", protocol = "TCP", sourceIp = "10.215.173.1",
+                destIp = "198.51.100.5", destPort = 587, resolvedDomain = "smtp.evil.example",
+                decision = PacketDecision.ALLOWED.name, executionState = "BACKGROUND", bytesUp = 400L, isOnlineState = true
+            ),
+            com.example.data.local.ConnectionLogEntity(
+                timestampMs = now - 1000, uid = 10995, packageName = targetPkg, appName = "Vault App",
+                transportLabel = "Wi-Fi", protocol = "TCP", sourceIp = "10.215.173.1",
+                destIp = "203.0.113.10", destPort = 443, resolvedDomain = "api.amplitude.com",
+                decision = PacketDecision.ALLOWED.name, executionState = "FOREGROUND", bytesUp = 300L, isOnlineState = true
+            )
+        )
+        val v11Audit = com.example.vpn.AppAuditAndSecurityEngine.buildPerAppAudit(
+            rule = baseRule, logs = v11Logs, permProfile = null, endpoints = emptyList(), prefs = openPrefs
+        )
+        assertTrue(v11Audit.sharingTags.any { it.contains("Cloud / Bot") })
+        assertTrue(v11Audit.sharingTags.any { it.contains("SMTP") })
+        assertTrue(v11Audit.sharingTags.any { it.contains("Fingerprinting") })
+        assertTrue(v11Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.ENABLE_PER_APP_VPN_KILLSWITCH })
+        assertTrue(v11Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.BLOCK_CLOUD_EXFIL })
+        assertTrue(v11Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.BLOCK_SMTP_RELAY })
+        assertTrue(v11Audit.suggestions.any { it.actionType == com.example.data.model.AppAuditActionType.BLOCK_FINGERPRINTING })
+    }
+
+    @Test
+    fun v12_apexMode_killSwitchFix_allLivestreams_and_newFoundDiscovery() {
+        val evaluator = RuleEvaluator()
+        val baseOff = FirewallPreferences(isLockdownMode = false)
+        val apexOff = com.example.vpn.AppAuditAndSecurityEngine.applyIntelligentModePreset(
+            baseOff, com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM
+        )
+        // 1. Apex preserves Kill-Switch OFF AND ON while keeping full Zero-Trust + Zero-Log + FG/BG + Stream Hold + Anti-Disconnect
+        assertFalse(apexOff.isLockdownMode)
+        assertEquals(com.example.data.model.FirewallPosture.ZERO_TRUST, apexOff.posture)
+        assertTrue(apexOff.vpnStrictZeroLogMode)
+        assertTrue(apexOff.noLogGlobalPolicy)
+        assertTrue(apexOff.blockLogSharingGlobal)
+        assertTrue(apexOff.blockBackgroundTrackersGlobal)
+        assertTrue(apexOff.blockForegroundTrackersGlobal)
+        assertTrue(apexOff.preventAutoDisconnect)
+        assertTrue(apexOff.autoReconnectOnRevoke)
+        assertTrue(apexOff.livestreamAntiCutEnabled)
+        assertTrue(apexOff.streamHoldPreserveMediaOnKillSwitch)
+        assertTrue(apexOff.antiTapjackingEnabled)
+        assertTrue(apexOff.antiKeyloggerEnabled)
+        assertTrue(apexOff.backgroundDiscoveryScanEnabled)
+        assertFalse(apexOff.sinkholeAutoSealEnabled) // surfaces in Discovery > New Found
+        assertFalse(apexOff.blockQuicUdp443) // keeps low-latency video flowing
+        assertEquals(180, apexOff.ddosPpsThreshold)
+
+        val apexOn = com.example.vpn.AppAuditAndSecurityEngine.applyIntelligentModePreset(
+            baseOff.copy(isLockdownMode = true), com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM
+        )
+        assertTrue(apexOn.isLockdownMode)
+        assertEquals("APEX+LOCKDOWN", com.example.vpn.DiscoveryScannerEngine.currentModeLabel(apexOn))
+        assertEquals("APEX_ZERO_TRUST", com.example.vpn.DiscoveryScannerEngine.currentModeLabel(apexOff))
+
+        // 2. ALL livestream apps (Papaya, Mango, Bigo, Happs & unlisted custom live app) stay alive under ZERO_TRUST with Kill-Switch OFF and ON
+        val streamApps = listOf(
+            AppRuleEntity(
+                packageName = "com.papaya.live", uid = 11001, appName = "Papaya Live",
+                isSystemApp = false, isLivestreamSafe = true, streamHoldEnabled = true,
+                streamDisablePinLockTrigger = true, streamBlockServerCutSignals = true,
+                streamBlockOverlayEnabled = true, isCustomConfigured = false
+            ),
+            AppRuleEntity(
+                packageName = "com.mango.live", uid = 11002, appName = "Mango Live",
+                isSystemApp = false, isLivestreamSafe = true, streamHoldEnabled = true,
+                streamDisablePinLockTrigger = true, streamBlockServerCutSignals = true,
+                streamBlockOverlayEnabled = true, isCustomConfigured = false
+            ),
+            AppRuleEntity(
+                packageName = "sg.bigo.live", uid = 11003, appName = "Bigo Live",
+                isSystemApp = false, isLivestreamSafe = true, streamHoldEnabled = true,
+                streamDisablePinLockTrigger = true, streamBlockServerCutSignals = true,
+                streamBlockOverlayEnabled = true, isCustomConfigured = false
+            ),
+            AppRuleEntity(
+                packageName = "com.happs.live", uid = 11004, appName = "Happs Live",
+                isSystemApp = false, isLivestreamSafe = true, streamHoldEnabled = true,
+                streamDisablePinLockTrigger = true, streamBlockServerCutSignals = true,
+                streamBlockOverlayEnabled = true, isCustomConfigured = false
+            ),
+            AppRuleEntity(
+                packageName = "com.custom.myliveroom", uid = 11005, appName = "Custom Live Room",
+                isSystemApp = false, isLivestreamSafe = false, streamHoldEnabled = true,
+                streamDisablePinLockTrigger = true, streamBlockServerCutSignals = true,
+                streamBlockOverlayEnabled = true, isCustomConfigured = false
+            )
+        )
+
+        for (app in streamApps) {
+            val fgNet = ActiveNetworkState(transport = ActiveTransport.WIFI, isScreenOn = true, foregroundPackage = app.packageName)
+            assertFalse("${app.appName} blocked in Apex KS OFF", evaluator.evaluateAppBlockedForCurrentNetwork(app, apexOff, fgNet).first)
+            assertFalse("${app.appName} blocked in Apex KS ON", evaluator.evaluateAppBlockedForCurrentNetwork(app, apexOn, fgNet).first)
+
+            // Video UDP/QUIC 443 media stays ALLOWED
+            val mediaPkt = ParsedPacket(
+                ipVersion = 4, protocolNumber = 17, protocolName = "UDP",
+                sourceIp = "10.215.173.1", destIp = "203.0.113.44",
+                sourcePort = 51000, destPort = 443,
+                headerLength = 20, payloadOffset = 28, payloadLength = 1200, totalLength = 1228,
+                tlsSniDomain = "live-cdn.example.tv"
+            )
+            assertEquals(
+                PacketDecision.ALLOWED,
+                evaluator.evaluatePacket(app.uid, app, mediaPkt, apexOn, fgNet, emptyList(), emptyList()).decision
+            )
+
+            // Side-channel PIN-lock & server-cut & push overlay signals stay BLOCKED
+            val pinPkt = mediaPkt.copy(protocolNumber = 6, protocolName = "TCP", tlsSniDomain = "verify-pin.roomlock.example")
+            assertEquals(
+                PacketDecision.STREAM_CUT_BLOCKED,
+                evaluator.evaluatePacket(app.uid, app, pinPkt, apexOn, fgNet, emptyList(), emptyList()).decision
+            )
+            val cutPkt = mediaPkt.copy(protocolNumber = 6, protocolName = "TCP", tlsSniDomain = "kickout.stream-cut.example")
+            assertEquals(
+                PacketDecision.STREAM_CUT_BLOCKED,
+                evaluator.evaluatePacket(app.uid, app, cutPkt, apexOn, fgNet, emptyList(), emptyList()).decision
+            )
+            val pushPkt = mediaPkt.copy(protocolNumber = 6, protocolName = "TCP", tlsSniDomain = "popup.papaya.live")
+            assertEquals(
+                PacketDecision.PUSH_BLOCKED,
+                evaluator.evaluatePacket(app.uid, app, pushPkt, apexOn, fgNet, emptyList(), emptyList()).decision
+            )
+        }
+
+        // 3. Essential system networking stays exempt from ZERO_TRUST default block (Kill-Switch OFF)
+        val netStack = AppRuleEntity(
+            packageName = "com.android.networkstack", uid = 1073, appName = "NetworkStack",
+            isSystemApp = true, isCustomConfigured = false
+        )
+        val wifiNet = ActiveNetworkState(transport = ActiveTransport.WIFI, isScreenOn = true)
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(netStack, apexOff, wifiNet).first)
+
+        // Normal unconfigured non-stream app IS still blocked in ZERO_TRUST (Apex keeps Zero-Trust intact!)
+        val randomApp = AppRuleEntity(
+            packageName = "com.random.trackerapp", uid = 11099, appName = "Random App",
+            isSystemApp = false, isCustomConfigured = false
+        )
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(randomApp, apexOff, wifiNet).first)
+
+        // 4. Discovery classifies new trackers, PIN-lock/cut hosts, fingerprinting, cloud exfil & OTA updates
+        val fpHit = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            "com.papaya.live", "Papaya Live", "api.amplitude.com", "203.0.113.10", 6, 443, PacketDecision.ALLOWED, "APEX_ZERO_TRUST"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.TRACKER, fpHit?.category)
+
+        val exfilHit = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            "com.mango.live", "Mango Live", "webhook.site", "203.0.113.11", 6, 443, PacketDecision.ALLOWED, "APEX_ZERO_TRUST"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.SUSPICIOUS_PORT, exfilHit?.category)
+
+        val pinHit = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            "com.papaya.live", "Papaya Live", "room-lock.papaya.live", "203.0.113.12", 6, 443, PacketDecision.STREAM_CUT_BLOCKED, "APEX+LOCKDOWN"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.PUSH_CONTROL, pinHit?.category)
+        assertEquals("APEX+LOCKDOWN", pinHit?.modeSeen)
+
+        val otaHit = com.example.vpn.DiscoveryScannerEngine.classifyObservation(
+            "com.random.app", "Random App", "hotfix.example.com", "203.0.113.13", 6, 443, PacketDecision.ALLOWED, "APEX_ZERO_TRUST"
+        )
+        assertEquals(com.example.data.model.DiscoveryCategory.MODIFICATION, otaHit?.category)
+    }
 }

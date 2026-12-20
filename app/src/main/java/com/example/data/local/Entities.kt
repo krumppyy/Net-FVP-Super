@@ -83,6 +83,16 @@ data class AppRuleEntity(
     val blockOtherVpnAccess: Boolean = false,
     val blockCleartextHttpPerApp: Boolean = false,
     val blockQuicPerApp: Boolean = false,
+    // v11: Individual per-app VPN routing & independent per-app Kill Switch (works with or without global Kill Switch)
+    val routeThroughVpn: Boolean = true,
+    val perAppKillSwitch: Boolean = false,
+    // v11: Additional user-assignable per-app security features
+    val blockTelemetryFingerprinting: Boolean = false,
+    val blockAutoUpdateEndpoints: Boolean = false,
+    val blockWebRtcStunTurn: Boolean = false,
+    val blockSmtpMailRelay: Boolean = false,
+    val blockRemoteDesktopP2p: Boolean = false,
+    val blockCloudStorageExfil: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,

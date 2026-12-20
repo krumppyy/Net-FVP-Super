@@ -233,7 +233,17 @@ fun AppsFirewallScreen(
     onSetBlockCleartextHttpPerApp: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockQuicPerApp: (String, Boolean) -> Unit = { _, _ -> },
     onOpenWriteSettings: (String) -> Unit = {},
-    onOpenOverlaySettings: (String) -> Unit = {}
+    onOpenOverlaySettings: (String) -> Unit = {},
+    onSetRouteThroughVpn: (String, Boolean) -> Unit = { _, _ -> },
+    onSetPerAppKillSwitch: (String, Boolean) -> Unit = { _, _ -> },
+    onSetVpnOnlySelectedAppsMode: (Boolean) -> Unit = {},
+    onSetPerAppKillSwitchForAll: (Boolean) -> Unit = {},
+    onSetBlockTelemetryFingerprinting: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockAutoUpdateEndpoints: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockWebRtcStunTurn: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockSmtpMailRelay: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockRemoteDesktopP2p: (String, Boolean) -> Unit = { _, _ -> },
+    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val tactical = LocalTacticalColors.current
     val listState = rememberLazyListState()
@@ -522,6 +532,25 @@ fun AppsFirewallScreen(
                 lockedIcon = Icons.Filled.Lock,
                 testTag = "apps_one_tap_no_vpn_all",
                 onClick = { onSetBlockOtherVpnForAll(!prefs.blockOtherVpnsGlobal) }
+            )
+            GlobalSimQuickPill(
+                label = "VPN-ONLY",
+                locked = prefs.vpnOnlySelectedAppsMode,
+                openIcon = Icons.Filled.LockOpen,
+                lockedIcon = Icons.Filled.Lock,
+                testTag = "apps_one_tap_vpn_only_selected",
+                onClick = { onSetVpnOnlySelectedAppsMode(!prefs.vpnOnlySelectedAppsMode) }
+            )
+            val allKillSwitch = remember(rules) {
+                rules.isNotEmpty() && rules.filter { !it.isSystemApp }.all { it.perAppKillSwitch }
+            }
+            GlobalSimQuickPill(
+                label = "VPN-KS ALL",
+                locked = allKillSwitch,
+                openIcon = Icons.Filled.LockOpen,
+                lockedIcon = Icons.Filled.Lock,
+                testTag = "apps_one_tap_vpn_ks_all",
+                onClick = { onSetPerAppKillSwitchForAll(!allKillSwitch) }
             )
 
             AppFilterTab.entries.forEach { tab ->
@@ -1007,7 +1036,15 @@ fun AppsFirewallScreen(
             onSetBlockCleartextHttpPerApp = onSetBlockCleartextHttpPerApp,
             onSetBlockQuicPerApp = onSetBlockQuicPerApp,
             onOpenWriteSettings = onOpenWriteSettings,
-            onOpenOverlaySettings = onOpenOverlaySettings
+            onOpenOverlaySettings = onOpenOverlaySettings,
+            onSetRouteThroughVpn = onSetRouteThroughVpn,
+            onSetPerAppKillSwitch = onSetPerAppKillSwitch,
+            onSetBlockTelemetryFingerprinting = onSetBlockTelemetryFingerprinting,
+            onSetBlockAutoUpdateEndpoints = onSetBlockAutoUpdateEndpoints,
+            onSetBlockWebRtcStunTurn = onSetBlockWebRtcStunTurn,
+            onSetBlockSmtpMailRelay = onSetBlockSmtpMailRelay,
+            onSetBlockRemoteDesktopP2p = onSetBlockRemoteDesktopP2p,
+            onSetBlockCloudStorageExfil = onSetBlockCloudStorageExfil
         )
     }
 }
@@ -1651,6 +1688,8 @@ private fun DetailedAppMatrixCard(
                         }
                     }
                     val activeControlBadges = remember(
+                        rule.perAppKillSwitch,
+                        rule.routeThroughVpn,
                         rule.blockGooglePlayServices,
                         rule.blockOtherVpnAccess,
                         rule.blockShortConnections,
@@ -1658,9 +1697,17 @@ private fun DetailedAppMatrixCard(
                         rule.blockOtherAppAccess,
                         rule.blockDirectRawIp,
                         rule.blockBlurScreenOverlay,
-                        rule.blockAdsPerApp
+                        rule.blockAdsPerApp,
+                        rule.blockTelemetryFingerprinting,
+                        rule.blockAutoUpdateEndpoints,
+                        rule.blockWebRtcStunTurn,
+                        rule.blockSmtpMailRelay,
+                        rule.blockRemoteDesktopP2p,
+                        rule.blockCloudStorageExfil
                     ) {
                         buildList {
+                            if (rule.perAppKillSwitch) add("VPN-KS" to tactical.threat)
+                            else if (!rule.routeThroughVpn) add("DIRECT" to tactical.warning)
                             if (rule.blockGooglePlayServices) add("GMS" to tactical.trackerAccent)
                             if (rule.blockOtherVpnAccess) add("VPN-X" to tactical.threat)
                             if (rule.blockShortConnections) add("SHORT" to tactical.warning)
@@ -1669,6 +1716,12 @@ private fun DetailedAppMatrixCard(
                             if (rule.blockDirectRawIp) add("RAW" to tactical.warning)
                             if (rule.blockBlurScreenOverlay) add("BLUR" to tactical.cyanAccent)
                             if (rule.blockAdsPerApp) add("NO-AD" to tactical.safe)
+                            if (rule.blockTelemetryFingerprinting) add("ANTI-FP" to tactical.safe)
+                            if (rule.blockAutoUpdateEndpoints) add("NO-UPD" to tactical.warning)
+                            if (rule.blockWebRtcStunTurn) add("WRTC" to tactical.cyanAccent)
+                            if (rule.blockSmtpMailRelay) add("SMTP" to tactical.threat)
+                            if (rule.blockRemoteDesktopP2p) add("P2P" to tactical.threat)
+                            if (rule.blockCloudStorageExfil) add("EXFIL" to tactical.threat)
                         }
                     }
                     if (activeControlBadges.isNotEmpty()) {
