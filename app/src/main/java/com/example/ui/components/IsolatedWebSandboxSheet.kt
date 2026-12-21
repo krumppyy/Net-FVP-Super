@@ -107,10 +107,16 @@ private val SANDBOX_BLOCKED_HOST_FRAGMENTS = listOf(
     "stunprotocol.org"
 )
 
+private val SANDBOX_PRIVACY_HEADERS = mapOf(
+    "Referer" to "",
+    "DNT" to "1",
+    "Sec-GPC" to "1"
+)
+
 /**
  * Hardened multi-tab Isolated Private WebApp Sandbox.
  * Tabs persist in IsolationBoxRuntime even when you minimize the sheet or switch to other Android apps.
- * Only tapping "Shred" manually clears cookies, WebStorage, and sandbox cache.
+ * Only tapping "Clear Data" manually removes cookies, WebStorage, and sandbox cache.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -184,7 +190,7 @@ fun IsolatedWebSandboxDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "${isolationState.totalWebTrackersBlocked} ads/trackers stripped · 3rd-party cookies blocked",
+                                    "${isolationState.totalWebTrackersBlocked} trackers/downloads blocked · HTTPS · Anti-Fingerprint",
                                     style = MonoTelemetryStyle,
                                     color = tactical.safe,
                                     maxLines = 1,
@@ -210,11 +216,11 @@ fun IsolatedWebSandboxDialog(
                                     contentColor = tactical.threat
                                 ),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(36.dp).testTag("web_sandbox_shred_button")
+                                modifier = Modifier.height(48.dp).testTag("web_sandbox_shred_button")
                             ) {
                                 Icon(Icons.Filled.DeleteForever, null, Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Shred", style = MaterialTheme.typography.labelSmall)
+                                Text("Clear Data", style = MaterialTheme.typography.labelSmall)
                             }
                         }
 
@@ -245,10 +251,10 @@ fun IsolatedWebSandboxDialog(
                                             isBlockedSandboxHost(host, currentBlockedDomains) ||
                                             com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
                                             com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(normalized) != null
-                                        if (!blockedTarget) {
+                                        if (!blockedTarget && !IsolationBoxRuntime.isBlockedDownloadUrl(normalized)) {
                                             addressInput = normalized
                                             IsolationBoxRuntime.updateWebTabMeta(activeTab.id, normalized, normalized)
-                                            webViewRef?.loadUrl(normalized)
+                                            webViewRef?.loadUrl(normalized, SANDBOX_PRIVACY_HEADERS)
                                         } else {
                                             IsolationBoxRuntime.recordWebTrackerBlocked(activeTab.id)
                                         }
@@ -267,10 +273,10 @@ fun IsolatedWebSandboxDialog(
                                         isBlockedSandboxHost(host, currentBlockedDomains) ||
                                         com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
                                         com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(normalized) != null
-                                    if (!blockedTarget) {
+                                    if (!blockedTarget && !IsolationBoxRuntime.isBlockedDownloadUrl(normalized)) {
                                         addressInput = normalized
                                         IsolationBoxRuntime.updateWebTabMeta(activeTab.id, normalized, normalized)
-                                        webViewRef?.loadUrl(normalized)
+                                        webViewRef?.loadUrl(normalized, SANDBOX_PRIVACY_HEADERS)
                                     } else {
                                         IsolationBoxRuntime.recordWebTrackerBlocked(activeTab.id)
                                     }
@@ -379,14 +385,29 @@ fun IsolatedWebSandboxDialog(
                                     }
                                 }
 
+                                // Block risky executable/script downloads inside Isolated Web Sandbox
+                                setDownloadListener { url, _, _, _, _ ->
+                                    if (!url.isNullOrBlank() && IsolationBoxRuntime.isBlockedDownloadUrl(url)) {
+                                        IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                    } else {
+                                        // Deny silent file downloads inside isolated browser for safety
+                                        IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                    }
+                                }
+
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?
                                     ): Boolean {
                                         val uri = request?.url ?: return true
+                                        val raw = uri.toString()
+                                        if (IsolationBoxRuntime.isBlockedDownloadUrl(raw)) {
+                                            IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                            return true
+                                        }
                                         val scheme = uri.scheme?.lowercase().orEmpty()
-                                        if (scheme != "https" && (blockCleartextHttp || scheme != "http")) return true
+                                        if (scheme != "https" && scheme != "http") return true
                                         val host = uri.host?.lowercase().orEmpty()
                                         if (host.isNotBlank() && (
                                                 com.example.vpn.PacketInspector.isPrivateOrMetadataIp(host) ||
@@ -396,8 +417,24 @@ fun IsolatedWebSandboxDialog(
                                             IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
                                             return true
                                         }
-                                        val exploitSig = com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(uri.toString())
+                                        val exploitSig = com.example.vpn.PacketInspector.inspectUrlOrPayloadForExploit(raw)
                                         if (exploitSig != null) {
+                                            IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                            return true
+                                        }
+                                        // HTTPS-Only auto-upgrade + tracking query param stripper
+                                        val upgraded = if (blockCleartextHttp) {
+                                            IsolationBoxRuntime.upgradeHttpToHttps(raw)
+                                        } else raw
+                                        val cleaned = IsolationBoxRuntime.stripTrackingParams(upgraded)
+                                        if (cleaned != raw && request.isForMainFrame) {
+                                            if (cleaned.length < raw.length) {
+                                                IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
+                                            }
+                                            view?.loadUrl(cleaned, SANDBOX_PRIVACY_HEADERS)
+                                            return true
+                                        }
+                                        if (blockCleartextHttp && scheme == "http") {
                                             IsolationBoxRuntime.recordWebTrackerBlocked(currentActiveTab.id)
                                             return true
                                         }
@@ -439,16 +476,31 @@ fun IsolatedWebSandboxDialog(
                                         if (!url.isNullOrBlank()) {
                                             addressInput = url
                                         }
-                                        // Inject WebRTC ICE IP-leak & Geolocation API hard-shield before page scripts run
+                                        // Hard-shield: strict no-referrer meta, WebRTC IP-leak block, Geolocation block & anti-fingerprinting normalization
                                         view?.evaluateJavascript(
                                             """
                                             (function(){
                                               try {
+                                                var meta = document.querySelector('meta[name="referrer"]');
+                                                if (!meta && document.head) {
+                                                  meta = document.createElement('meta');
+                                                  meta.name = 'referrer';
+                                                  meta.content = 'no-referrer';
+                                                  document.head.appendChild(meta);
+                                                } else if (meta) {
+                                                  meta.content = 'no-referrer';
+                                                }
                                                 Object.defineProperty(window, 'RTCPeerConnection', {value: undefined, configurable: false});
                                                 Object.defineProperty(window, 'webkitRTCPeerConnection', {value: undefined, configurable: false});
-                                                if (navigator && navigator.geolocation) {
-                                                  navigator.geolocation.getCurrentPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); };
-                                                  navigator.geolocation.watchPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); return -1; };
+                                                if (navigator) {
+                                                  Object.defineProperty(navigator, 'hardwareConcurrency', {get: function(){ return 4; }, configurable: false});
+                                                  Object.defineProperty(navigator, 'deviceMemory', {get: function(){ return 4; }, configurable: false});
+                                                  Object.defineProperty(navigator, 'plugins', {get: function(){ return []; }, configurable: false});
+                                                  Object.defineProperty(navigator, 'getBattery', {value: undefined, configurable: false});
+                                                  if (navigator.geolocation) {
+                                                    navigator.geolocation.getCurrentPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); };
+                                                    navigator.geolocation.watchPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); return -1; };
+                                                  }
                                                 }
                                               } catch(e){}
                                             })();
@@ -468,7 +520,7 @@ fun IsolatedWebSandboxDialog(
                                         }
                                     }
                                 }
-                                loadUrl(currentActiveTab.url)
+                                loadUrl(currentActiveTab.url, SANDBOX_PRIVACY_HEADERS)
                                 webViewRef = this
                             }
                         },
@@ -477,7 +529,7 @@ fun IsolatedWebSandboxDialog(
                             if (lastLoadedTabId != activeTab.id) {
                                 lastLoadedTabId = activeTab.id
                                 addressInput = activeTab.url
-                                view.loadUrl(activeTab.url)
+                                view.loadUrl(activeTab.url, SANDBOX_PRIVACY_HEADERS)
                             }
                         },
                         onRelease = { view ->

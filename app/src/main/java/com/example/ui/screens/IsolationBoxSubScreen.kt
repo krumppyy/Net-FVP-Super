@@ -20,8 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Launch
 import androidx.compose.material.icons.filled.Lock
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -62,11 +65,12 @@ import com.example.isolation.IsolationSessionState
 import com.example.ui.components.TacticalSwitchRow
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
+import com.example.vpn.SecurityImpactGuard
 
 /**
- * Persistent App Isolation Box (Native App Sandbox + Isolated Private WebApp Sandbox).
- * Key differentiator: Stays continuously ARMED across app switches, Home presses, and multitasking —
- * NEVER turns off automatically until the user manually taps "Stop & Seal Isolation".
+ * Persistent App Isolation Box (Native App Sandbox + Isolated Private Web Browser).
+ * Stays ON across app switches, Home presses, and multitasking —
+ * only turns OFF when you manually tap "Turn OFF & Clear Data".
  */
 @Composable
 fun IsolationBoxSubScreen(
@@ -80,10 +84,11 @@ fun IsolationBoxSubScreen(
     onLaunchAppInBox: (String) -> Unit,
     onOpenWebSandbox: () -> Unit,
     onShredWebSandbox: () -> Unit,
-    onOpenLocationSettings: () -> Unit = {}
+    onOpenLocationSettings: () -> Unit = {},
+    onHardenIsolationBox: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
-    var boxMode by remember { mutableIntStateOf(0) } // 0 = Native App Sandbox, 1 = Isolated Web Sandbox
+    var boxMode by remember { mutableIntStateOf(0) } // 0 = Native App Sandbox, 1 = Private Web Browser
     var search by remember { mutableStateOf("") }
     var showOnlyInBox by remember { mutableStateOf(false) }
 
@@ -106,6 +111,34 @@ fun IsolationBoxSubScreen(
         )
     }
 
+    val advisorReport = remember(prefs, appRules) {
+        SecurityImpactGuard.evaluateIsolationAdvisor(prefs, appRules)
+    }
+
+    val policySha256 = remember(
+        prefs.isolatedPackages,
+        prefs.isolationBlockBgAndLan,
+        prefs.isolationStripAdsTrackers,
+        prefs.isolationBlockCleartextQuicStun,
+        prefs.isolationBlockIpAndLocation,
+        prefs.isolationAirGapOffline,
+        prefs.isolationForceProxy,
+        prefs.isolationWipeClipboardOnSwitch
+    ) {
+        IsolationBoxRuntime.computePolicyIntegritySha256(
+            isolatedPackages = prefs.isolatedPackages,
+            blockBgAndLan = prefs.isolationBlockBgAndLan,
+            stripAds = prefs.isolationStripAdsTrackers,
+            blockCleartextQuicStun = prefs.isolationBlockCleartextQuicStun,
+            blockIpLocation = prefs.isolationBlockIpAndLocation,
+            airGap = prefs.isolationAirGapOffline,
+            forceProxy = prefs.isolationForceProxy,
+            wipeClipboard = prefs.isolationWipeClipboardOnSwitch
+        )
+    }
+
+    val isBoxOn = isolationState.isRunning || (prefs.isolationSessionActive && prefs.isolatedPackages.isNotEmpty())
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -115,20 +148,20 @@ fun IsolationBoxSubScreen(
     ) {
         // Hero Persistent Isolation Box Status Card
         item {
-            val activeAccent = if (isolationState.isRunning) tactical.cyanAccent else MaterialTheme.colorScheme.primary
+            val activeAccent = if (isBoxOn) tactical.cyanAccent else MaterialTheme.colorScheme.primary
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(
-                    width = if (isolationState.isRunning) 1.5.dp else 1.dp,
-                    color = activeAccent.copy(alpha = if (isolationState.isRunning) 0.85f else 0.4f)
+                    width = 1.dp,
+                    color = activeAccent.copy(alpha = if (isBoxOn) 0.55f else 0.30f)
                 )
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = activeAccent.copy(alpha = 0.16f),
+                            color = activeAccent.copy(alpha = 0.14f),
                             modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
@@ -141,22 +174,22 @@ fun IsolationBoxSubScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Persistent App Isolation Box", style = MaterialTheme.typography.titleMedium)
+                                Text("App Isolation Box", style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.width(6.dp))
                                 TagBadge(
-                                    text = if (isolationState.isRunning) "LIVE · STAYS ON" else "STANDBY",
-                                    color = if (isolationState.isRunning) tactical.cyanAccent else tactical.warning
+                                    text = if (isBoxOn) "ACTIVE · STAYS ON" else "OFF",
+                                    color = if (isBoxOn) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Text(
-                                text = "Does NOT turn off when you open or switch between apps. Stays sealed until you manually stop it.",
+                                text = "Does NOT turn off when you switch apps or press Home. Stays ON until you tap Turn OFF & Clear Data.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // Live telemetry strip
+                    // Plain-English stats row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -174,34 +207,30 @@ fun IsolationBoxSubScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IsolationStatTile(
-                            label = "Leaks Sealed",
+                            label = "Leaks Blocked",
                             value = "${isolationState.leaksBlockedInSession + isolationState.totalWebTrackersBlocked}",
                             accent = tactical.safe,
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    // Manual Start vs Manual Stop & Seal Controls
+                    // Plain-English Turn ON / Turn OFF & Clear Data controls
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (!isolationState.isRunning) {
+                        if (!isBoxOn) {
                             Button(
                                 onClick = onStartIsolationBox,
-                                colors = ButtonDefaults.buttonColors(containerColor = tactical.cyanAccent),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("isolation_start_button")
                             ) {
-                                Icon(Icons.Filled.Shield, null, Modifier.size(18.dp), tint = Color(0xFF04131A))
+                                Icon(Icons.Filled.Shield, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "Arm Persistent Isolation Box",
-                                    color = Color(0xFF04131A),
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Text("Turn ON Isolation", fontWeight = FontWeight.Bold)
                             }
                         } else {
                             Button(
@@ -214,7 +243,7 @@ fun IsolationBoxSubScreen(
                             ) {
                                 Icon(Icons.Filled.StopCircle, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Stop & Seal Isolation Box", fontWeight = FontWeight.Bold)
+                                Text("Turn OFF & Clear Data", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -222,7 +251,145 @@ fun IsolationBoxSubScreen(
             }
         }
 
-        // Sandbox Type Selector: Native App Sandbox vs Isolated Web Sandbox
+        // Plain-English: Why Isolate Apps & Websites? + How It Works with Firewall, VPN & Auto-Guard
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tactical.cardBorder)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "WHY ISOLATE APPS & WEBSITES?",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "• Maximum control: keeps risky or untrusted apps inside stricter network walls without slowing down your normal apps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "• Stops silent leaks: blocks ads, trackers, background wake-ups, home Wi-Fi scans, and copied passwords when you switch away.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "• Works together automatically: Isolation Box locks each isolated app inside the VPN tunnel and Firewall rules. Built-in offline Auto-Guard watches every switch below (zero Google/cloud calls).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Honest Connection Encryption & SHA-256 Policy Integrity Card
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, tactical.safe.copy(alpha = 0.4f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = tactical.safe, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "CONNECTION ENCRYPTION & SHA-256 INTEGRITY",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tactical.safe,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Honest fact: SHA-256 is an integrity fingerprint (checks that nothing changed), NOT live traffic encryption. Live connections are encrypted using HTTPS/TLS (AES-256-GCM / ChaCha20) and encrypted DNS (DoH). Isolation Box blocks plain unencrypted HTTP (port 80) and external plain DNS (port 53) without breaking normal HTTPS apps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "Active Policy SHA-256 Fingerprint:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (policySha256.length >= 24) {
+                                    "${policySha256.take(24)}…${policySha256.takeLast(12)}"
+                                } else policySha256.ifBlank { "Unavailable" },
+                                style = MonoTelemetryStyle,
+                                color = tactical.safe,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("isolation_sha256_fingerprint")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Built-in Offline Auto-Guard Intelligence Advisor for Isolation Box
+        item {
+            val advisorColor = if (advisorReport.needsHardening) tactical.warning else tactical.safe
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, advisorColor.copy(alpha = 0.45f))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = advisorColor, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "OFFLINE AUTO-GUARD INTELLIGENCE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = advisorColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = advisorReport.statusTitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    advisorReport.tips.take(4).forEach { tip ->
+                        Text(
+                            text = "• $tip",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (advisorReport.needsHardening) {
+                        Button(
+                            onClick = onHardenIsolationBox,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("isolation_harden_all_button")
+                        ) {
+                            Icon(Icons.Filled.Shield, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Harden All & Lock App Rules ON")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sandbox Type Selector: Native App Sandbox vs Private Web Browser
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -232,31 +399,31 @@ fun IsolationBoxSubScreen(
                     selected = boxMode == 0,
                     onClick = { boxMode = 0 },
                     leadingIcon = { Icon(Icons.Filled.Lock, null, Modifier.size(16.dp)) },
-                    label = { Text("Native App Sandbox (${prefs.isolatedPackages.size})", style = MaterialTheme.typography.labelMedium) },
-                    modifier = Modifier.weight(1f).height(42.dp).testTag("isolation_mode_native")
+                    label = { Text("App Sandbox (${prefs.isolatedPackages.size})", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("isolation_mode_native")
                 )
                 FilterChip(
                     selected = boxMode == 1,
                     onClick = { boxMode = 1 },
                     leadingIcon = { Icon(Icons.Filled.Public, null, Modifier.size(16.dp)) },
-                    label = { Text("Web Sandbox (${isolationState.webTabs.size})", style = MaterialTheme.typography.labelMedium) },
-                    modifier = Modifier.weight(1f).height(42.dp).testTag("isolation_mode_web")
+                    label = { Text("Private Browser (${isolationState.webTabs.size})", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("isolation_mode_web")
                 )
             }
         }
 
         if (boxMode == 0) {
-            // Active Isolated App Quick-Launch Dock (Switch between isolated apps effortlessly!)
+            // Active Isolated App Quick-Launch Dock
             if (isolatedRules.isNotEmpty()) {
                 item {
                     Card(
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = tactical.cyanAccent.copy(alpha = 0.09f)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, tactical.cyanAccent.copy(alpha = 0.45f))
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "ACTIVE ISOLATION DOCK · TAP TO LAUNCH OR SWITCH",
+                                text = "YOUR ISOLATED APPS · TAP TO OPEN",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tactical.cyanAccent,
                                 fontWeight = FontWeight.Bold
@@ -270,9 +437,10 @@ fun IsolationBoxSubScreen(
                                 isolatedRules.forEach { rule ->
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, tactical.cyanAccent.copy(alpha = 0.65f)),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                        border = BorderStroke(1.dp, tactical.cyanAccent.copy(alpha = 0.45f)),
                                         modifier = Modifier
+                                            .height(48.dp)
                                             .clip(RoundedCornerShape(12.dp))
                                             .clickable { onLaunchAppInBox(rule.packageName) }
                                     ) {
@@ -299,7 +467,7 @@ fun IsolationBoxSubScreen(
                 }
             }
 
-            // Isolation Armor Rules Card
+            // Plain-English Isolation Protection Rules Card
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -308,92 +476,92 @@ fun IsolationBoxSubScreen(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "ISOLATION BOX SECURITY ARMOR (APPLIES TO ALL ISOLATED APPS)",
+                            text = "PROTECTIONS FOR ALL ISOLATED APPS",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
                         TacticalSwitchRow(
-                            title = "Seal Background & Local LAN Probes",
-                            subtitle = "Instantly freezes background leaks & mDNS/SSDP/LAN scans whenever you switch away",
+                            title = "Block Background & Local Wi-Fi Scans",
+                            subtitle = "Stops isolated apps from sending data when closed or scanning devices on your home Wi-Fi",
                             isRightSelected = prefs.isolationBlockBgAndLan,
-                            leftLabel = "OPEN",
-                            rightLabel = "SEALED",
+                            leftLabel = "Allowed",
+                            rightLabel = "Blocked",
                             leftColor = tactical.warning,
                             rightColor = tactical.safe,
-                            leftStatusHint = "Background/LAN open · Tap to seal",
-                            rightStatusHint = "Background & LAN SEALED on switch",
+                            leftStatusHint = "Background & Wi-Fi scans allowed",
+                            rightStatusHint = "Background & Wi-Fi scans blocked",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationBlockBgAndLan = v) } }
                         )
                         TacticalSwitchRow(
-                            title = "Strip Ads & Trackers Inside Box",
-                            subtitle = "Forces ad/tracker sinkholing for all apps inside Isolation Box even if allowed globally",
+                            title = "Block Ads & Trackers Inside Box",
+                            subtitle = "Blocks ads and tracking domains for isolated apps even if ads are allowed elsewhere",
                             isRightSelected = prefs.isolationStripAdsTrackers,
-                            leftLabel = "OFF",
-                            rightLabel = "STRIP",
+                            leftLabel = "Allowed",
+                            rightLabel = "Blocked",
                             leftColor = tactical.warning,
                             rightColor = tactical.safe,
-                            leftStatusHint = "Ads/trackers not forced off in Box",
-                            rightStatusHint = "Ads & trackers STRIPPED inside Box",
+                            leftStatusHint = "Ads & trackers not forced off",
+                            rightStatusHint = "Ads & trackers blocked inside Box",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationStripAdsTrackers = v) } }
                         )
                         TacticalSwitchRow(
-                            title = "Block Cleartext HTTP, QUIC & STUN/TURN",
-                            subtitle = "Blocks unencrypted HTTP/FTP/Telnet, QUIC UDP/443 & WebRTC STUN/TURN ports inside the box",
+                            title = "Force Encrypted HTTPS/TLS & DoH",
+                            subtitle = "Blocks unencrypted HTTP (port 80), plain external DNS (port 53), QUIC UDP/443 & STUN leaks",
                             isRightSelected = prefs.isolationBlockCleartextQuicStun,
-                            leftLabel = "OFF",
-                            rightLabel = "ARMED",
+                            leftLabel = "Allowed",
+                            rightLabel = "Encrypted Only",
                             leftColor = tactical.warning,
                             rightColor = tactical.safe,
-                            leftStatusHint = "Protocol strip OFF",
-                            rightStatusHint = "Protocol & leak stripping ARMED",
+                            leftStatusHint = "Plain unencrypted traffic allowed",
+                            rightStatusHint = "Encrypted HTTPS/TLS + DoH enforced",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationBlockCleartextQuicStun = v) } }
                         )
                         TacticalSwitchRow(
-                            title = "Block IP Sharing & Live/Precise Location",
-                            subtitle = "Stops isolated apps from calling Geo-IP, A-GPS, STUN/TURN, or IP-lookup endpoints",
+                            title = "Block IP Sharing & Location Lookups",
+                            subtitle = "Stops isolated apps from checking your real IP address or sending GPS/Geo-IP lookup calls",
                             isRightSelected = prefs.isolationBlockIpAndLocation,
-                            leftLabel = "OPEN",
-                            rightLabel = "SEALED",
+                            leftLabel = "Allowed",
+                            rightLabel = "Blocked",
                             leftColor = tactical.warning,
                             rightColor = tactical.safe,
-                            leftStatusHint = "IP/location endpoints open inside Box",
-                            rightStatusHint = "IP sharing & location endpoints SEALED",
+                            leftStatusHint = "IP & location endpoints allowed",
+                            rightStatusHint = "IP & location endpoints blocked",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationBlockIpAndLocation = v) } }
                         )
                         TacticalSwitchRow(
-                            title = "Require Upstream Proxy Chain Flag",
-                            subtitle = "Marks isolated apps as proxy-preferred (configure SOCKS5/Tor host in Shield > Ads, DNS & VPN)",
+                            title = "Prefer Proxy Tunnel (SOCKS5 / Tor)",
+                            subtitle = "Flags isolated apps for upstream proxy routing when configured in Shield > Ads, DNS & VPN",
                             isRightSelected = prefs.isolationForceProxy,
-                            leftLabel = "DIRECT",
-                            rightLabel = "PROXY",
+                            leftLabel = "Direct",
+                            rightLabel = "Proxy",
                             leftColor = tactical.warning,
                             rightColor = tactical.cyanAccent,
-                            leftStatusHint = "Direct local tunnel",
-                            rightStatusHint = "Upstream proxy preference flagged",
+                            leftStatusHint = "Uses direct local VPN tunnel",
+                            rightStatusHint = "Upstream proxy preferred",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationForceProxy = v) } }
                         )
                         TacticalSwitchRow(
-                            title = "Air-Gap Offline Sandbox Mode",
-                            subtitle = "Cut 100% of internet access for isolated apps (ideal for offline documents & untrusted tools)",
+                            title = "100% Offline Mode (No Internet)",
+                            subtitle = "Cuts all internet access for isolated apps — useful for offline readers or untrusted tools",
                             isRightSelected = prefs.isolationAirGapOffline,
-                            leftLabel = "ONLINE",
-                            rightLabel = "AIR-GAP",
+                            leftLabel = "Online",
+                            rightLabel = "Offline",
                             leftColor = tactical.safe,
                             rightColor = tactical.threat,
-                            leftStatusHint = "Filtered internet allowed in foreground",
-                            rightStatusHint = "100% OFFLINE Air-Gap sealed",
+                            leftStatusHint = "Filtered HTTPS internet allowed when open",
+                            rightStatusHint = "100% offline — all internet blocked",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationAirGapOffline = v) } }
                         )
                         TacticalSwitchRow(
-                            title = "Wipe Clipboard When Sealing Box",
-                            subtitle = "Prevents copied passwords or links inside isolated apps from leaking to other apps",
+                            title = "Clear Clipboard When Turning OFF",
+                            subtitle = "Automatically erases copied passwords or links when you turn OFF the Isolation Box",
                             isRightSelected = prefs.isolationWipeClipboardOnSwitch,
-                            leftLabel = "KEEP",
-                            rightLabel = "WIPE",
+                            leftLabel = "Keep",
+                            rightLabel = "Clear",
                             leftColor = tactical.warning,
                             rightColor = tactical.safe,
-                            leftStatusHint = "Clipboard kept",
-                            rightStatusHint = "Clipboard auto-wiped on seal",
+                            leftStatusHint = "Clipboard stays after turning OFF",
+                            rightStatusHint = "Clipboard auto-cleared on Turn OFF",
                             onToggle = { v -> onUpdatePrefs { it.copy(isolationWipeClipboardOnSwitch = v) } }
                         )
                         OutlinedButton(
@@ -411,7 +579,7 @@ fun IsolationBoxSubScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Non-root boundary: Net FVP seals network traffic, LAN, ads/trackers, IP/location endpoints, and clipboard. Android does not allow creating a separate OS filesystem container for third-party APKs without root or a Work Profile.",
+                                text = "Honest non-root limit: Without root or a Work Profile, Android blocks one app from creating a separate file folder container for another app. Isolation Box strictly protects all network traffic, VPN routing, DNS, ads/trackers, IP/location leaks, and clipboard.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(10.dp)
@@ -440,19 +608,34 @@ fun IsolationBoxSubScreen(
                     FilterChip(
                         selected = showOnlyInBox,
                         onClick = { showOnlyInBox = !showOnlyInBox },
-                        label = { Text("In Box", style = MaterialTheme.typography.labelSmall) }
+                        label = { Text("In Box", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.height(48.dp)
                     )
                 }
             }
 
             items(browsableRules.take(80), key = { it.packageName }) { rule ->
                 val inBox = rule.packageName in prefs.isolatedPackages
+                val rulesHeldText = buildString {
+                    append("Rules Held: VPN ")
+                    append(if (rule.routeThroughVpn || inBox) "ON" else "OFF")
+                    append(" · Firewall ")
+                    append(if (rule.applyRules || inBox) "ON" else "OFF")
+                    if (prefs.isolationAirGapOffline) {
+                        append(" · Offline")
+                    } else if (prefs.isolationBlockCleartextQuicStun) {
+                        append(" · TLS-Only")
+                    }
+                    if (prefs.isolationBlockBgAndLan) {
+                        append(" · BG Blocked")
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
-                        width = if (inBox) 1.1.dp else 0.8.dp,
-                        color = if (inBox) tactical.cyanAccent.copy(alpha = 0.65f) else tactical.cardBorder
+                        width = 1.dp,
+                        color = if (inBox) tactical.cyanAccent.copy(alpha = 0.6f) else tactical.cardBorder
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -465,9 +648,9 @@ fun IsolationBoxSubScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(rule.appName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                text = if (inBox) "Inside Isolation Box" else rule.packageName,
+                                text = if (inBox) rulesHeldText else rule.packageName,
                                 style = MonoTelemetryStyle,
-                                color = if (inBox) tactical.cyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (inBox) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -476,18 +659,18 @@ fun IsolationBoxSubScreen(
                             FilledTonalButton(
                                 onClick = { onLaunchAppInBox(rule.packageName) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(38.dp)
+                                modifier = Modifier.height(48.dp)
                             ) {
                                 Icon(Icons.Filled.Launch, null, Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Run", style = MaterialTheme.typography.labelSmall)
+                                Text("Open", style = MaterialTheme.typography.labelSmall)
                             }
                             Spacer(Modifier.width(6.dp))
                         }
                         OutlinedButton(
                             onClick = { onToggleAppInBox(rule.packageName) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(38.dp)
+                            modifier = Modifier.height(48.dp)
                         ) {
                             Icon(if (inBox) Icons.Filled.Check else Icons.Filled.Add, null, Modifier.size(15.dp))
                             Spacer(Modifier.width(3.dp))
@@ -497,20 +680,37 @@ fun IsolationBoxSubScreen(
                 }
             }
         } else {
-            // ISOLATED PRIVATE WEB SANDBOX PANEL
+            // PRIVATE ISOLATED WEB BROWSER PANEL
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, tactical.cyanAccent.copy(alpha = 0.5f))
+                    border = BorderStroke(1.dp, tactical.cyanAccent.copy(alpha = 0.45f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Isolated Private WebApp Container", style = MaterialTheme.typography.titleMedium)
+                        Text("Private Isolated Web Browser", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Browse websites or web-apps (social, banking, email) in a tracker-blocking sandbox with 3rd-party cookies disabled. Tabs stay alive when you switch to other apps and are only cleared when YOU tap Shred.",
+                            text = "Open suspicious links or websites safely inside a separate browser container. Tabs stay open when you switch apps and are erased only when you tap Clear Data.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        // Plain-English privacy checklist
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Built-in Browser Protections:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                Text("• HTTPS-Only auto-upgrade (encrypts links automatically)", style = MaterialTheme.typography.bodySmall)
+                                Text("• Tracking code stripper (removes utm_*, fbclid, gclid)", style = MaterialTheme.typography.bodySmall)
+                                Text("• No-Referrer + DNT + Global Privacy Control (Sec-GPC) headers", style = MaterialTheme.typography.bodySmall)
+                                Text("• Anti-fingerprint shield (hides battery, plugins, WebRTC IP & GPS)", style = MaterialTheme.typography.bodySmall)
+                                Text("• Download blocker (stops risky .apk, .dex, .exe, .sh files)", style = MaterialTheme.typography.bodySmall)
+                                Text("• Zero third-party cookies & zero Google Safe Browsing pings", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
 
                         Button(
                             onClick = onOpenWebSandbox,
@@ -521,10 +721,10 @@ fun IsolationBoxSubScreen(
                         ) {
                             Icon(Icons.Filled.Public, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Open Isolated Web Sandbox (${isolationState.webTabs.size} tab${if (isolationState.webTabs.size == 1) "" else "s"})")
+                            Text("Open Private Browser (${isolationState.webTabs.size} tab${if (isolationState.webTabs.size == 1) "" else "s"})")
                         }
 
-                        Text("Quick Isolated Presets:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text("Quick Private Sites:", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -543,7 +743,7 @@ fun IsolationBoxSubScreen(
                                         onOpenWebSandbox()
                                     },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(40.dp)
+                                    modifier = Modifier.height(48.dp)
                                 ) {
                                     Text(name, style = MaterialTheme.typography.labelSmall)
                                 }
@@ -554,11 +754,11 @@ fun IsolationBoxSubScreen(
                             onClick = onShredWebSandbox,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = tactical.threat),
                             border = BorderStroke(1.dp, tactical.threat.copy(alpha = 0.55f)),
-                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
                             Icon(Icons.Filled.DeleteForever, null, Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Manually Shred All Web Sandbox Cookies & Cache")
+                            Text("Clear All Browser Cookies, Cache & Tabs")
                         }
                     }
                 }
@@ -578,8 +778,8 @@ private fun IsolationStatTile(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = accent.copy(alpha = 0.11f),
-        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.35f)),
+        color = accent.copy(alpha = 0.10f),
+        border = BorderStroke(0.8.dp, accent.copy(alpha = 0.30f)),
         modifier = modifier
     ) {
         Column(

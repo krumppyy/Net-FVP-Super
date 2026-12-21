@@ -72,8 +72,11 @@ class RuleEvaluator {
         }
 
         // 1a. Persistent App Isolation Box Hardening (enforced across SINKHOLE_FAST & HYBRID_TUN!)
-        val isActivelyIsolated = IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName) ||
-            (prefs.isolatedPackages.contains(rule.packageName) && (IsolationBoxRuntime.state.value.isRunning || prefs.isolationSessionActive))
+        val isActivelyIsolated = IsolationBoxRuntime.isEffectivelyIsolated(
+            packageName = rule.packageName,
+            isolatedPackages = prefs.isolatedPackages,
+            sessionActive = prefs.isolationSessionActive
+        )
         if (isActivelyIsolated) {
             if (prefs.isolationAirGapOffline) {
                 return true to "Isolation Box: Air-Gap Offline active"
@@ -549,13 +552,16 @@ class RuleEvaluator {
         }
 
         // 1a. Persistent App Isolation Box Hardening (Never turns off on app switch!)
-        val isActivelyIsolated = IsolationBoxRuntime.isPackageActivelyIsolated(pkgName) ||
-            (prefs.isolatedPackages.contains(pkgName) && (IsolationBoxRuntime.state.value.isRunning || prefs.isolationSessionActive))
+        val isActivelyIsolated = IsolationBoxRuntime.isEffectivelyIsolated(
+            packageName = pkgName,
+            isolatedPackages = prefs.isolatedPackages,
+            sessionActive = prefs.isolationSessionActive
+        )
         if (isActivelyIsolated) {
             if (prefs.isolationAirGapOffline) {
                 return EvaluationResult(
                     decision = PacketDecision.ISOLATION_BLOCKED,
-                    reason = "Isolation Box: Air-Gap Offline active",
+                    reason = "Isolation Box: Offline Air-Gap active (all internet blocked)",
                     executionState = execState,
                     threatCategory = "ISOLATION_AIRGAP"
                 )
@@ -563,7 +569,7 @@ class RuleEvaluator {
             if (prefs.isolationBlockBgAndLan && execState != AppExecutionState.FOREGROUND) {
                 return EvaluationResult(
                     decision = PacketDecision.ISOLATION_BLOCKED,
-                    reason = "Isolation Box: Background sealed while switched",
+                    reason = "Isolation Box: Background traffic blocked while app is closed",
                     executionState = execState,
                     threatCategory = "ISOLATION_BG"
                 )
@@ -571,7 +577,7 @@ class RuleEvaluator {
             if (prefs.isolationBlockBgAndLan && packet.nearbyType != NearbyProtocolType.NONE) {
                 return EvaluationResult(
                     decision = PacketDecision.ISOLATION_BLOCKED,
-                    reason = "Isolation Box: Local LAN/Nearby probe sealed",
+                    reason = "Isolation Box: Local Wi-Fi / LAN device scan blocked",
                     executionState = execState,
                     threatCategory = "ISOLATION_LAN"
                 )
@@ -579,13 +585,16 @@ class RuleEvaluator {
             if (prefs.isolationBlockCleartextQuicStun) {
                 val isCleartextHttp = packet.protocolNumber == 6 && packet.destPort == 80
                 val isQuic = packet.protocolNumber == 17 && packet.destPort == 443
+                val isExternalPlainDns = packet.destPort == 53 &&
+                    packet.destIp != "10.215.173.2" &&
+                    packet.destIp != "fd00:10:215:173::2"
                 val isStunOrMdns = packet.destPort in STUN_WEBRTC_PORTS ||
                     packet.destPort == 5353 || packet.destPort == 5355 ||
                     packet.destPort == 21 || packet.destPort == 23
-                if (isCleartextHttp || isQuic || isStunOrMdns) {
+                if (isCleartextHttp || isQuic || isExternalPlainDns || isStunOrMdns) {
                     return EvaluationResult(
                         decision = PacketDecision.ISOLATION_BLOCKED,
-                        reason = "Isolation Box: Cleartext/QUIC/STUN/mDNS blocked on port ${packet.destPort}",
+                        reason = "Isolation Box: Unencrypted / leak connection blocked on port ${packet.destPort} (HTTPS/TLS + DoH enforced)",
                         executionState = execState,
                         threatCategory = "ISOLATION_PROTOCOL"
                     )

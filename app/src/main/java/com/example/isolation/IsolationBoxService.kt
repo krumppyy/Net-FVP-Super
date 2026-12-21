@@ -86,15 +86,15 @@ class IsolationBoxService : Service() {
 
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_tile_shield)
-                .setContentTitle("Isolation Box ACTIVE (Persistent)")
-                .setContentText("$appCount native app(s) · $tabCount web tab(s) · $blocked leaks sealed · Stays ON across switches")
+                .setContentTitle("Isolation Box ON (Stays Active)")
+                .setContentText("$appCount app(s) · $tabCount tab(s) · $blocked leak(s) blocked · Rules held across switches")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setContentIntent(openPending)
                 .addAction(0, "Switch / Open", openPending)
                 .addAction(0, "Wipe Clip", wipeClipPending)
-                .addAction(0, "Stop & Seal", stopPending)
+                .addAction(0, "Turn OFF & Clear", stopPending)
                 .build()
         }
 

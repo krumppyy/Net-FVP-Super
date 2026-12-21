@@ -122,6 +122,7 @@ fun ToolsHubScreen(
     onLaunchAppInIsolationBox: (String) -> Unit,
     onOpenWebSandbox: () -> Unit,
     onShredWebSandbox: () -> Unit,
+    onHardenIsolationBox: () -> Unit = {},
     onRunIntelligentAutoScan: (Boolean) -> Unit,
     onSetDailyCleanerAutoCheck: (Boolean) -> Unit,
     onRequestPinCleanerWidget: () -> Unit,
@@ -317,7 +318,8 @@ fun ToolsHubScreen(
                 onLaunchAppInBox = onLaunchAppInIsolationBox,
                 onOpenWebSandbox = onOpenWebSandbox,
                 onShredWebSandbox = onShredWebSandbox,
-                onOpenLocationSettings = onOpenLocationSettings
+                onOpenLocationSettings = onOpenLocationSettings,
+                onHardenIsolationBox = onHardenIsolationBox
             )
             TOOLS_SUBTAB_CLEANER -> IntelligentCleanerSubScreen(
                 prefs = prefs,

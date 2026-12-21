@@ -370,4 +370,91 @@ object SecurityImpactGuard {
             comparisons = comparisons
         )
     }
+
+    /**
+     * Built-in offline Auto-Guard Intelligence check specifically for the Isolation Box.
+     * Verifies that every isolated app actually holds VPN + Firewall rules, checks encryption/TLS
+     * and armor switches, and returns plain-English action tips with zero cloud/Google calls.
+     */
+    fun evaluateIsolationAdvisor(
+        prefs: FirewallPreferences,
+        allRules: List<AppRuleEntity>
+    ): IsolationAdvisorReport {
+        val isolatedRules = allRules.filter { it.packageName in prefs.isolatedPackages }
+        val appsMissingRules = isolatedRules.filter { !it.applyRules || !it.routeThroughVpn }
+        val tips = mutableListOf<String>()
+        var needsHardening = false
+
+        if (prefs.isolatedPackages.isNotEmpty() && !prefs.isolationSessionActive) {
+            tips += "You have ${prefs.isolatedPackages.size} app(s) added, but Isolation Box is OFF. Tap 'Turn ON Isolation' so rules stay active."
+            needsHardening = true
+        }
+        if (appsMissingRules.isNotEmpty()) {
+            val names = appsMissingRules.take(2).joinToString(", ") { it.appName }
+            tips += "$names missing VPN or Firewall hold. Tap 'Harden All' to lock VPN + Firewall ON."
+            needsHardening = true
+        }
+        if (!prefs.isolationBlockCleartextQuicStun) {
+            tips += "Unencrypted HTTP & plain DNS blocking is OFF. Turn it ON to force HTTPS/TLS + DoH."
+            needsHardening = true
+        }
+        if (!prefs.dohEnabled) {
+            tips += "Encrypted DNS (DoH) is OFF globally. Turn it ON so website lookups stay private."
+            needsHardening = true
+        }
+        if (!prefs.isolationBlockBgAndLan) {
+            tips += "Background & local Wi-Fi scan blocking is OFF. Turn it ON to stop closed apps leaking."
+            needsHardening = true
+        }
+        if (!prefs.isolationStripAdsTrackers) {
+            tips += "Ad & tracker blocking inside Isolation Box is OFF."
+            needsHardening = true
+        }
+        if (!prefs.isolationBlockIpAndLocation) {
+            tips += "IP-sharing & location endpoint blocking is OFF inside Isolation Box."
+            needsHardening = true
+        }
+        if (!prefs.isolationWipeClipboardOnSwitch) {
+            tips += "Auto clipboard wipe on Turn OFF is OFF (copied passwords may remain)."
+            needsHardening = true
+        }
+        if (prefs.isolationAirGapOffline) {
+            tips += "Offline Mode is ON — isolated apps have 100% of internet blocked until you turn it OFF."
+        }
+
+        val statusTitle = when {
+            needsHardening -> "Auto-Guard found ${tips.size} way(s) to tighten Isolation Box"
+            prefs.isolatedPackages.isEmpty() -> "Ready — add any app to lock its rules & privacy"
+            else -> "All Isolation Box protections & app rules are held ON"
+        }
+
+        return IsolationAdvisorReport(
+            statusTitle = statusTitle,
+            tips = tips,
+            appsMissingRuleHold = appsMissingRules.size,
+            needsHardening = needsHardening
+        )
+    }
+
+    /**
+     * Safely hardens Isolation Box preferences without turning on Offline Mode
+     * (so normal HTTPS apps keep working properly).
+     */
+    fun hardenIsolationPrefs(prefs: FirewallPreferences): FirewallPreferences = prefs.copy(
+        isolationBlockBgAndLan = true,
+        isolationStripAdsTrackers = true,
+        isolationBlockCleartextQuicStun = true,
+        isolationBlockIpAndLocation = true,
+        isolationWipeClipboardOnSwitch = true,
+        dohEnabled = true,
+        allowPlaintextDnsFallback = false
+    )
 }
+
+data class IsolationAdvisorReport(
+    val statusTitle: String,
+    val tips: List<String>,
+    val appsMissingRuleHold: Int,
+    val needsHardening: Boolean
+)
+

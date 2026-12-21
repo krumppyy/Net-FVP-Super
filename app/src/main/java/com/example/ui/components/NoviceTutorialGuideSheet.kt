@@ -270,23 +270,30 @@ private val GUIDEBOOK_CHAPTERS = listOf(
     ),
     TutorialChapter(
         number = 9,
-        title = "Zero-Auto-Off Persistent App Isolation Box",
-        summary = "Run untrusted native apps or websites inside a hardened sandbox that NEVER turns off when you switch apps.",
+        title = "App Isolation Box & Private Browser",
+        summary = "Keep risky apps and websites inside stricter privacy walls that STAY ON when you switch apps.",
         icon = Icons.Filled.Inventory2,
         topics = listOf(
             TutorialTopic(
-                title = "Persistent Native App Sandbox (Never Auto-Turns Off!)",
-                whatItDoes = "Other isolation apps collapse or reset the moment you press Home or switch to another app. Net FVP Super runs a dedicated persistent Isolation Engine so isolated apps remain strictly sealed across app switches, backgrounding, and multitasking until YOU manually tap 'Stop & Seal Isolation'.",
-                exactButtons = "Open Tools > Isolation Box (or swipe LEFT on any app in Apps). Toggle apps into the Box, choose armor rules (Full Air-Gap, Seal Background & LAN when switched, Strip Ads/Trackers & Block Cleartext/QUIC/STUN), then tap 'Start Isolation' or 'Launch Isolated'.",
-                realWorldExample = "Testing a sideloaded APK or shopping app? Add it to the Isolation Box and launch it. Switch to WhatsApp or Browser — the isolated app stays strictly sealed in the background with live leak counters in your persistent notification!",
-                safetyTip = "Use the persistent notification's 'Wipe Clip' or 'Stop & Seal' buttons anytime for instant control from outside the app."
+                title = "Why Isolate Apps? (Stays ON Until You Turn It OFF)",
+                whatItDoes = "Isolation Box puts chosen apps inside stricter VPN + Firewall + privacy walls so they cannot leak ads, trackers, background wake-ups, home Wi-Fi scans, or IP/location info. Adding an app automatically locks its VPN & Firewall rules ON so it holds every rule across app switches and restarts.",
+                exactButtons = "Open Tools > Isolation Box (or swipe LEFT on any app in Apps). Tap 'Isolate' on an app, review the switches (Blocked / Allowed / Encrypted Only), and tap 'Turn ON Isolation' or 'Open'. When done, tap 'Turn OFF & Clear Data'.",
+                realWorldExample = "Testing a new shopping or untrusted APK? Put it in Isolation Box and open it. Switch to messages — the isolated app stays strictly blocked in the background and holds its rules.",
+                safetyTip = "Offline Auto-Guard Intelligence watches your Isolation Box locally (zero Google calls) and shows a 1-tap 'Harden All & Lock App Rules ON' button if anything is left open."
             ),
             TutorialTopic(
-                title = "Isolated Private WebApp Sandbox (Multi-Tab)",
-                whatItDoes = "Opens suspicious links or web apps inside an isolated multi-tab hardened WebView with real-time ad/tracker request blocking, disabled file/geolocation access, and persistent tabs.",
-                exactButtons = "Inside Tools > Isolation Box > tap 'Web Sandbox' > 'Open Isolated Web Sandbox'. Use '+' for multiple tabs, back arrow to return while keeping tabs alive, or 'Shred' to permanently wipe all cookies, cache & storage.",
-                realWorldExample = "Got a sketchy tracking link in SMS? Paste it in the Isolated Web Sandbox instead of your main browser so zero cookies or trackers leak into your personal browsing profile.",
-                safetyTip = "Your sandbox tabs stay alive even if you switch apps — tap 'Shred Sandbox Data' whenever you want a 100% clean slate."
+                title = "Connection Encryption & SHA-256 Integrity (Honest Facts)",
+                whatItDoes = "SHA-256 is an integrity fingerprint (it proves your Isolation Box rules were not changed), NOT live network encryption. Live internet traffic is encrypted with HTTPS/TLS (AES-256-GCM / ChaCha20) and encrypted DNS (DoH). Isolation Box blocks plain HTTP (port 80) and plain external DNS (port 53) without breaking normal HTTPS apps.",
+                exactButtons = "Check the 'Connection Encryption & SHA-256 Integrity' card inside Tools > Isolation Box to view your live rule-snapshot SHA-256 fingerprint and make sure 'Force Encrypted HTTPS/TLS & DoH' is set to 'Encrypted Only'.",
+                realWorldExample = "Even if an app tries sending a plain unencrypted web request or bypassing encrypted DNS, Isolation Box drops that unsafe request while letting encrypted HTTPS keep working.",
+                safetyTip = "Without root or a Work Profile, Android does not allow creating a separate file folder for another app — Isolation Box protects network traffic, VPN routing, DNS, ads, IP/location leaks, and clipboard."
+            ),
+            TutorialTopic(
+                title = "Private Isolated Web Browser (Multi-Tab)",
+                whatItDoes = "Opens suspicious links inside a separate hardened browser container with HTTPS-Only auto-upgrade, tracking code stripping (utm_*, fbclid, gclid), No-Referrer/DNT/Sec-GPC headers, anti-fingerprinting shield (hides battery, plugins, WebRTC IP & GPS), risky download blocking (.apk/.dex/.exe/.sh), and zero third-party cookies.",
+                exactButtons = "Inside Tools > Isolation Box > tap 'Private Browser' > 'Open Private Browser'. Use '+' for tabs, back arrow to keep tabs active, or 'Clear Data' to wipe all cookies, cache & tabs.",
+                realWorldExample = "Got a suspicious link by text? Open it in Private Browser instead of your main browser so tracking codes and cookies never mix with your personal accounts.",
+                safetyTip = "Zero Google Safe Browsing pings are sent — tap 'Clear Data' anytime for a completely fresh slate."
             )
         )
     ),
@@ -537,7 +544,7 @@ fun NoviceTutorialGuideSheet(
                                 }
                                 Text("1. Command Tab → Tap the big Shield Core circle to start protection & check the Smart Health Bar.", style = MaterialTheme.typography.bodySmall)
                                 Text("2. Apps Tab → Big right-aligned buttons (Green = OPEN, Red = BLOCKED). HOLD any button to see what it does, or swipe Right to Block / Left to Isolate!", style = MaterialTheme.typography.bodySmall)
-                                Text("3. Tools > Isolation Box → Run untrusted apps or web links in a persistent sandbox that NEVER turns off when switching apps.", style = MaterialTheme.typography.bodySmall)
+                                Text("3. Tools > Isolation Box → Lock apps or web links inside strict VPN + Firewall + HTTPS-Only rules that stay ON until you tap Turn OFF.", style = MaterialTheme.typography.bodySmall)
                                 Text("4. Tools > RAM & SSD → Auto-scan live memory & storage, manually tick checkboxes before cleaning, and pin the 1-Click Home Screen Widget.", style = MaterialTheme.typography.bodySmall)
                                 Text("5. Top Bar → Flip SIMPLE / PRO mode anytime, or open Settings for 10 Dark/Light themes & Vault Lock.", style = MaterialTheme.typography.bodySmall)
                             }

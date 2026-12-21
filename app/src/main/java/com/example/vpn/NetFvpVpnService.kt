@@ -637,7 +637,11 @@ class NetFvpVpnService : VpnService() {
                     rule.packageName != packageName && (
                         rule.routeThroughVpn ||
                             rule.perAppKillSwitch ||
-                            com.example.isolation.IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName)
+                            com.example.isolation.IsolationBoxRuntime.isEffectivelyIsolated(
+                                rule.packageName,
+                                prefs.isolatedPackages,
+                                prefs.isolationSessionActive
+                            )
                         )
                 }
                 if (selectedForVpn.isNotEmpty()) {
@@ -653,7 +657,11 @@ class NetFvpVpnService : VpnService() {
                 // Split-tunnel bypass: exclude apps explicitly set Direct (!routeThroughVpn) OR Apply Rules OFF (unless Kill Switch or Isolation active)
                 cachedRulesByPkg.values
                     .filter { rule ->
-                        val isolated = com.example.isolation.IsolationBoxRuntime.isPackageActivelyIsolated(rule.packageName)
+                        val isolated = com.example.isolation.IsolationBoxRuntime.isEffectivelyIsolated(
+                            rule.packageName,
+                            prefs.isolatedPackages,
+                            prefs.isolationSessionActive
+                        )
                         !isolated && !rule.perAppKillSwitch && (
                             !rule.routeThroughVpn || (!prefs.isLockdownMode && !rule.applyRules)
                             )

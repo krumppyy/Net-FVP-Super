@@ -2336,23 +2336,76 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             val current = preferences.value.isolatedPackages
             val added = packageName !in current
             val next = if (added) current + packageName else current - packageName
-            prefsRepo.update { it.copy(isolatedPackages = next) }
-            IsolationBoxRuntime.syncIsolatedPackages(app, next)
+            if (added) {
+                val existing = appRules.value.firstOrNull { it.packageName == packageName }
+                if (existing != null && (!existing.applyRules || !existing.routeThroughVpn)) {
+                    repository.upsertAppRulesBatch(
+                        listOf(existing.copy(applyRules = true, routeThroughVpn = true, isCustomConfigured = true))
+                    )
+                }
+                prefsRepo.update { it.copy(isolatedPackages = next, isolationSessionActive = true) }
+                IsolationBoxRuntime.startOrUpdatePersistentSession(app, next)
+            } else {
+                val shouldKeepActive = next.isNotEmpty() && preferences.value.isolationSessionActive
+                prefsRepo.update { it.copy(isolatedPackages = next, isolationSessionActive = shouldKeepActive) }
+                if (shouldKeepActive) {
+                    IsolationBoxRuntime.syncIsolatedPackages(app, next)
+                } else if (next.isEmpty()) {
+                    IsolationBoxRuntime.stopAndSealSession(app)
+                }
+            }
             FirewallRuntimeHub.reloadVpnRules(app)
+            NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
+            refreshSetupAudit()
             emitMessage(
-                if (added) "Added app to Persistent Isolation Box"
+                if (added) "Added to Isolation Box — VPN, firewall & Isolation rules are now ON"
                 else "Removed app from Isolation Box"
+            )
+        }
+    }
+
+    fun hardenIsolationBoxRules() {
+        viewModelScope.launch {
+            val isolatedPkgs = preferences.value.isolatedPackages
+            val toFix = appRules.value.filter {
+                it.packageName in isolatedPkgs && (!it.applyRules || !it.routeThroughVpn)
+            }.map { it.copy(applyRules = true, routeThroughVpn = true, isCustomConfigured = true) }
+            if (toFix.isNotEmpty()) {
+                repository.upsertAppRulesBatch(toFix)
+            }
+            prefsRepo.update { cur ->
+                val hardened = com.example.vpn.SecurityImpactGuard.hardenIsolationPrefs(cur)
+                if (isolatedPkgs.isNotEmpty()) hardened.copy(isolationSessionActive = true) else hardened
+            }
+            if (isolatedPkgs.isNotEmpty()) {
+                IsolationBoxRuntime.startOrUpdatePersistentSession(app, isolatedPkgs)
+            }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
+            refreshSetupAudit()
+            emitMessage(
+                if (toFix.isNotEmpty()) "Isolation Box hardened & locked VPN/Firewall ON for ${toFix.size} app(s)"
+                else "Isolation Box hardened — HTTPS/TLS, DoH & privacy protections are ON"
             )
         }
     }
 
     fun startPersistentIsolationBox() {
         val pkgs = preferences.value.isolatedPackages
-        viewModelScope.launch { prefsRepo.update { it.copy(isolationSessionActive = true) } }
-        IsolationBoxRuntime.startOrUpdatePersistentSession(app, pkgs)
-        NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
-        refreshSetupAudit()
-        emitMessage("Isolation Box ARMED (${pkgs.size} apps) — stays ON across app switches")
+        viewModelScope.launch {
+            val toFix = appRules.value.filter {
+                it.packageName in pkgs && (!it.applyRules || !it.routeThroughVpn)
+            }.map { it.copy(applyRules = true, routeThroughVpn = true, isCustomConfigured = true) }
+            if (toFix.isNotEmpty()) {
+                repository.upsertAppRulesBatch(toFix)
+            }
+            prefsRepo.update { it.copy(isolationSessionActive = true) }
+            IsolationBoxRuntime.startOrUpdatePersistentSession(app, pkgs)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
+            refreshSetupAudit()
+            emitMessage("Isolation Box turned ON (${pkgs.size} apps) — stays ON across app switches")
+        }
     }
 
     fun stopAndSealIsolationBox() {
@@ -2364,22 +2417,26 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         FirewallRuntimeHub.reloadVpnRules(app)
         NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
         refreshSetupAudit()
-        emitMessage("Isolation Box manually stopped & sealed")
+        emitMessage("Isolation Box turned OFF & temporary data cleared")
     }
 
     fun launchAppInsideIsolationBox(packageName: String) {
         viewModelScope.launch {
             val updated = preferences.value.isolatedPackages + packageName
-            if (packageName !in preferences.value.isolatedPackages) {
-                prefsRepo.update { it.copy(isolatedPackages = updated) }
+            val existing = appRules.value.firstOrNull { it.packageName == packageName }
+            if (existing != null && (!existing.applyRules || !existing.routeThroughVpn)) {
+                repository.upsertAppRulesBatch(
+                    listOf(existing.copy(applyRules = true, routeThroughVpn = true, isCustomConfigured = true))
+                )
             }
+            prefsRepo.update { it.copy(isolatedPackages = updated, isolationSessionActive = true) }
             val ok = IsolationBoxRuntime.launchIsolatedNativeApp(app, packageName, updated)
             FirewallRuntimeHub.reloadVpnRules(app)
             NetFvpCleanerWidgetProvider.refreshAllWidgets(app)
             if (ok) {
-                emitMessage("Launched in Persistent Isolation Box — stays active while switching apps")
+                emitMessage("Opened in Isolation Box — VPN, firewall & Isolation rules stay ON")
             } else {
-                emitMessage("Isolation Box ARMED for $packageName (no launcher activity found)")
+                emitMessage("Isolation Box turned ON for $packageName (no launch screen found)")
             }
         }
     }
@@ -2395,7 +2452,7 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 WebStorage.getInstance().deleteAllData()
             }
         }
-        emitMessage("Isolated Web Sandbox cookies, cache & storage shredded")
+        emitMessage("Cleared all Isolated Web Sandbox cookies, cache & tabs")
     }
 
     // Undo Snapshot Support for Bulk & Swipe Actions

@@ -3375,6 +3375,158 @@ class ExampleUnitTest {
         assertFalse(md.contains("pinHash"))
         assertFalse(md.contains("vaultPatternHash"))
     }
+
+    @Test
+    fun v18_isolationBox_ruleHold_sha256_and_webPrivacy() {
+        val evaluator = RuleEvaluator()
+        val isolatedPkg = "com.example.iso.hold"
+        val ruleBypass = AppRuleEntity(
+            packageName = isolatedPkg,
+            uid = 11500,
+            appName = "IsoHoldTest",
+            isSystemApp = false,
+            applyRules = false,
+            routeThroughVpn = false,
+            allowWifi = true,
+            allowForeground = true,
+            allowBackground = true
+        )
+        val fgNet = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = isolatedPkg
+        )
+
+        try {
+            // 1. Restart/reload safety: sessionActive=true persists isolation even if in-memory isRunning=false
+            IsolationBoxRuntime.setSessionForTesting(isRunning = false, packages = emptySet())
+            assertTrue(
+                IsolationBoxRuntime.isEffectivelyIsolated(
+                    packageName = isolatedPkg,
+                    isolatedPackages = setOf(isolatedPkg),
+                    sessionActive = true
+                )
+            )
+            assertFalse(
+                IsolationBoxRuntime.isEffectivelyIsolated(
+                    packageName = isolatedPkg,
+                    isolatedPackages = setOf(isolatedPkg),
+                    sessionActive = false
+                )
+            )
+
+            // 2. Blocks external plaintext DNS (port 53 to 8.8.8.8) & HTTP 80, allows local TUN DNS & HTTPS 443
+            val isoPrefs = FirewallPreferences(
+                isolatedPackages = setOf(isolatedPkg),
+                isolationSessionActive = true,
+                isolationBlockCleartextQuicStun = true,
+                isolationBlockBgAndLan = true,
+                isolationAirGapOffline = false
+            )
+            val externalDns = ParsedPacket(
+                ipVersion = 4, protocolNumber = 17, protocolName = "UDP",
+                sourceIp = "10.215.173.1", destIp = "8.8.8.8",
+                sourcePort = 52000, destPort = 53,
+                headerLength = 20, payloadOffset = 28, payloadLength = 32, totalLength = 60
+            )
+            val localTunDns = externalDns.copy(destIp = "10.215.173.2")
+            val http80 = externalDns.copy(protocolNumber = 6, protocolName = "TCP", destIp = "93.184.216.34", destPort = 80)
+            val https443 = http80.copy(destPort = 443, tlsSniDomain = "example.com")
+
+            val extDnsEval = evaluator.evaluatePacket(
+                uid = 11500, rule = ruleBypass, packet = externalDns, prefs = isoPrefs,
+                net = fgNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ISOLATION_BLOCKED, extDnsEval.decision)
+
+            val tunDnsEval = evaluator.evaluatePacket(
+                uid = 11500, rule = ruleBypass, packet = localTunDns, prefs = isoPrefs,
+                net = fgNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ALLOWED, tunDnsEval.decision)
+
+            val httpEval = evaluator.evaluatePacket(
+                uid = 11500, rule = ruleBypass, packet = http80, prefs = isoPrefs,
+                net = fgNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ISOLATION_BLOCKED, httpEval.decision)
+
+            val httpsEval = evaluator.evaluatePacket(
+                uid = 11500, rule = ruleBypass, packet = https443, prefs = isoPrefs,
+                net = fgNet, endpoints = emptyList(), dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.ALLOWED, httpsEval.decision)
+        } finally {
+            IsolationBoxRuntime.setSessionForTesting(isRunning = false, packages = emptySet())
+        }
+
+        // 3. Deterministic SHA-256 policy snapshot fingerprint (64 uppercase hex chars)
+        val hashA = IsolationBoxRuntime.computePolicyIntegritySha256(
+            isolatedPackages = setOf("com.a", "com.b"),
+            blockBgAndLan = true,
+            stripAds = true,
+            blockCleartextQuicStun = true,
+            blockIpLocation = true,
+            airGap = false,
+            forceProxy = false,
+            wipeClipboard = true
+        )
+        val hashAReordered = IsolationBoxRuntime.computePolicyIntegritySha256(
+            isolatedPackages = setOf("com.b", "com.a"),
+            blockBgAndLan = true,
+            stripAds = true,
+            blockCleartextQuicStun = true,
+            blockIpLocation = true,
+            airGap = false,
+            forceProxy = false,
+            wipeClipboard = true
+        )
+        val hashB = IsolationBoxRuntime.computePolicyIntegritySha256(
+            isolatedPackages = setOf("com.a", "com.b"),
+            blockBgAndLan = false,
+            stripAds = true,
+            blockCleartextQuicStun = true,
+            blockIpLocation = true,
+            airGap = false,
+            forceProxy = false,
+            wipeClipboard = true
+        )
+        assertEquals(64, hashA.length)
+        assertEquals(hashA, hashAReordered)
+        assertTrue(hashA != hashB)
+
+        // 4. Web Sandbox HTTPS auto-upgrade, tracking param stripper & executable download blocker
+        assertEquals("https://example.org/page", IsolationBoxRuntime.upgradeHttpToHttps("http://example.org/page"))
+        assertEquals("http://localhost:8080/test", IsolationBoxRuntime.upgradeHttpToHttps("http://localhost:8080/test"))
+        assertEquals("http://192.168.1.1/status", IsolationBoxRuntime.upgradeHttpToHttps("http://192.168.1.1/status"))
+        assertEquals(
+            "https://news.example/article?id=42#top",
+            IsolationBoxRuntime.stripTrackingParams("https://news.example/article?utm_source=social&id=42&fbclid=xyz&gclid=123#top")
+        )
+        assertTrue(IsolationBoxRuntime.isBlockedDownloadUrl("https://evil.test/app.apk?token=1"))
+        assertTrue(IsolationBoxRuntime.isBlockedDownloadUrl("https://evil.test/drop.sh"))
+        assertTrue(IsolationBoxRuntime.isBlockedDownloadUrl("https://evil.test/payload.dex"))
+        assertFalse(IsolationBoxRuntime.isBlockedDownloadUrl("https://docs.example/manual.pdf"))
+
+        // 5. Offline Auto-Guard Intelligence flags missing rule hold and hardens safely (no offline lockout)
+        val weakPrefs = FirewallPreferences(
+            isolatedPackages = setOf(isolatedPkg),
+            isolationSessionActive = false,
+            isolationBlockCleartextQuicStun = false,
+            isolationBlockBgAndLan = false,
+            isolationAirGapOffline = false
+        )
+        val report = com.example.vpn.SecurityImpactGuard.evaluateIsolationAdvisor(weakPrefs, listOf(ruleBypass))
+        assertTrue(report.needsHardening)
+        assertEquals(1, report.appsMissingRuleHold)
+        val hardened = com.example.vpn.SecurityImpactGuard.hardenIsolationPrefs(weakPrefs)
+        assertTrue(hardened.isolationBlockCleartextQuicStun)
+        assertTrue(hardened.isolationBlockBgAndLan)
+        assertTrue(hardened.isolationStripAdsTrackers)
+        assertTrue(hardened.dohEnabled)
+        assertFalse(hardened.isolationAirGapOffline)
+    }
 }
+
 
 

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.security.MessageDigest
 import java.util.UUID
 
 data class IsolationSessionState(
@@ -30,7 +31,7 @@ data class IsolationSessionState(
 /**
  * Persistent in-memory + foreground-service anchored runtime for the App Isolation Box.
  * Switching apps, pressing Home, or locking the screen NEVER turns off or resets this session;
- * isolation remains continuously enforced until the user explicitly taps "Stop & Seal Isolation".
+ * isolation remains continuously enforced until the user explicitly taps "Turn OFF & Clear Data".
  */
 object IsolationBoxRuntime {
 
@@ -40,6 +41,92 @@ object IsolationBoxRuntime {
     fun isPackageActivelyIsolated(packageName: String): Boolean {
         val current = _state.value
         return current.isRunning && packageName in current.activePackages
+    }
+
+    /**
+     * Authoritative check used across VPN routing and RuleEvaluator so isolated apps
+     * NEVER slip outside the tunnel across restarts, rule reloads, or toggles.
+     */
+    fun isEffectivelyIsolated(
+        packageName: String,
+        isolatedPackages: Set<String>,
+        sessionActive: Boolean
+    ): Boolean {
+        if (isPackageActivelyIsolated(packageName)) return true
+        return packageName in isolatedPackages && (_state.value.isRunning || sessionActive)
+    }
+
+    /**
+     * Real SHA-256 integrity fingerprint of the active Isolation Box policy snapshot.
+     * Note: SHA-256 verifies rule/session integrity; live network encryption uses HTTPS/TLS (AES-256-GCM/ChaCha20) + DoH.
+     */
+    fun computePolicyIntegritySha256(
+        isolatedPackages: Set<String>,
+        blockBgAndLan: Boolean,
+        stripAds: Boolean,
+        blockCleartextQuicStun: Boolean,
+        blockIpLocation: Boolean,
+        airGap: Boolean,
+        forceProxy: Boolean,
+        wipeClipboard: Boolean
+    ): String {
+        val canonical = buildString {
+            append(isolatedPackages.sorted().joinToString(","))
+            append("|bg=").append(blockBgAndLan)
+            append("|ads=").append(stripAds)
+            append("|tls=").append(blockCleartextQuicStun)
+            append("|ip=").append(blockIpLocation)
+            append("|air=").append(airGap)
+            append("|px=").append(forceProxy)
+            append("|clip=").append(wipeClipboard)
+        }
+        return runCatching {
+            MessageDigest.getInstance("SHA-256")
+                .digest(canonical.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .uppercase()
+        }.getOrDefault("")
+    }
+
+    private val TRACKING_QUERY_PARAMS = setOf(
+        "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+        "utm_id", "fbclid", "gclid", "dclid", "yclid", "mc_eid", "msclkid",
+        "_hsenc", "_hsmi", "igshid", "si", "ref_src", "mkt_tok"
+    )
+
+    private val BLOCKED_DOWNLOAD_EXTENSIONS = listOf(
+        ".apk", ".xapk", ".apks", ".dex", ".so", ".jar", ".exe", ".msi", ".bat", ".sh"
+    )
+
+    fun upgradeHttpToHttps(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true)) return trimmed
+        val afterScheme = trimmed.substring(7)
+        val hostPart = afterScheme.substringBefore('/').substringBefore('?').substringBefore(':').lowercase()
+        if (hostPart == "localhost" || hostPart.startsWith("127.") || hostPart.startsWith("10.") || hostPart.startsWith("192.168.")) {
+            return trimmed
+        }
+        return "https://$afterScheme"
+    }
+
+    fun stripTrackingParams(rawUrl: String): String {
+        val hashSplit = rawUrl.split('#', limit = 2)
+        val baseAndQuery = hashSplit[0]
+        val fragment = if (hashSplit.size > 1) "#${hashSplit[1]}" else ""
+        val qIdx = baseAndQuery.indexOf('?')
+        if (qIdx < 0) return rawUrl
+        val base = baseAndQuery.substring(0, qIdx)
+        val query = baseAndQuery.substring(qIdx + 1)
+        val kept = query.split('&').filter { pair ->
+            val key = pair.substringBefore('=').lowercase()
+            key.isNotBlank() && key !in TRACKING_QUERY_PARAMS
+        }
+        return if (kept.isEmpty()) base + fragment else "$base?${kept.joinToString("&")}$fragment"
+    }
+
+    fun isBlockedDownloadUrl(rawUrl: String): Boolean {
+        val pathOnly = rawUrl.substringBefore('?').substringBefore('#').lowercase()
+        return BLOCKED_DOWNLOAD_EXTENSIONS.any { pathOnly.endsWith(it) }
     }
 
     internal fun setSessionForTesting(isRunning: Boolean, packages: Set<String>) {
@@ -209,11 +296,12 @@ object IsolationBoxRuntime {
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return "https://duckduckgo.com/"
-        return when {
-            trimmed.startsWith("https://", ignoreCase = true) ||
-                trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+        val resolved = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("http://", ignoreCase = true) -> upgradeHttpToHttps(trimmed)
             trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
             else -> "https://duckduckgo.com/?q=${android.net.Uri.encode(trimmed)}"
         }
+        return stripTrackingParams(resolved)
     }
 }

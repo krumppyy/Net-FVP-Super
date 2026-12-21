@@ -594,13 +594,13 @@ fun DashboardScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "ISOLATION BOX ARMED · ${isolationState.activePackages.size} APPS",
+                                text = "ISOLATION BOX ON · ${isolationState.activePackages.size} APPS",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = tactical.cyanAccent,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Stays ON across app switches · ${isolationState.leaksBlockedInSession} leak(s) sealed",
+                                text = "Stays ON across app switches · ${isolationState.leaksBlockedInSession} leak(s) blocked",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -608,14 +608,14 @@ fun DashboardScreen(
                         FilledTonalButton(
                             onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_ISOLATION) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier.height(48.dp)
                         ) { Text("Open", style = MaterialTheme.typography.labelSmall) }
                         Spacer(Modifier.width(4.dp))
                         FilledTonalButton(
                             onClick = onStopIsolationBox,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) { Text("Seal", style = MaterialTheme.typography.labelSmall, color = tactical.threat) }
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("Turn OFF", style = MaterialTheme.typography.labelSmall, color = tactical.threat) }
                     }
                 }
             }

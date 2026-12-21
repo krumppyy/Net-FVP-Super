@@ -1128,6 +1128,7 @@ fun NetFvpSuperAppRoot(
                                         showWebSandbox = true
                                     },
                                     onShredWebSandbox = { viewModel.shredWebSandboxData() },
+                                    onHardenIsolationBox = { viewModel.hardenIsolationBoxRules() },
                                     onRunIntelligentAutoScan = { force -> viewModel.runIntelligentAutoScan(force) },
                                     onSetDailyCleanerAutoCheck = { enabled -> viewModel.setDailyCleanerAutoCheck(enabled) },
                                     onRequestPinCleanerWidget = { viewModel.requestPinCleanerWidget() },
