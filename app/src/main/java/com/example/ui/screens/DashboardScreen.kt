@@ -791,10 +791,15 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         FilledTonalButton(
+                            onClick = { onOpenToolsSubTab(TOOLS_SUBTAB_AUDIT_LAB) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1f).testTag("dashboard_open_audit_lab")
+                        ) { Text("System Audit Lab", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                        FilledTonalButton(
                             onClick = onOpenTutorialGuide,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Novice Tutorial & Guide", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Tutorial & Guide", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                     }
                     if (antiDisconnectKillers.isNotEmpty() || prefs.preventAutoDisconnect) {
                         val killerWarn = antiDisconnectKillers.isNotEmpty()

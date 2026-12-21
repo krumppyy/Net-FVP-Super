@@ -142,6 +142,12 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _wifiSecurityReport = MutableStateFlow(com.example.vpn.WifiSecurityReport())
     val wifiSecurityReport: StateFlow<com.example.vpn.WifiSecurityReport> = _wifiSecurityReport.asStateFlow()
 
+    private val _auditLabReport = MutableStateFlow(com.example.tools.SystemAuditLabReport())
+    val auditLabReport: StateFlow<com.example.tools.SystemAuditLabReport> = _auditLabReport.asStateFlow()
+
+    private val _isScanningAuditLab = MutableStateFlow(false)
+    val isScanningAuditLab: StateFlow<Boolean> = _isScanningAuditLab.asStateFlow()
+
     private val _lastWeaknessAlert = MutableStateFlow<com.example.data.model.SecurityRiskWarning?>(null)
     val lastWeaknessAlert: StateFlow<com.example.data.model.SecurityRiskWarning?> = _lastWeaknessAlert.asStateFlow()
 
@@ -700,6 +706,82 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         updatePreferences { cur -> com.example.vpn.WifiSecurityGuard.applyWifiHardening(cur) }
         refreshWifiSecurityGuard()
         emitMessage("Wi-Fi Vulnerability Guard hardened: DoH, IPv6, DNS Rebinding, LAN & HTTP protections ON")
+    }
+
+    fun runSystemAuditLab() {
+        if (_isScanningAuditLab.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isScanningAuditLab.value = true
+            try {
+                val rules = repository.getAllRulesSnapshot()
+                val report = com.example.tools.SystemAuditLabEngine.runFullAudit(
+                    context = app,
+                    rules = rules,
+                    grantedSafTreeUris = preferences.value.cleanerTreeUris
+                )
+                _auditLabReport.value = report
+                val baseDetect = com.example.vpn.DeviceModeOptimizer.detectRootEnvironment()
+                _rootDetection.value = baseDetect
+                _isSuDetected.value = report.rootReport.isRooted
+                val targetMode = if (report.rootReport.isRooted) {
+                    com.example.data.model.DeviceRootMode.ROOT_HYBRID
+                } else {
+                    com.example.data.model.DeviceRootMode.NON_ROOT_VPN
+                }
+                if (preferences.value.deviceRootMode != targetMode) {
+                    prefsRepo.update { cur -> com.example.vpn.DeviceModeOptimizer.applyMode(cur, targetMode) }
+                    FirewallRuntimeHub.reloadVpnRules(app)
+                }
+                emitMessage("Audit Lab finished: ${report.overallScore}/100 · ${report.findings.size} finding(s) · ${report.rootReport.modeLabel}")
+            } finally {
+                _isScanningAuditLab.value = false
+            }
+        }
+    }
+
+    fun autoFixSafeAuditLabIssues() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val targets = _auditLabReport.value.findings
+                .filter { it.isAutoSafeFixable && it.packageName != null }
+                .mapNotNull { it.packageName }
+                .distinct()
+            if (targets.isEmpty()) {
+                emitMessage("No auto-fixable debuggable user apps pending.")
+                return@launch
+            }
+            targets.forEach { pkg -> blockPackageFromAudit(pkg) }
+            emitMessage("Blocked internet for ${targets.size} debuggable user app(s). Re-scanning...")
+            _isScanningAuditLab.value = false
+            runSystemAuditLab()
+        }
+    }
+
+    fun handleAuditLabAction(finding: com.example.tools.AuditLabFinding, onOpenCleanerFolders: () -> Unit) {
+        when (finding.fixType) {
+            com.example.tools.AuditLabFixType.BLOCK_NET -> {
+                finding.packageName?.let { pkg ->
+                    blockPackageFromAudit(pkg)
+                    runSystemAuditLab()
+                }
+            }
+            com.example.tools.AuditLabFixType.LOCK_APP -> {
+                finding.packageName?.let { pkg ->
+                    setAppLocked(pkg, true)
+                    emitMessage("Locked $pkg behind Vault Lock")
+                    runSystemAuditLab()
+                }
+            }
+            com.example.tools.AuditLabFixType.OPEN_APP_INFO -> {
+                finding.packageName?.let { openSystemAppDetails(it) }
+            }
+            com.example.tools.AuditLabFixType.OPEN_OVERLAY_SETTINGS -> {
+                finding.packageName?.let { openAppOsPermissions(it, true) }
+            }
+            com.example.tools.AuditLabFixType.OPEN_CLEANER_FOLDERS -> onOpenCleanerFolders()
+            com.example.tools.AuditLabFixType.COPY_EXPERT_SNIPPET -> {
+                copyPlainText(finding.title, finding.expertSnippet)
+            }
+        }
     }
 
     fun switchDeviceRootModeOneTap(targetMode: com.example.data.model.DeviceRootMode) {

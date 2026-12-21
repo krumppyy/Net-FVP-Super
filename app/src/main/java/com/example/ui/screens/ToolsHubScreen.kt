@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -88,6 +89,7 @@ const val TOOLS_SUBTAB_APPLOCK = 4
 const val TOOLS_SUBTAB_UNINSTALLER = 5
 const val TOOLS_SUBTAB_PERMISSIONS = 6
 const val TOOLS_SUBTAB_ADVISOR = 7
+const val TOOLS_SUBTAB_AUDIT_LAB = 8
 
 @Composable
 fun ToolsHubScreen(
@@ -180,9 +182,18 @@ fun ToolsHubScreen(
     onOpenOverlaySettings: (String) -> Unit = {},
     wifiSecurityReport: com.example.vpn.WifiSecurityReport? = null,
     onRefreshWifiSecurity: () -> Unit = {},
-    onAutoHardenWifi: () -> Unit = {}
+    onAutoHardenWifi: () -> Unit = {},
+    auditLabReport: com.example.tools.SystemAuditLabReport = com.example.tools.SystemAuditLabReport(),
+    isScanningAuditLab: Boolean = false,
+    onRunAuditLabScan: () -> Unit = {},
+    onAutoFixAuditLab: () -> Unit = {},
+    onRecheckAuditLabRoot: () -> Unit = {},
+    onAuditLabFindingAction: (com.example.tools.AuditLabFinding, () -> Unit) -> Unit = { _, _ -> },
+    onCopyAuditLabReport: (String) -> Unit = {},
+    onCopyAuditLabSnippet: (String, String) -> Unit = { _, _ -> },
+    onOpenTutorialGuide: () -> Unit = {}
 ) {
-    var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 7)) }
+    var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 8)) }
 
     LaunchedEffect(selectedSubTab) {
         if (selectedSubTab == TOOLS_SUBTAB_UNINSTALLER && uninstallApps.isEmpty()) {
@@ -191,6 +202,8 @@ fun ToolsHubScreen(
             onRefreshPermissions()
         } else if (selectedSubTab == TOOLS_SUBTAB_ADVISOR) {
             onRefreshSetupAudit()
+        } else if (selectedSubTab == TOOLS_SUBTAB_AUDIT_LAB && auditLabReport.scannedAtMs == 0L && !isScanningAuditLab) {
+            onRunAuditLabScan()
         }
     }
 
@@ -277,6 +290,18 @@ fun ToolsHubScreen(
                     )
                 },
                 modifier = Modifier.testTag("tools_tab_advisor")
+            )
+            FilterChip(
+                selected = selectedSubTab == TOOLS_SUBTAB_AUDIT_LAB,
+                onClick = { selectedSubTab = TOOLS_SUBTAB_AUDIT_LAB },
+                leadingIcon = { Icon(Icons.Filled.BugReport, null, Modifier.size(16.dp)) },
+                label = {
+                    Text(
+                        if (auditLabReport.findings.isNotEmpty()) "Audit Lab (${auditLabReport.findings.size})" else "Audit Lab",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                },
+                modifier = Modifier.testTag("tools_tab_audit_lab")
             )
         }
 
@@ -381,7 +406,7 @@ fun ToolsHubScreen(
                 onCopyAdbScript = onCopyAdbPermissionScript,
                 onApplyPresetBulk = onApplyPermissionPresetBulk
             )
-            else -> SetupAdvisorSubScreen(
+            TOOLS_SUBTAB_ADVISOR -> SetupAdvisorSubScreen(
                 flaws = setupFlaws,
                 onRefresh = onRefreshSetupAudit,
                 onApplyFix = onApplySetupFlawFix,
@@ -397,6 +422,20 @@ fun ToolsHubScreen(
                 wifiSecurityReport = wifiSecurityReport,
                 onRefreshWifiSecurity = onRefreshWifiSecurity,
                 onAutoHardenWifi = onAutoHardenWifi
+            )
+            else -> SystemAuditLabSubScreen(
+                report = auditLabReport,
+                isScanning = isScanningAuditLab,
+                onRunFullScan = onRunAuditLabScan,
+                onAutoFixSafeIssues = onAutoFixAuditLab,
+                onRecheckRoot = onRecheckAuditLabRoot,
+                onFindingAction = { finding ->
+                    onAuditLabFindingAction(finding) { selectedSubTab = TOOLS_SUBTAB_CLEANER }
+                },
+                onCopySanitizedReport = onCopyAuditLabReport,
+                onCopySnippet = onCopyAuditLabSnippet,
+                onOpenCleanerFolders = { selectedSubTab = TOOLS_SUBTAB_CLEANER },
+                onOpenTutorialGuide = onOpenTutorialGuide
             )
         }
     }

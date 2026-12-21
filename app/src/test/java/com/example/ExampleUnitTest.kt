@@ -3284,6 +3284,97 @@ class ExampleUnitTest {
         assertTrue(hardenedWifi.blockStunWebRtcLeaks)
         assertTrue(hardenedWifi.blockHomographPhishingDns)
     }
+
+    @Test
+    fun v17_systemAuditLab_rootChecker_and_zeroGoogleReport() {
+        // 1. APK flag posture (read-only audit, never patches third-party APKs)
+        val debugFindings = com.example.tools.SystemAuditLabEngine.evaluateApkPosture(
+            packageName = "com.example.sideloaded",
+            appName = "Sketchy App",
+            isSystemApp = false,
+            isSideloaded = true,
+            isDebuggable = true,
+            usesCleartextTraffic = true,
+            allowBackup = true,
+            targetSdk = 28,
+            isNetworkBlocked = false,
+            isAppLocked = false,
+            deviceSdk = 35
+        )
+        assertTrue(debugFindings.any { it.id == "apk_debuggable_com.example.sideloaded" && it.severity == com.example.tools.AuditLabSeverity.CRITICAL && it.isAutoSafeFixable })
+        assertTrue(debugFindings.any { it.id == "apk_cleartext_com.example.sideloaded" })
+        assertTrue(debugFindings.any { it.id == "apk_backup_com.example.sideloaded" })
+        assertTrue(debugFindings.any { it.id == "apk_old_sdk_com.example.sideloaded" })
+
+        val cleanFindings = com.example.tools.SystemAuditLabEngine.evaluateApkPosture(
+            packageName = "com.example.clean",
+            appName = "Clean App",
+            isSystemApp = false,
+            isSideloaded = false,
+            isDebuggable = false,
+            usesCleartextTraffic = false,
+            allowBackup = false,
+            targetSdk = 35,
+            isNetworkBlocked = false,
+            isAppLocked = false,
+            deviceSdk = 35
+        )
+        assertTrue(cleanFindings.isEmpty())
+
+        // 2. Shared storage artifact detection
+        val secretArt = com.example.tools.SystemAuditLabEngine.classifyStorageArtifact("server_key.pem", 2048L, "Download")
+        assertNotNull(secretArt)
+        assertEquals(com.example.tools.AuditLabSeverity.HIGH, secretArt!!.severity)
+
+        val apkArt = com.example.tools.SystemAuditLabEngine.classifyStorageArtifact("old.apk", 5_000_000L, "Download")
+        assertNotNull(apkArt)
+        assertEquals(com.example.tools.AuditLabSeverity.MEDIUM, apkArt!!.severity)
+
+        val binArt = com.example.tools.SystemAuditLabEngine.classifyStorageArtifact("payload.dex", 12_000L, "Download")
+        assertNotNull(binArt)
+        assertEquals(com.example.tools.AuditLabSeverity.HIGH, binArt!!.severity)
+
+        org.junit.Assert.assertNull(com.example.tools.SystemAuditLabEngine.classifyStorageArtifact("family_photo.jpg", 300_000L, "Pictures"))
+
+        // 3. Honest unbiased audit score (never falsely inflates non-root to 100/100)
+        val nonRootReport = com.example.tools.DetailedRootReport(isRooted = false, modeLabel = "NON-ROOTED MODE")
+        val (cleanNonRootScore, _) = com.example.tools.SystemAuditLabEngine.computeUnbiasedAuditScore(
+            rootReport = nonRootReport,
+            debuggableUserApps = 0,
+            cleartextUserApps = 0,
+            storageHighRiskCount = 0,
+            storageFoldersGranted = 1
+        )
+        assertTrue(cleanNonRootScore in 85..93)
+
+        val (riskyScore, _) = com.example.tools.SystemAuditLabEngine.computeUnbiasedAuditScore(
+            rootReport = nonRootReport,
+            debuggableUserApps = 2,
+            cleartextUserApps = 3,
+            storageHighRiskCount = 2,
+            storageFoldersGranted = 1
+        )
+        assertTrue(riskyScore < cleanNonRootScore)
+
+        // 4. Competitor comparisons & sanitized export (zero Google/Vault secrets)
+        val comps = com.example.tools.SystemAuditLabEngine.buildCompetitorComparisons()
+        assertTrue(comps.size >= 4)
+        val md = com.example.tools.SystemAuditLabEngine.buildSanitizedMarkdownReport(
+            rootReport = nonRootReport,
+            totalApps = 50,
+            debuggableCount = 1,
+            cleartextCount = 2,
+            backupCount = 1,
+            oldSdkCount = 3,
+            storageArtifacts = 1,
+            score = riskyScore,
+            findings = debugFindings
+        )
+        assertTrue(md.contains("NON-ROOTED MODE"))
+        assertTrue(md.contains("0 Google/Firebase SDKs"))
+        assertFalse(md.contains("pinHash"))
+        assertFalse(md.contains("vaultPatternHash"))
+    }
 }
 
 

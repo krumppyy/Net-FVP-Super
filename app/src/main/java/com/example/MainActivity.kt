@@ -215,6 +215,8 @@ fun NetFvpSuperAppRoot(
     val rootDetection by viewModel.rootDetection.collectAsStateWithLifecycle()
     val isSuDetected by viewModel.isSuDetected.collectAsStateWithLifecycle()
     val wifiSecurityReport by viewModel.wifiSecurityReport.collectAsStateWithLifecycle()
+    val auditLabReport by viewModel.auditLabReport.collectAsStateWithLifecycle()
+    val isScanningAuditLab by viewModel.isScanningAuditLab.collectAsStateWithLifecycle()
     val lastWeaknessAlert by viewModel.lastWeaknessAlert.collectAsStateWithLifecycle()
     val securityWarnings by viewModel.securityWarnings.collectAsStateWithLifecycle()
     val totalAuditReport by viewModel.totalAuditReport.collectAsStateWithLifecycle()
@@ -1206,7 +1208,21 @@ fun NetFvpSuperAppRoot(
                                     onOpenOverlaySettings = { pkg -> viewModel.openAppOsPermissions(pkg, true) },
                                     wifiSecurityReport = wifiSecurityReport,
                                     onRefreshWifiSecurity = { viewModel.refreshWifiSecurityGuard() },
-                                    onAutoHardenWifi = { viewModel.applyWifiHardeningNow() }
+                                    onAutoHardenWifi = { viewModel.applyWifiHardeningNow() },
+                                    auditLabReport = auditLabReport,
+                                    isScanningAuditLab = isScanningAuditLab,
+                                    onRunAuditLabScan = { viewModel.runSystemAuditLab() },
+                                    onAutoFixAuditLab = { viewModel.autoFixSafeAuditLabIssues() },
+                                    onRecheckAuditLabRoot = {
+                                        viewModel.redetectRootAndAutoTune(silentIfUnchanged = false)
+                                        viewModel.runSystemAuditLab()
+                                    },
+                                    onAuditLabFindingAction = { finding, openFolders ->
+                                        viewModel.handleAuditLabAction(finding, openFolders)
+                                    },
+                                    onCopyAuditLabReport = { md -> viewModel.copyPlainText("System Audit Lab Report", md) },
+                                    onCopyAuditLabSnippet = { title, snippet -> viewModel.copyPlainText(title, snippet) },
+                                    onOpenTutorialGuide = { showTutorialGuide = true }
                                 )
                             }
 

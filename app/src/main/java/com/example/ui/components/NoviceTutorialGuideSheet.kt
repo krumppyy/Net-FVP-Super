@@ -399,6 +399,35 @@ private val GUIDEBOOK_CHAPTERS = listOf(
                 safetyTip = "Grant Android OS Location permissions sparingly — Net FVP blocks Geo-IP/A-GPS network endpoints, and links straight to OS Location Settings for GPS toggles."
             )
         )
+    ),
+    TutorialChapter(
+        number = 15,
+        title = "System Audit Lab, Root Checker & Zero-Google Diagnostics",
+        summary = "Separate read-only lab for APK security flags, user-granted storage artifacts, Auto/Pro/Expert modes, Root Checker & sanitized ADB/AI export.",
+        icon = Icons.Filled.Security,
+        topics = listOf(
+            TutorialTopic(
+                title = "Auto-Intelligent, Pro & Expert Modes (What Each Does)",
+                whatItDoes = "Auto-Intelligent translates findings into plain English and offers a single 1-tap safe fix (blocking internet for debuggable third-party apps). Pro shows exact flags, package names, and per-app actions. Expert shows read-only ADB checks and developer manifest hardening snippets for your own apps.",
+                exactButtons = "Open Tools > Audit Lab (or tap 'System Audit Lab' on Home). Switch between Auto, Pro, and Expert chips at the top, then tap 'Run Full Audit'.",
+                realWorldExample = "Spot a sideloaded app with FLAG_DEBUGGABLE or cleartext HTTP enabled? Use Auto-Fix to cut its internet immediately, or switch to Expert to copy the read-only dumpsys verification command.",
+                safetyTip = "This lab is strictly read-only: Android signature rules prohibit modifying or injecting debug flags into third-party signed APKs, so Net FVP Super never tampers with other apps."
+            ),
+            TutorialTopic(
+                title = "Root Checker & Automatic Permission Adaptation",
+                whatItDoes = "Checks su binaries, Magisk/KernelSU/APatch artifacts, legacy Superuser APKs, ROM signing keys, BusyBox, and ro.debuggable. Automatically tunes the engine and displays ROOTED MODE or NON-ROOTED MODE across the top bar, Home, and Settings.",
+                exactButtons = "Tap 'Check' inside Root Checker (inside Audit Lab) or 'Re-Detect Device & Auto-Tune' in Settings > Device Mode. In Rooted Mode, Settings unlocks copyable Apply and Rollback iptables scripts.",
+                realWorldExample = "On a standard unrooted phone, Net FVP Super runs tuned Non-Root VpnService with zero root attempts. On a genuinely rooted phone, it adapts to Rooted Hybrid and provides inspectable scripts.",
+                safetyTip = "Net FVP Super never runs exploits to root a device and never executes hidden root shell commands behind your back."
+            ),
+            TutorialTopic(
+                title = "Storage Artifact Scan & Zero-Google Report Export",
+                whatItDoes = "Scans folders you explicitly grant via Android's folder picker (Downloads, WhatsApp Media, etc.) for loose APKs, .env/.pem/.jks key files, loose .dex/.so binaries, and huge debug logs — with zero Google, Firebase, or cloud AI SDK dependencies.",
+                exactButtons = "Tap 'Folders' inside System Audit Lab to grant or review folders, then tap 'Copy Report' to export a sanitized Markdown summary (no Vault passwords or notes) that you can paste manually into ADB, Antigravity, or any external AI tool.",
+                realWorldExample = "Accidentally saved a server .pem or .env file in Downloads? Audit Lab flags it as HIGH severity so you can move or shred it safely.",
+                safetyTip = "Because of Android Scoped Storage (Android 11+), non-root apps cannot read other apps' private /data/data folders — keeping your apps isolated."
+            )
+        )
     )
 )
 
