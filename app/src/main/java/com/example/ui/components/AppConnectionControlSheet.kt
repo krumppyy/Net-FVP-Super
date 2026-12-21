@@ -175,7 +175,9 @@ fun AppFirewallInspectorSheet(
     onSetBlockWebRtcStunTurn: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockSmtpMailRelay: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockRemoteDesktopP2p: (String, Boolean) -> Unit = { _, _ -> },
-    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> }
+    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> },
+    onSetAntiKick: (String, Boolean) -> Unit = { _, _ -> },
+    onSetAntiBlock: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tactical = LocalTacticalColors.current
@@ -860,7 +862,9 @@ fun AppFirewallInspectorSheet(
                     onSetBlockWebRtcStunTurn = onSetBlockWebRtcStunTurn,
                     onSetBlockSmtpMailRelay = onSetBlockSmtpMailRelay,
                     onSetBlockRemoteDesktopP2p = onSetBlockRemoteDesktopP2p,
-                    onSetBlockCloudStorageExfil = onSetBlockCloudStorageExfil
+                    onSetBlockCloudStorageExfil = onSetBlockCloudStorageExfil,
+                    onSetAntiKick = onSetAntiKick,
+                    onSetAntiBlock = onSetAntiBlock
                 )
             } else {
                 // TAB 2: PER-APP CONNECTIONS, SOLVED & REVERSE-RESOLVED DOMAINS, AND 1-TAP CONNECTION LOCKING

@@ -98,14 +98,17 @@ import com.example.data.model.ActiveNetworkState
 import com.example.data.model.ActiveTransport
 import com.example.data.model.AutoIntelligentMode
 import com.example.data.model.DeviceHealthSnapshot
+import com.example.data.model.DeviceRootMode
 import com.example.data.model.DeviceSecurityAuditReport
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.SecurityRiskWarning
 import com.example.data.model.SetupFlawItem
 import com.example.data.model.SetupFlawSeverity
 import com.example.data.model.TacticalProfile
 import com.example.data.model.ThroughputPoint
 import com.example.isolation.IsolationSessionState
 import com.example.ui.PermissionReadinessState
+import com.example.ui.components.SimpleHomeView
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoMetricLargeStyle
 import com.example.ui.theme.MonoTelemetryStyle
@@ -174,8 +177,44 @@ fun DashboardScreen(
     setupFlaws: List<SetupFlawItem> = emptyList(),
     onRunQuickScan: () -> Unit = {},
     onApplySetupFix: (SetupFlawItem) -> Unit = {},
-    onSelectAutoIntelligentMode: (AutoIntelligentMode) -> Unit = {}
+    onSelectAutoIntelligentMode: (AutoIntelligentMode) -> Unit = {},
+    auditScore: Int = 0,
+    securityWarnings: List<SecurityRiskWarning> = emptyList(),
+    isSuDetected: Boolean = false,
+    onApplySimplePreset: (String) -> Unit = {},
+    onSwitchRootMode: (DeviceRootMode) -> Unit = {},
+    onSwitchToProMode: () -> Unit = {},
+    onSaveMySettings: () -> Unit = {},
+    onRestoreBaseDefaults: () -> Unit = {},
+    onBackToMySettings: () -> Unit = {},
+    onFixWarning: (SecurityRiskWarning) -> Unit = {},
+    onOpenAudit: () -> Unit = {}
 ) {
+    if (prefs.isSimpleUiMode) {
+        SimpleHomeView(
+            isVpnRunning = isVpnRunning,
+            prefs = prefs,
+            blockedTotal = blockedTotal,
+            adsBlocked = adsBlocked,
+            blockedAppsCount = blockedAppsCount,
+            totalAppsCount = totalAppsCount,
+            auditScore = auditScore,
+            warnings = securityWarnings,
+            isSuDetected = isSuDetected,
+            onToggleShield = onToggleShield,
+            onApplySimplePreset = onApplySimplePreset,
+            onSwitchRootMode = onSwitchRootMode,
+            onSwitchToProMode = onSwitchToProMode,
+            onSaveMySettings = onSaveMySettings,
+            onRestoreBaseDefaults = onRestoreBaseDefaults,
+            onBackToMySettings = onBackToMySettings,
+            onFixWarning = onFixWarning,
+            onOpenApps = onNavigateToApps,
+            onOpenAudit = onOpenAudit
+        )
+        return
+    }
+
     val tactical = LocalTacticalColors.current
     val securityScore = remember(prefs, isVpnRunning, activeNetwork.isWifiUnsecured) {
         prefs.computeSecurityScore(isVpnRunning, activeNetwork.isWifiUnsecured)
@@ -197,6 +236,47 @@ fun DashboardScreen(
                 securityScore = securityScore,
                 onToggleShield = onToggleShield
             )
+        }
+
+        // Pro Mode compact status strip: Audit score + Non-Root/Root + active guard warnings
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, tactical.cardBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenAudit)
+                    .testTag("dashboard_pro_audit_strip")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Audit $auditScore/100 · ${if (prefs.deviceRootMode == DeviceRootMode.ROOT_HYBRID) "Root Hybrid" else "Non-Root VPN"}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (securityWarnings.isEmpty()) "All core switches hardened · Tap for full comparison"
+                            else "${securityWarnings.size} weakened setting(s) detected · Tap to fix",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (securityWarnings.isEmpty()) tactical.safe else tactical.warning
+                        )
+                    }
+                    Text(
+                        text = if (securityWarnings.isEmpty()) "View" else "Review",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         // 1-Tap Smart Health & Quick-Fix Bar

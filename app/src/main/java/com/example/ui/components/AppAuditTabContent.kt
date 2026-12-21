@@ -92,7 +92,9 @@ fun AppAuditAndPolicyTab(
     onSetBlockWebRtcStunTurn: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockSmtpMailRelay: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockRemoteDesktopP2p: (String, Boolean) -> Unit = { _, _ -> },
-    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> }
+    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> },
+    onSetAntiKick: (String, Boolean) -> Unit = { _, _ -> },
+    onSetAntiBlock: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val isSelfApp = rule.packageName == context.packageName
@@ -360,6 +362,32 @@ fun AppAuditAndPolicyTab(
                     color = tactical.cyanAccent,
                     fontWeight = FontWeight.Bold
                 )
+                TacticalSwitchRow(
+                    title = "Anti-Kick (Separate Control)",
+                    subtitle = "Blocks separate kick, force-evict, logout & server-cut signaling endpoints for this app",
+                    isRightSelected = rule.antiKickEnabled,
+                    leftLabel = "OPEN",
+                    rightLabel = "PROTECTED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Kick side-channels open (less safe) · Tap PROTECTED",
+                    rightStatusHint = "Side-channel kick signals blocked (safe)",
+                    onToggle = { onSetAntiKick(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
+                TacticalSwitchRow(
+                    title = "Anti-Block (Separate Control)",
+                    subtitle = "Blocks separate room-lock, PIN-challenge & blocking overlay signaling endpoints for this app",
+                    isRightSelected = rule.antiBlockEnabled,
+                    leftLabel = "OPEN",
+                    rightLabel = "PROTECTED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Lock/block side-channels open (less safe) · Tap PROTECTED",
+                    rightStatusHint = "Side-channel lock & overlay triggers blocked (safe)",
+                    onToggle = { onSetAntiBlock(rule.packageName, it) }
+                )
+                HorizontalDivider(color = tactical.cardBorder)
                 TacticalSwitchRow(
                     title = "Disable PIN-Lock Triggers",
                     subtitle = "Blocks separate room-lock/PIN-challenge side-channel endpoints",

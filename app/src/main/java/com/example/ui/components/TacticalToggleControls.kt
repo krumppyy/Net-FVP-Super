@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
@@ -47,9 +48,8 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalTacticalColors
 
 /**
- * Unambiguous two-sided pill toggle that explicitly prints BOTH states (e.g. OPEN vs BLOCKED)
- * directly on the left and right sides, highlights the active side with icon + color,
- * and shows a hover/long-press tooltip telling the user exactly what clicking will do.
+ * Minimal, zero-glow two-sided pill toggle that explicitly prints BOTH states (e.g. OPEN vs SECURED)
+ * with neutral flat hairline border so the user never has to guess which side is safer.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,7 +69,6 @@ fun DualStatePillToggle(
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val tooltipState = rememberTooltipState()
-    val activeColor = if (isRightSelected) rightColor else leftColor
 
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
@@ -84,15 +83,12 @@ fun DualStatePillToggle(
         state = tooltipState
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isHovered) 0.95f else 0.72f),
-            border = BorderStroke(
-                width = if (isHovered) 1.5.dp else 1.dp,
-                color = if (isHovered) activeColor else activeColor.copy(alpha = 0.55f)
-            ),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, if (isHovered) MaterialTheme.colorScheme.outline else tactical.cardBorder),
             modifier = modifier
-                .heightIn(min = 38.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .hoverable(interactionSource)
                 .clickable(
                     interactionSource = interactionSource,
@@ -130,31 +126,32 @@ private fun DualSegmentHalf(
     selected: Boolean,
     accent: Color
 ) {
-    val bgColor = if (selected) accent.copy(alpha = 0.24f) else Color.Transparent
-    val fgColor = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    val bgColor = if (selected) accent else Color.Transparent
+    val fgColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(9.dp))
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(8.dp))
             .background(bgColor)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 9.dp, vertical = 6.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (icon != null && selected) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = fgColor,
-                    modifier = Modifier.size(12.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = fgColor,
                 maxLines = 1
             )
@@ -163,13 +160,11 @@ private fun DualSegmentHalf(
 }
 
 /**
- * Full-width interactive toggle row with:
- * - Title & description
- * - Explicit status + click-action line (e.g. "SECURED (Blocked) · Click to open" or "OPEN · Click to block")
- * - Dual-sided labeled pill toggle showing BOTH sides (e.g. [ OPEN | BLOCKED ])
- * - Hover highlight + tooltip for instant clarity on both touch and desktop/emulator pointers.
+ * Minimal, zero-glow toggle row with unmistakable novice guidance:
+ * - Explicit dot + status text (e.g. "● SECURED · Right side is safer")
+ * - Clean side labels directly printed inside the pill ([ OPEN | SECURED ])
+ * - Flat surface highlight on hover, zero colored border glow.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TacticalSwitchRow(
     title: String,
@@ -181,8 +176,8 @@ fun TacticalSwitchRow(
     rightColor: Color? = null,
     leftIcon: ImageVector? = Icons.Filled.LockOpen,
     rightIcon: ImageVector? = Icons.Filled.Lock,
-    leftStatusHint: String = "Currently OPEN · Click to block",
-    rightStatusHint: String = "Currently BLOCKED (Secured) · Click to open",
+    leftStatusHint: String = "Currently OPEN (less safe) · Tap to protect",
+    rightStatusHint: String = "Currently BLOCKED (safe) · Tap to open",
     modifier: Modifier = Modifier,
     onToggle: (Boolean) -> Unit
 ) {
@@ -196,12 +191,12 @@ fun TacticalSwitchRow(
     val isHovered by interactionSource.collectIsHoveredAsState()
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (isHovered) activeColor.copy(alpha = 0.08f) else Color.Transparent,
-        border = if (isHovered) BorderStroke(1.dp, activeColor.copy(alpha = 0.35f)) else null,
+        shape = RoundedCornerShape(10.dp),
+        color = if (isHovered) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else Color.Transparent,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(10.dp))
             .hoverable(interactionSource)
             .clickable(
                 interactionSource = interactionSource,
@@ -213,31 +208,44 @@ fun TacticalSwitchRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Medium
                 )
                 if (subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = currentHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = activeColor,
-                    fontWeight = if (isHovered) FontWeight.Bold else FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(activeColor)
+                    )
+                    Text(
+                        text = currentHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = activeColor,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Spacer(Modifier.width(10.dp))
             DualStatePillToggle(
@@ -248,7 +256,7 @@ fun TacticalSwitchRow(
                 rightColor = resolvedRightColor,
                 leftIcon = leftIcon,
                 rightIcon = rightIcon,
-                hoverActionText = currentHint,
+                hoverActionText = "$currentHint ($leftLabel / $rightLabel)",
                 onToggle = onToggle
             )
         }
@@ -256,8 +264,59 @@ fun TacticalSwitchRow(
 }
 
 /**
- * Explicit Open/Blocked network channel chip (Wi-Fi, SIM 1, SIM 2, 2G–5G, Ethernet, Roaming)
- * showing channel name, unmistakable OPEN vs BLOCKED state, and live click/hover action line.
+ * Clean, zero-glow segmented mode switcher used for Simple vs Pro and Non-Root vs Root.
+ */
+@Composable
+fun MinimalModeSwitch(
+    isRightSelected: Boolean,
+    leftLabel: String,
+    rightLabel: String,
+    modifier: Modifier = Modifier,
+    onSelectRight: (Boolean) -> Unit
+) {
+    val tactical = LocalTacticalColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, tactical.cardBorder),
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            listOf(false to leftLabel, true to rightLabel).forEach { (isRight, label) ->
+                val selected = isRightSelected == isRight
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .heightIn(min = 42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else Color.Transparent
+                        )
+                        .clickable(role = Role.RadioButton) { onSelectRight(isRight) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Flat, zero-glow Open/Blocked network channel chip (Wi-Fi, SIM 1, SIM 2, 2G–5G, Ethernet, Roaming)
+ * showing channel name, unmistakable OPEN vs BLOCKED state, and plain-English tap action.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -273,7 +332,7 @@ fun TacticalChannelChip(
     val isHovered by interactionSource.collectIsHoveredAsState()
     val tooltipState = rememberTooltipState()
     val stateText = if (allowed) "OPEN" else "BLOCKED"
-    val actionText = if (allowed) "Click to block" else "Click to open"
+    val actionText = if (allowed) "Tap to block" else "Tap to allow"
     val fullHint = "$label is $stateText — $actionText"
 
     TooltipBox(
@@ -289,12 +348,12 @@ fun TacticalChannelChip(
         state = tooltipState
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = tint.copy(alpha = if (isHovered) 0.26f else 0.14f),
-            border = BorderStroke(if (isHovered) 1.5.dp else 1.dp, tint.copy(alpha = if (isHovered) 0.9f else 0.55f)),
+            shape = RoundedCornerShape(10.dp),
+            color = if (isHovered) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, tactical.cardBorder),
             modifier = modifier
                 .heightIn(min = 52.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .hoverable(interactionSource)
                 .clickable(
                     interactionSource = interactionSource,
@@ -303,36 +362,44 @@ fun TacticalChannelChip(
                 )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (allowed) Icons.Filled.Check else Icons.Filled.Block,
-                    contentDescription = fullHint,
-                    tint = tint,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(7.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(tint.copy(alpha = 0.14f))
+                ) {
+                    Icon(
+                        imageVector = if (allowed) Icons.Filled.Check else Icons.Filled.Block,
+                        contentDescription = fullHint,
+                        tint = tint,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = stateText,
                             style = MaterialTheme.typography.labelSmall,
                             color = tint,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                     Text(
                         text = actionText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isHovered) tint else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

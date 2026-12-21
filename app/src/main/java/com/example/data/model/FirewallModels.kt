@@ -12,6 +12,10 @@ enum class EngineMode(val title: String, val subtitle: String) {
     FULL_PCAP(
         "Full Packet Capture",
         "Captures headers & flows into PCAP/JSON ring buffer for deep inspection"
+    ),
+    ROOT_IPTABLES(
+        "Root Hybrid + iptables",
+        "Pairs local VPN filtering with an optional copyable iptables script for rooted devices"
     )
 }
 
@@ -511,7 +515,11 @@ data class FirewallPreferences(
     // v10: Global block for other VPN protocols/endpoints (always excludes Net FVP Super itself)
     val blockOtherVpnsGlobal: Boolean = false,
     // v11: Global split-tunnel routing mode (false = all apps except bypassed; true = ONLY selected apps through VPN)
-    val vpnOnlySelectedAppsMode: Boolean = false
+    val vpnOnlySelectedAppsMode: Boolean = false,
+    // v14: Root vs Non-Root 1-button tuning & 1-click User Settings Snapshot
+    val deviceRootMode: DeviceRootMode = DeviceRootMode.NON_ROOT_VPN,
+    val hasSavedUserSnapshot: Boolean = false,
+    val savedUserSnapshotMs: Long = 0L
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||
@@ -1059,4 +1067,63 @@ data class DetectedVpnApp(
     val isNetworkBlocked: Boolean = false
 )
 
+enum class DeviceRootMode(val label: String, val subtitle: String) {
+    NON_ROOT_VPN("Non-Root (VPN)", "Standard Android VpnService — safe on every phone"),
+    ROOT_HYBRID("Rooted (Hybrid)", "Prepares iptables/AppOps root rules alongside VPN")
+}
 
+enum class SecurityRiskSeverity(val label: String, val priority: Int) {
+    HIGH("HIGH RISK", 3),
+    MEDIUM("MEDIUM RISK", 2),
+    LOW("TIP", 1)
+}
+
+enum class SecurityFixAction {
+    ENABLE_ADBLOCKER,
+    ENABLE_BG_TRACKERS,
+    ENABLE_IPV6_GUARD,
+    ENABLE_DOH,
+    ENABLE_ANTI_DISCONNECT,
+    ENABLE_2G_GUARD,
+    ENABLE_DNS_REBINDING,
+    ENABLE_HOMOGRAPH_DNS,
+    ENABLE_ANTI_TAPJACKING,
+    ENABLE_ANTI_KEYLOGGER,
+    ENABLE_DDOS_SHIELD,
+    ENABLE_AUTO_BG_STRICT,
+    ENABLE_DANGEROUS_PORTS,
+    ENABLE_STUN_GUARD,
+    ENABLE_PLAINTEXT_DNS_BLOCK
+}
+
+data class SecurityRiskWarning(
+    val id: String,
+    val title: String,
+    val whatCouldGoWrong: String,
+    val whatToDo: String,
+    val severity: SecurityRiskSeverity,
+    val fixAction: SecurityFixAction
+)
+
+data class AuditCategoryScore(
+    val name: String,
+    val score: Int,
+    val maxScore: Int,
+    val note: String
+)
+
+data class CompetitorComparison(
+    val appName: String,
+    val estimatedScore: Int,
+    val strength: String,
+    val limitation: String
+)
+
+data class TotalAuditReport(
+    val totalScore: Int,
+    val gradeLabel: String,
+    val categories: List<AuditCategoryScore>,
+    val activeWarningsCount: Int,
+    val osLimitations: List<String>,
+    val comparisons: List<CompetitorComparison>
+)

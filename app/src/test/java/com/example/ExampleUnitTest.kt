@@ -2836,4 +2836,303 @@ class ExampleUnitTest {
         )
         assertEquals(com.example.data.model.DiscoveryCategory.MODIFICATION, otaHit?.category)
     }
+
+    @Test
+    fun v13_apexAntiKick_dualKeyCrypto_and_secretExclusion() {
+        val evaluator = RuleEvaluator()
+
+        // 1. Apex Zero-Trust auto-enforces side-channel anti-kick / eviction / reauth-gate blocking
+        // even when per-app streamBlockServerCutSignals and streamDisablePinLockTrigger are FALSE
+        val apexPrefs = FirewallPreferences(
+            autoIntelligentMode = com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM,
+            posture = com.example.data.model.FirewallPosture.ZERO_TRUST,
+            isLockdownMode = true,
+            livestreamAntiCutEnabled = true,
+            streamHoldPreserveMediaOnKillSwitch = true
+        )
+        val streamRuleFlagsOff = AppRuleEntity(
+            packageName = "com.example.livestream",
+            uid = 11200,
+            appName = "Sample Live",
+            isSystemApp = false,
+            isLivestreamSafe = true,
+            streamHoldEnabled = true,
+            streamBlockServerCutSignals = false,
+            streamDisablePinLockTrigger = false,
+            bypassLockdown = true
+        )
+        val fgWifi = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = streamRuleFlagsOff.packageName
+        )
+        val baseTcp = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "203.0.113.88",
+            sourcePort = 52000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 80, totalLength = 120
+        )
+        for (signalHost in listOf(
+            "kick-user.example.tv",
+            "room-kick.example.tv",
+            "evict.example.tv",
+            "force-exit.example.tv",
+            "forced-logout.example.tv",
+            "reauth-gate.example.tv"
+        )) {
+            val res = evaluator.evaluatePacket(
+                uid = streamRuleFlagsOff.uid,
+                rule = streamRuleFlagsOff,
+                packet = baseTcp.copy(tlsSniDomain = signalHost),
+                prefs = apexPrefs,
+                net = fgWifi,
+                endpoints = emptyList(),
+                dnsBlocklist = emptyList()
+            )
+            assertEquals("Expected STREAM_CUT_BLOCKED for $signalHost", PacketDecision.STREAM_CUT_BLOCKED, res.decision)
+        }
+
+        // 2. DualKeySettingsCrypto enforces two distinct keys (>= 6 chars each) and GCM authentication
+        val crypto = com.example.data.local.DualKeySettingsCrypto
+        assertNotNull(crypto.validateKeys("short", "ValidKeyTwo!"))
+        assertNotNull(crypto.validateKeys("ValidKeyOne!", "12345"))
+        assertNotNull(crypto.validateKeys("SameKey123!", "SameKey123!"))
+        assertEquals(null, crypto.validateKeys("AlphaKey#1", "OmegaKey#2"))
+
+        val samplePlaintext = """{"format":"test","adBlockerGlobalEnabled":true}"""
+        val (salt, iv, cipher) = crypto.encryptPayload(samplePlaintext, "AlphaKey#1", "OmegaKey#2")
+
+        // Valid round-trip with BOTH distinct keys in the right order
+        val unlocked = crypto.decryptPayload(salt, iv, cipher, "AlphaKey#1", "OmegaKey#2")
+        assertTrue(unlocked.isSuccess)
+        assertEquals(samplePlaintext, unlocked.getOrThrow())
+
+        // Fails with only Key 1 repeated, wrong Key 2, wrong Key 1, swapped keys, or tampered ciphertext
+        assertTrue(crypto.decryptPayload(salt, iv, cipher, "AlphaKey#1", "AlphaKey#1").isFailure)
+        assertTrue(crypto.decryptPayload(salt, iv, cipher, "AlphaKey#1", "WrongKey#9").isFailure)
+        assertTrue(crypto.decryptPayload(salt, iv, cipher, "WrongKey#8", "OmegaKey#2").isFailure)
+        assertTrue(crypto.decryptPayload(salt, iv, cipher, "OmegaKey#2", "AlphaKey#1").isFailure)
+        val tamperedCipher = cipher.dropLast(2) + (if (cipher.endsWith("AA")) "BB" else "AA")
+        assertTrue(crypto.decryptPayload(salt, iv, tamperedCipher, "AlphaKey#1", "OmegaKey#2").isFailure)
+
+        // 3. Two-Key payload builder strictly excludes ALL Vault secrets, PIN/Pattern hashes, proxy creds & SAF URIs
+        val secretPrefs = FirewallPreferences(
+            autoIntelligentMode = com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM,
+            posture = com.example.data.model.FirewallPosture.ZERO_TRUST,
+            blockOtherVpnsGlobal = true,
+            vpnOnlySelectedAppsMode = true,
+            pinVaultEnabled = true,
+            pinSalt = "SUPER_SECRET_PIN_SALT_99",
+            pinHash = "SUPER_SECRET_PIN_HASH_88",
+            vaultPatternEnabled = true,
+            vaultPatternSalt = "SUPER_SECRET_PAT_SALT_77",
+            vaultPatternHash = "SUPER_SECRET_PAT_HASH_66",
+            vaultUseBiometric = true,
+            vaultHidePatternLine = true,
+            vaultAutoRelockSeconds = 45,
+            appLockEngineEnabled = true,
+            proxyChainEnabled = true,
+            proxyHost = "127.0.0.1",
+            proxyPort = 9050,
+            proxyUsername = "MY_PRIVATE_PROXY_USER",
+            proxyPassword = "MY_PRIVATE_PROXY_PASSWORD",
+            cleanerTreeUris = setOf("content://com.android.externalstorage.documents/tree/primary%3ASecretDir")
+        )
+        val ruleWithAppLock = streamRuleFlagsOff.copy(isAppLocked = true, perAppKillSwitch = true, routeThroughVpn = true)
+        val jsonOut = com.example.data.repository.FirewallRepository.buildNonSensitiveSettingsPayloadJson(
+            prefs = secretPrefs,
+            rules = listOf(ruleWithAppLock),
+            endpoints = listOf(EndpointRuleEntity(packageName = ruleWithAppLock.packageName, hostOrIp = "ads.example.com", port = 443)),
+            customDns = listOf(DnsBlocklistEntity(domain = "tracker.example.org", isUserCustom = true))
+        )
+
+        // Non-sensitive fields ARE present
+        assertTrue(jsonOut.contains("APEX_ZERO_TRUST_STREAM"))
+        assertTrue(jsonOut.contains("blockOtherVpnsGlobal"))
+        assertTrue(jsonOut.contains("vpnOnlySelectedAppsMode"))
+        assertTrue(jsonOut.contains("perAppKillSwitch"))
+        assertTrue(jsonOut.contains("ads.example.com"))
+        assertTrue(jsonOut.contains("tracker.example.org"))
+
+        // Secret keys AND secret values are COMPLETELY excluded
+        for (forbidden in com.example.data.repository.FirewallRepository.EXCLUDED_SECRET_KEYS) {
+            assertFalse("Forbidden key leaked into 2-key payload: $forbidden", jsonOut.contains("\"$forbidden\""))
+        }
+        for (secretValue in listOf(
+            "SUPER_SECRET_PIN_SALT_99",
+            "SUPER_SECRET_PIN_HASH_88",
+            "SUPER_SECRET_PAT_SALT_77",
+            "SUPER_SECRET_PAT_HASH_66",
+            "MY_PRIVATE_PROXY_USER",
+            "MY_PRIVATE_PROXY_PASSWORD",
+            "SecretDir"
+        )) {
+            assertFalse("Secret value leaked into 2-key payload: $secretValue", jsonOut.contains(secretValue))
+        }
+    }
+
+    @Test
+    fun v14_antiKick_antiBlock_separate_securityGuard_rootMode_and_audit() {
+        val evaluator = RuleEvaluator()
+        val baseRule = AppRuleEntity(
+            packageName = "com.example.liveapp",
+            uid = 11300,
+            appName = "Live Stream Test",
+            isSystemApp = false,
+            isLivestreamSafe = true,
+            streamHoldEnabled = true,
+            streamBlockServerCutSignals = false,
+            streamDisablePinLockTrigger = false,
+            bypassLockdown = true
+        )
+        val fgWifi = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = baseRule.packageName
+        )
+        val basePrefs = FirewallPreferences(
+            livestreamAntiCutEnabled = true,
+            streamHoldPreserveMediaOnKillSwitch = true,
+            autoIntelligentMode = com.example.data.model.AutoIntelligentMode.MANUAL
+        )
+        val baseTcp = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "203.0.113.42",
+            sourcePort = 51000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 80, totalLength = 120
+        )
+
+        // 1. Anti-Kick ON, Anti-Block OFF -> blocks kick/evict side-channels, allows pin-lock host
+        val antiKickOnly = baseRule.copy(antiKickEnabled = true, antiBlockEnabled = false)
+        val kickEval = evaluator.evaluatePacket(
+            uid = antiKickOnly.uid,
+            rule = antiKickOnly,
+            packet = baseTcp.copy(tlsSniDomain = "kick-user.example.tv"),
+            prefs = basePrefs,
+            net = fgWifi,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.STREAM_CUT_BLOCKED, kickEval.decision)
+        assertEquals("ANTI_KICK_BLOCKED", kickEval.threatCategory)
+
+        val pinWhileKickOnly = evaluator.evaluatePacket(
+            uid = antiKickOnly.uid,
+            rule = antiKickOnly,
+            packet = baseTcp.copy(tlsSniDomain = "verify-pin.example.tv"),
+            prefs = basePrefs,
+            net = fgWifi,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, pinWhileKickOnly.decision)
+
+        // 2. Anti-Kick OFF, Anti-Block ON -> blocks pin-lock/overlay side-channels, allows kick host
+        val antiBlockOnly = baseRule.copy(antiKickEnabled = false, antiBlockEnabled = true)
+        val blockEval = evaluator.evaluatePacket(
+            uid = antiBlockOnly.uid,
+            rule = antiBlockOnly,
+            packet = baseTcp.copy(tlsSniDomain = "verify-pin.example.tv"),
+            prefs = basePrefs,
+            net = fgWifi,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.STREAM_CUT_BLOCKED, blockEval.decision)
+        assertEquals("ANTI_BLOCK_TRIGGERED", blockEval.threatCategory)
+
+        val kickWhileBlockOnly = evaluator.evaluatePacket(
+            uid = antiBlockOnly.uid,
+            rule = antiBlockOnly,
+            packet = baseTcp.copy(tlsSniDomain = "kick-user.example.tv"),
+            prefs = basePrefs,
+            net = fgWifi,
+            endpoints = emptyList(),
+            dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.ALLOWED, kickWhileBlockOnly.decision)
+
+        // 3. Intelligent Background Security Guard catches turning OFF protective switches & fixes them
+        val hardened = FirewallPreferences(
+            preventAutoDisconnect = true,
+            ipv6LeakProtection = true,
+            dohEnabled = true,
+            blockHomographPhishingDns = true,
+            adBlockerGlobalEnabled = true,
+            blockBackgroundTrackersGlobal = true,
+            ddosProtectionEnabled = true,
+            antiTapjackingEnabled = true,
+            antiKeyloggerEnabled = true,
+            blockStunWebRtcLeaks = true,
+            block2gDowngradeGlobal = true,
+            autoBlockBgTrackersWithStrictMode = true,
+            dnsRebindingGuardEnabled = true,
+            blockDangerousPorts = true,
+            allowPlaintextDnsFallback = false
+        )
+        val weakenedDoh = hardened.copy(dohEnabled = false)
+        val dohRisk = com.example.vpn.SecurityImpactGuard.detectNewlyIntroducedRisk(hardened, weakenedDoh)
+        assertNotNull(dohRisk)
+        val fixedDoh = com.example.vpn.SecurityImpactGuard.applyFix(weakenedDoh, dohRisk!!.fixAction)
+        assertTrue(fixedDoh.dohEnabled)
+
+        val weakenedIpv6 = hardened.copy(ipv6LeakProtection = false)
+        val ipv6Risk = com.example.vpn.SecurityImpactGuard.detectNewlyIntroducedRisk(hardened, weakenedIpv6)
+        assertNotNull(ipv6Risk)
+        assertTrue(com.example.vpn.SecurityImpactGuard.applyFix(weakenedIpv6, ipv6Risk!!.fixAction).ipv6LeakProtection)
+
+        val weakenedAds = hardened.copy(adBlockerGlobalEnabled = false)
+        val adsRisk = com.example.vpn.SecurityImpactGuard.detectNewlyIntroducedRisk(hardened, weakenedAds)
+        assertNotNull(adsRisk)
+        assertTrue(com.example.vpn.SecurityImpactGuard.applyFix(weakenedAds, adsRisk!!.fixAction).adBlockerGlobalEnabled)
+
+        // 4. Unbiased Total Audit Report produces honest score <= 100, competitor comparisons & OS limits
+        val auditReport = com.example.vpn.SecurityImpactGuard.computeTotalAuditReport(
+            prefs = hardened,
+            rules = listOf(antiKickOnly),
+            isSuAvailable = false
+        )
+        assertTrue(auditReport.totalScore in 50..96) // Never falsely inflates non-root to 100/100
+        assertEquals(8, auditReport.categories.size)
+        assertTrue(auditReport.comparisons.size >= 5)
+        assertTrue(auditReport.osLimitations.size >= 3)
+
+        // 5. DeviceModeOptimizer toggles Non-Root VPN <-> Root Hybrid cleanly & emits iptables script
+        val rootPrefs = com.example.vpn.DeviceModeOptimizer.applyMode(
+            hardened,
+            com.example.data.model.DeviceRootMode.ROOT_HYBRID
+        )
+        assertEquals(com.example.data.model.DeviceRootMode.ROOT_HYBRID, rootPrefs.deviceRootMode)
+        assertEquals(com.example.data.model.EngineMode.ROOT_IPTABLES, rootPrefs.engineMode)
+
+        val nonRootPrefs = com.example.vpn.DeviceModeOptimizer.applyMode(
+            rootPrefs,
+            com.example.data.model.DeviceRootMode.NON_ROOT_VPN
+        )
+        assertEquals(com.example.data.model.DeviceRootMode.NON_ROOT_VPN, nonRootPrefs.deviceRootMode)
+        assertEquals(com.example.data.model.EngineMode.HYBRID_TUN, nonRootPrefs.engineMode)
+
+        val script = com.example.vpn.DeviceModeOptimizer.buildRootScript(
+            blockedPackagesWithUids = listOf("com.example.liveapp" to 11300),
+            strictAntiDisconnect = true
+        )
+        assertTrue(script.contains("iptables"))
+        assertTrue(script.contains("11300"))
+
+        // 6. Snapshot / 2-key payload includes v14 fields and excludes all Vault secret keys
+        val jsonOut = com.example.data.repository.FirewallRepository.buildNonSensitiveSettingsPayloadJson(
+            prefs = rootPrefs,
+            rules = listOf(antiKickOnly),
+            endpoints = emptyList(),
+            customDns = emptyList()
+        )
+        assertTrue(jsonOut.contains("antiKickEnabled"))
+        assertTrue(jsonOut.contains("antiBlockEnabled"))
+        assertTrue(jsonOut.contains("deviceRootMode"))
+        assertTrue(jsonOut.contains("ROOT_HYBRID"))
+        for (forbidden in com.example.data.repository.FirewallRepository.EXCLUDED_SECRET_KEYS) {
+            assertFalse("Forbidden key leaked into v14 payload: $forbidden", jsonOut.contains("\"$forbidden\""))
+        }
+    }
 }
+

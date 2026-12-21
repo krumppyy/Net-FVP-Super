@@ -19,15 +19,19 @@ import com.example.data.local.PreferencesRepository
 import com.example.data.local.SecureNoteEntity
 import com.example.data.local.ThreatEventEntity
 import com.example.data.local.VaultCredentialEntity
+import com.example.data.local.DualKeySettingsCrypto
 import com.example.data.local.VaultCrypto
 import com.example.data.model.AppRowLayoutMode
 import com.example.data.model.AppThemeOption
+import com.example.data.model.AutoIntelligentMode
 import com.example.data.model.BlocklistCategory
+import com.example.data.model.DeviceRootMode
 import com.example.data.model.DnsSelfTestResult
 import com.example.data.model.DohProvider
 import com.example.data.model.EndpointAction
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
+import com.example.data.model.FirewallPreferences
 import com.example.data.model.HostResolutionReport
 import com.example.data.model.NearbyAuditApp
 import com.example.data.model.ProxyProtocol
@@ -1927,6 +1931,366 @@ class FirewallRepository(
         }
     }
 
+    /**
+     * Saves a local, zero-secret snapshot of ALL user preferences, per-app rules, endpoints, and
+     * custom DNS rules so the user can return to their exact setup with ONE click after a reset.
+     */
+    suspend fun saveUserSettingsSnapshot(): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val prefs = preferences.getSnapshot()
+            val rules = appRuleDao.getAllRulesSnapshot()
+            val endpoints = endpointRuleDao.getAllSnapshot()
+            val customDns = dnsBlocklistDao.getEnabledSnapshot().filter { it.isUserCustom }
+            val json = buildNonSensitiveSettingsPayloadJson(prefs, rules, endpoints, customDns)
+            val file = java.io.File(context.filesDir, USER_SNAPSHOT_FILE)
+            file.writeText(json, Charsets.UTF_8)
+            val now = System.currentTimeMillis()
+            preferences.update { it.copy(hasSavedUserSnapshot = true, savedUserSnapshotMs = now) }
+            rules.size + endpoints.size + customDns.size
+        }
+    }
+
+    /**
+     * Restores the previously saved local user settings snapshot with ONE click.
+     * Strictly preserves Vault passwords, Secure Notes, Vault PIN/Pattern/Biometric lock,
+     * proxy credentials, and SAF cleaner folder grants.
+     */
+    suspend fun restoreSavedUserSettingsSnapshot(): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = java.io.File(context.filesDir, USER_SNAPSHOT_FILE)
+            require(file.exists() && file.length() > 0L) {
+                "No saved user settings snapshot found yet. Save your settings first or perform a reset."
+            }
+            val payload = JSONObject(file.readText(Charsets.UTF_8))
+            val existingRules = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
+
+            var restoredIsolated: Set<String>? = null
+            payload.optJSONObject("preferences")?.let { p ->
+                restoredIsolated = p.optJSONArray("isolatedPackages")?.let { arr ->
+                    buildSet {
+                        for (i in 0 until arr.length()) {
+                            val pkg = arr.optString(i).trim()
+                            if (pkg.isNotBlank() && pkg in existingRules) add(pkg)
+                        }
+                    }
+                }
+                preferences.update { cur ->
+                    applyNonSensitivePreferences(cur, p, restoredIsolated).copy(
+                        hasSavedUserSnapshot = true,
+                        savedUserSnapshotMs = cur.savedUserSnapshotMs
+                    )
+                }
+                restoredIsolated?.let {
+                    runCatching { IsolationBoxRuntime.syncIsolatedPackages(context, it) }
+                }
+            }
+
+            var applied = 0
+            val batch = mutableListOf<AppRuleEntity>()
+            payload.optJSONArray("appRules")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val base = existingRules[obj.optString("packageName")] ?: continue
+                    batch.add(applyNonSensitiveAppRule(base, obj))
+                    applied++
+                }
+            }
+            if (batch.isNotEmpty()) appRuleDao.upsertRules(batch)
+
+            payload.optJSONArray("endpointRules")?.let { arr ->
+                endpointRuleDao.clearAll()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val pkg = obj.optString("packageName").trim()
+                    val host = obj.optString("hostOrIp").trim().lowercase()
+                    if (pkg.isBlank() || host.isBlank()) continue
+                    val port = obj.optInt("port", 0).coerceIn(0, 65535)
+                    val action = runCatching { EndpointAction.valueOf(obj.optString("action")) }
+                        .getOrDefault(EndpointAction.BLOCK)
+                    endpointRuleDao.upsertEndpoint(
+                        EndpointRuleEntity(packageName = pkg, hostOrIp = host, port = port, action = action.name)
+                    )
+                    applied++
+                }
+            }
+
+            payload.optJSONArray("customDnsRules")?.let { arr ->
+                dnsBlocklistDao.deleteCustomRules()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val dom = obj.optString("domain").trim().lowercase()
+                    if (dom.isBlank()) continue
+                    dnsBlocklistDao.upsert(
+                        DnsBlocklistEntity(
+                            domain = dom,
+                            category = obj.optString("category", BlocklistCategory.CUSTOM.name),
+                            isEnabled = true,
+                            isUserCustom = true,
+                            isAllowException = obj.optBoolean("isAllowException", false)
+                        )
+                    )
+                    applied++
+                }
+            }
+            applied
+        }
+    }
+
+    suspend fun setAntiKick(packageName: String, enabled: Boolean) = appRuleDao.setAntiKick(packageName, enabled)
+    suspend fun setAntiBlock(packageName: String, enabled: Boolean) = appRuleDao.setAntiBlock(packageName, enabled)
+
+    /**
+     * Restores ALL non-secret firewall preferences, per-app rules, endpoints, permission policies,
+     * custom DNS blocklists, isolation session, discovery queue, logs, and threats back to clean
+     * base defaults (before user intervention).
+     *
+     * Automatically saves a zero-secret snapshot of the user's current settings first so
+     * "Back to My Settings" restores everything with ONE click.
+     *
+     * Security invariant: Password Manager credentials, Secure Notes, Vault PIN/Pattern/Biometric
+     * lock settings, and SAF cleaner folder grants are NEVER wiped or modified.
+     */
+    suspend fun restoreAllToBaseDefaults(): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val currentPrefs = preferences.getSnapshot()
+            val existingRules = appRuleDao.getAllRulesSnapshot()
+            val existingEndpoints = endpointRuleDao.getAllSnapshot()
+            val existingCustomDns = dnsBlocklistDao.getEnabledSnapshot().filter { it.isUserCustom }
+
+            // Auto-snapshot current user setup BEFORE resetting so 1-click "Back to My Settings" works!
+            val snapshotTime = runCatching {
+                val json = buildNonSensitiveSettingsPayloadJson(
+                    currentPrefs, existingRules, existingEndpoints, existingCustomDns
+                )
+                java.io.File(context.filesDir, USER_SNAPSHOT_FILE).writeText(json, Charsets.UTF_8)
+                System.currentTimeMillis()
+            }.getOrDefault(currentPrefs.savedUserSnapshotMs)
+            val snapshotExists = java.io.File(context.filesDir, USER_SNAPSHOT_FILE).exists()
+
+            // Reset preferences to baseline while keeping all Vault secrets/locks, VPN power & snapshot flag intact
+            val baselinePrefs = FirewallPreferences(
+                isFirewallEnabled = currentPrefs.isFirewallEnabled,
+                isLockdownMode = false,
+                appLockEngineEnabled = currentPrefs.appLockEngineEnabled,
+                vaultUseBiometric = currentPrefs.vaultUseBiometric,
+                pinVaultEnabled = currentPrefs.pinVaultEnabled,
+                pinSalt = currentPrefs.pinSalt,
+                pinHash = currentPrefs.pinHash,
+                vaultPatternEnabled = currentPrefs.vaultPatternEnabled,
+                vaultPatternSalt = currentPrefs.vaultPatternSalt,
+                vaultPatternHash = currentPrefs.vaultPatternHash,
+                vaultHidePatternLine = currentPrefs.vaultHidePatternLine,
+                vaultAutoRelockSeconds = currentPrefs.vaultAutoRelockSeconds,
+                cleanerTreeUris = currentPrefs.cleanerTreeUris,
+                isolatedPackages = emptySet(),
+                isolationSessionActive = false,
+                hasSavedUserSnapshot = snapshotExists,
+                savedUserSnapshotMs = snapshotTime
+            )
+            preferences.update { baselinePrefs }
+
+            // Clear non-secret user overrides, logs, discoveries, threats & custom DNS rules
+            endpointRuleDao.clearAll()
+            appPermissionPolicyDao.clearAll()
+            discoveredTrackerDao.clearAll()
+            connectionLogDao.clearLogs()
+            threatEventDao.clearThreats()
+            dnsBlocklistDao.deleteCustomRules()
+
+            // Stop any active Isolation Box runtime set
+            runCatching { IsolationBoxRuntime.syncIsolatedPackages(context, emptySet()) }
+
+            // Rebuild every app rule back to clean baseline (preserving package metadata, traffic stats, & vault app-lock)
+            val now = System.currentTimeMillis()
+            val resetRules = existingRules.map { rule ->
+                val isPay = isKnownPaymentPackage(rule.packageName, rule.appName)
+                val isStream = isKnownLivestreamPackage(rule.packageName, rule.appName)
+                AppRuleEntity(
+                    packageName = rule.packageName,
+                    uid = rule.uid,
+                    appName = rule.appName,
+                    isSystemApp = rule.isSystemApp,
+                    hasInternetPermission = rule.hasInternetPermission,
+                    hasNearbyPermissions = rule.hasNearbyPermissions,
+                    isAppLocked = rule.isAppLocked,
+                    isPaymentApp = isPay,
+                    isLivestreamSafe = isStream,
+                    bytesRx = rule.bytesRx,
+                    bytesTx = rule.bytesTx,
+                    blockedHits = 0,
+                    lastUpdatedMs = now
+                )
+            }
+            if (resetRules.isNotEmpty()) {
+                appRuleDao.upsertRules(resetRules)
+            }
+            resetRules.size
+        }
+    }
+
+    /**
+     * Exports ALL non-sensitive settings, per-app rules, endpoint rules, and custom DNS entries
+     * encrypted under TWO distinct user keys (PBKDF2-HMAC-SHA256 + AES-256-GCM).
+     * Password Manager, Secure Notes, Vault PIN/Pattern/Biometric, Proxy credentials, logs, and
+     * SAF URIs are strictly excluded.
+     */
+    suspend fun exportDualKeySettings(
+        uri: Uri,
+        primaryKey: String,
+        secondaryKey: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val validationError = DualKeySettingsCrypto.validateKeys(primaryKey, secondaryKey)
+            require(validationError == null) { validationError ?: "Invalid keys" }
+
+            val prefs = preferences.getSnapshot()
+            val rules = appRuleDao.getAllRulesSnapshot()
+            val endpoints = endpointRuleDao.getAllSnapshot()
+            val customDns = dnsBlocklistDao.getEnabledSnapshot().filter { it.isUserCustom }
+
+            val plaintextPayload = buildNonSensitiveSettingsPayloadJson(
+                prefs = prefs,
+                rules = rules,
+                endpoints = endpoints,
+                customDns = customDns
+            )
+            val (saltB64, ivB64, cipherB64) = DualKeySettingsCrypto.encryptPayload(
+                plaintextJson = plaintextPayload,
+                primaryKey = primaryKey,
+                secondaryKey = secondaryKey
+            )
+
+            val envelope = JSONObject().apply {
+                put("format", DualKeySettingsCrypto.FORMAT_ID)
+                put("exportedAtMs", System.currentTimeMillis())
+                put("kdf", "PBKDF2WithHmacSHA256")
+                put("iterations", 120_000)
+                put("excludedSecrets", JSONArray(EXCLUDED_SECRET_KEYS))
+                put("salt", saltB64)
+                put("iv", ivB64)
+                put("payload", cipherB64)
+            }
+
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(envelope.toString(2).toByteArray(Charsets.UTF_8))
+            } ?: error("Unable to open destination file")
+
+            rules.size + endpoints.size + customDns.size
+        }
+    }
+
+    /**
+     * Decrypts a Two-Key Settings Reassignment bundle using both user keys and applies all
+     * non-sensitive preferences, per-app rules, endpoint rules, and custom DNS entries.
+     * Local Vault secrets, PIN/Pattern/Biometric lock settings, proxy credentials, and cleaner
+     * SAF folder grants are strictly preserved.
+     */
+    suspend fun importDualKeySettings(
+        uri: Uri,
+        primaryKey: String,
+        secondaryKey: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val validationError = DualKeySettingsCrypto.validateKeys(primaryKey, secondaryKey)
+            require(validationError == null) { validationError ?: "Invalid keys" }
+
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: error("Unable to open encrypted settings bundle")
+            val envelope = JSONObject(raw)
+            require(envelope.optString("format") == DualKeySettingsCrypto.FORMAT_ID) {
+                "Unsupported two-key settings bundle format"
+            }
+
+            val saltB64 = envelope.optString("salt")
+            val ivB64 = envelope.optString("iv")
+            val cipherB64 = envelope.optString("payload")
+            val plaintext = DualKeySettingsCrypto.decryptPayload(
+                saltB64 = saltB64,
+                ivB64 = ivB64,
+                ciphertextB64 = cipherB64,
+                primaryKey = primaryKey,
+                secondaryKey = secondaryKey
+            ).getOrThrow()
+
+            val payload = JSONObject(plaintext)
+            val existingRules = appRuleDao.getAllRulesSnapshot().associateBy { it.packageName }
+
+            var restoredIsolated: Set<String>? = null
+            payload.optJSONObject("preferences")?.let { p ->
+                restoredIsolated = p.optJSONArray("isolatedPackages")?.let { arr ->
+                    buildSet {
+                        for (i in 0 until arr.length()) {
+                            val pkg = arr.optString(i).trim()
+                            if (pkg.isNotBlank() && pkg in existingRules) add(pkg)
+                        }
+                    }
+                }
+                preferences.update { cur ->
+                    applyNonSensitivePreferences(cur, p, restoredIsolated)
+                }
+                restoredIsolated?.let {
+                    runCatching { IsolationBoxRuntime.syncIsolatedPackages(context, it) }
+                }
+            }
+
+            var appliedCount = 0
+            val batchRules = mutableListOf<AppRuleEntity>()
+            payload.optJSONArray("appRules")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val pkg = obj.optString("packageName")
+                    val base = existingRules[pkg] ?: continue
+                    batchRules.add(applyNonSensitiveAppRule(base, obj))
+                    appliedCount++
+                }
+            }
+            if (batchRules.isNotEmpty()) appRuleDao.upsertRules(batchRules)
+
+            payload.optJSONArray("endpointRules")?.let { arr ->
+                endpointRuleDao.clearAll()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val pkg = obj.optString("packageName").trim()
+                    val host = obj.optString("hostOrIp").trim().lowercase()
+                    if (pkg.isBlank() || host.isBlank()) continue
+                    val port = obj.optInt("port", 0).coerceIn(0, 65535)
+                    val action = runCatching { EndpointAction.valueOf(obj.optString("action")) }
+                        .getOrDefault(EndpointAction.BLOCK)
+                    endpointRuleDao.upsertEndpoint(
+                        EndpointRuleEntity(
+                            packageName = pkg,
+                            hostOrIp = host,
+                            port = port,
+                            action = action.name
+                        )
+                    )
+                    appliedCount++
+                }
+            }
+
+            payload.optJSONArray("customDnsRules")?.let { arr ->
+                dnsBlocklistDao.deleteCustomRules()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val dom = obj.optString("domain").trim().lowercase()
+                    if (dom.isBlank()) continue
+                    dnsBlocklistDao.upsert(
+                        DnsBlocklistEntity(
+                            domain = dom,
+                            category = obj.optString("category", BlocklistCategory.CUSTOM.name),
+                            isEnabled = true,
+                            isUserCustom = true,
+                            isAllowException = obj.optBoolean("isAllowException", false)
+                        )
+                    )
+                    appliedCount++
+                }
+            }
+
+            appliedCount
+        }
+    }
+
     suspend fun exportLogsJson(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val logs = connectionLogDao.getExportSnapshot()
@@ -2108,6 +2472,471 @@ class FirewallRepository(
             "android.permission.BLUETOOTH_ADVERTISE",
             "android.permission.BLUETOOTH",
             "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+        )
+
+        private const val USER_SNAPSHOT_FILE = "user_settings_snapshot.json"
+
+        val EXCLUDED_SECRET_KEYS = listOf(
+            "vault_credentials",
+            "secure_notes",
+            "pinVaultEnabled",
+            "pinSalt",
+            "pinHash",
+            "vaultPatternEnabled",
+            "vaultPatternSalt",
+            "vaultPatternHash",
+            "vaultUseBiometric",
+            "vaultHidePatternLine",
+            "vaultAutoRelockSeconds",
+            "appLockEngineEnabled",
+            "isAppLocked",
+            "proxyUsername",
+            "proxyPassword",
+            "cleanerTreeUris",
+            "connection_logs",
+            "threat_events",
+            "discovered_trackers"
+        )
+
+        /**
+         * Pure helper serializing ONLY non-sensitive settings & rules for Two-Key Settings Reassignment.
+         * Explicitly omits Password Manager, Secure Notes, Vault PIN/Pattern/Biometric lock material,
+         * proxy credentials, SAF folder URIs, and traffic/threat logs.
+         * Uses pure Kotlin JSON encoding so the exact production serializer works identically on JVM and Android.
+         */
+        internal fun buildNonSensitiveSettingsPayloadJson(
+            prefs: FirewallPreferences,
+            rules: List<AppRuleEntity>,
+            endpoints: List<EndpointRuleEntity>,
+            customDns: List<DnsBlocklistEntity>
+        ): String {
+            val prefsMap: Map<String, Any> = linkedMapOf(
+                "isLockdownMode" to prefs.isLockdownMode,
+                "engineMode" to prefs.engineMode.name,
+                "posture" to prefs.posture.name,
+                "activeProfile" to prefs.activeProfile.name,
+                "autoStartOnBoot" to prefs.autoStartOnBoot,
+                "ipv6LeakProtection" to prefs.ipv6LeakProtection,
+                "captivePortalBypass" to prefs.captivePortalBypass,
+                "lockAllMobileData" to prefs.lockAllMobileData,
+                "lockSim1Global" to prefs.lockSim1Global,
+                "lockSim2Global" to prefs.lockSim2Global,
+                "block2gDowngradeGlobal" to prefs.block2gDowngradeGlobal,
+                "adBlockerGlobalEnabled" to prefs.adBlockerGlobalEnabled,
+                "blockBackgroundTrackersGlobal" to prefs.blockBackgroundTrackersGlobal,
+                "blockForegroundTrackersGlobal" to prefs.blockForegroundTrackersGlobal,
+                "blockNearbyLanGlobal" to prefs.blockNearbyLanGlobal,
+                "blockMdns" to prefs.blockMdns,
+                "blockSsdpUpnp" to prefs.blockSsdpUpnp,
+                "blockNetbiosLlmnr" to prefs.blockNetbiosLlmnr,
+                "blockCastDiscovery" to prefs.blockCastDiscovery,
+                "blockPrivateLanSubnets" to prefs.blockPrivateLanSubnets,
+                "blockPlaintextHttp" to prefs.blockPlaintextHttp,
+                "blockDnsBypassPorts" to prefs.blockDnsBypassPorts,
+                "blockDangerousPorts" to prefs.blockDangerousPorts,
+                "blockQuicUdp443" to prefs.blockQuicUdp443,
+                "blockDohCanaryAndResolvers" to prefs.blockDohCanaryAndResolvers,
+                "blockStunWebRtcLeaks" to prefs.blockStunWebRtcLeaks,
+                "blockCloudC2Abuse" to prefs.blockCloudC2Abuse,
+                "blockHomographPhishingDns" to prefs.blockHomographPhishingDns,
+                "quarantineNewInstalledApps" to prefs.quarantineNewInstalledApps,
+                "antiTapjackingEnabled" to prefs.antiTapjackingEnabled,
+                "screenPrivacyFlagSecure" to prefs.screenPrivacyFlagSecure,
+                "nightScheduleEnabled" to prefs.nightScheduleEnabled,
+                "nightStartHour" to prefs.nightStartHour,
+                "nightEndHour" to prefs.nightEndHour,
+                "ddosProtectionEnabled" to prefs.ddosProtectionEnabled,
+                "ddosPpsThreshold" to prefs.ddosPpsThreshold,
+                "portScanDetectionEnabled" to prefs.portScanDetectionEnabled,
+                "wifiEvilTwinMonitorEnabled" to prefs.wifiEvilTwinMonitorEnabled,
+                "dohEnabled" to prefs.dohEnabled,
+                "dohProvider" to prefs.dohProvider.name,
+                "customDohUrl" to prefs.customDohUrl,
+                "categoryTrackersEnabled" to prefs.categoryTrackersEnabled,
+                "categoryTelemetryEnabled" to prefs.categoryTelemetryEnabled,
+                "categoryAdsEnabled" to prefs.categoryAdsEnabled,
+                "categoryMalwareEnabled" to prefs.categoryMalwareEnabled,
+                "categoryCryptoEnabled" to prefs.categoryCryptoEnabled,
+                // Proxy routing metadata ONLY (proxyUsername & proxyPassword strictly excluded)
+                "proxyChainEnabled" to prefs.proxyChainEnabled,
+                "proxyProtocol" to prefs.proxyProtocol.name,
+                "proxyHost" to prefs.proxyHost,
+                "proxyPort" to prefs.proxyPort,
+                "proxyBypassLocalLan" to prefs.proxyBypassLocalLan,
+                // UI preferences
+                "compactAppListMode" to prefs.compactAppListMode,
+                "appRowLayoutMode" to prefs.appRowLayoutMode.name,
+                "isSimpleUiMode" to prefs.isSimpleUiMode,
+                "showColWifi" to prefs.showColWifi,
+                "showColSim1" to prefs.showColSim1,
+                "showColSim2" to prefs.showColSim2,
+                "showColFg" to prefs.showColFg,
+                "showColBg" to prefs.showColBg,
+                "showColAds" to prefs.showColAds,
+                "showColLock" to prefs.showColLock,
+                "showColLockdown" to prefs.showColLockdown,
+                "theme" to prefs.theme.name,
+                "dynamicMaterialYou" to prefs.dynamicMaterialYou,
+                // Isolation Box settings
+                "isolatedPackages" to prefs.isolatedPackages.toList(),
+                "isolationStripAdsTrackers" to prefs.isolationStripAdsTrackers,
+                "isolationBlockBgAndLan" to prefs.isolationBlockBgAndLan,
+                "isolationBlockCleartextQuicStun" to prefs.isolationBlockCleartextQuicStun,
+                "isolationAirGapOffline" to prefs.isolationAirGapOffline,
+                "isolationForceProxy" to prefs.isolationForceProxy,
+                "isolationWipeClipboardOnSwitch" to prefs.isolationWipeClipboardOnSwitch,
+                "isolationBlockIpAndLocation" to prefs.isolationBlockIpAndLocation,
+                // Cleaner toggles (SAF URIs strictly excluded)
+                "cleanerAutoScanOnOpen" to prefs.cleanerAutoScanOnOpen,
+                "cleanerDailyAutoCheckEnabled" to prefs.cleanerDailyAutoCheckEnabled,
+                // Payment / Livestream / Anti-Disconnect / Hardening
+                "paymentShieldMode" to prefs.paymentShieldMode,
+                "paymentAutoAppLock" to prefs.paymentAutoAppLock,
+                "paymentClipboardGuard" to prefs.paymentClipboardGuard,
+                "livestreamAntiCutEnabled" to prefs.livestreamAntiCutEnabled,
+                "autoBlockBgTrackersWithStrictMode" to prefs.autoBlockBgTrackersWithStrictMode,
+                "preventAutoDisconnect" to prefs.preventAutoDisconnect,
+                "autoReconnectOnRevoke" to prefs.autoReconnectOnRevoke,
+                "dnsRebindingGuardEnabled" to prefs.dnsRebindingGuardEnabled,
+                "exploitPayloadInspectionEnabled" to prefs.exploitPayloadInspectionEnabled,
+                // AV module toggles
+                "avScanInstalledApps" to prefs.avScanInstalledApps,
+                "avScanHiddenApps" to prefs.avScanHiddenApps,
+                "avScanRootkits" to prefs.avScanRootkits,
+                "avScanNetworkCerts" to prefs.avScanNetworkCerts,
+                "avScanDownloadsFiles" to prefs.avScanDownloadsFiles,
+                "avCloudAutoUpdateDaily" to prefs.avCloudAutoUpdateDaily,
+                "ignoredAvPackages" to prefs.ignoredAvPackages.toList(),
+                // Zero-log / Push / IP / Location / Stream Hold / Apex / Split-Tunnel
+                "vpnStrictZeroLogMode" to prefs.vpnStrictZeroLogMode,
+                "allowPlaintextDnsFallback" to prefs.allowPlaintextDnsFallback,
+                "disableSystemPtrLookups" to prefs.disableSystemPtrLookups,
+                "blockPushGlobal" to prefs.blockPushGlobal,
+                "blockPushMqttPorts" to prefs.blockPushMqttPorts,
+                "blockOverlaySignalingGlobal" to prefs.blockOverlaySignalingGlobal,
+                "blockIpSharingGlobal" to prefs.blockIpSharingGlobal,
+                "blockLocationEndpointsGlobal" to prefs.blockLocationEndpointsGlobal,
+                "backgroundDiscoveryScanEnabled" to prefs.backgroundDiscoveryScanEnabled,
+                "streamHoldPreserveMediaOnKillSwitch" to prefs.streamHoldPreserveMediaOnKillSwitch,
+                "streamBlockPushAndTelemetry" to prefs.streamBlockPushAndTelemetry,
+                "lockdownEssentialOnlyDefault" to prefs.lockdownEssentialOnlyDefault,
+                "autoIntelligentMode" to prefs.autoIntelligentMode.name,
+                "antiKeyloggerEnabled" to prefs.antiKeyloggerEnabled,
+                "sinkholeAutoSealEnabled" to prefs.sinkholeAutoSealEnabled,
+                "blockLogSharingGlobal" to prefs.blockLogSharingGlobal,
+                "noLogGlobalPolicy" to prefs.noLogGlobalPolicy,
+                "blockOtherVpnsGlobal" to prefs.blockOtherVpnsGlobal,
+                "vpnOnlySelectedAppsMode" to prefs.vpnOnlySelectedAppsMode,
+                "deviceRootMode" to prefs.deviceRootMode.name
+            )
+
+            val rulesList = rules.map { r ->
+                linkedMapOf<String, Any>(
+                    "packageName" to r.packageName,
+                    "allowWifi" to r.allowWifi,
+                    "allowSim1" to r.allowSim1,
+                    "allowSim2" to r.allowSim2,
+                    "allowOtherNetwork" to r.allowOtherNetwork,
+                    "allowRoaming" to r.allowRoaming,
+                    "allow2G" to r.allow2G,
+                    "allow3G" to r.allow3G,
+                    "allow4G" to r.allow4G,
+                    "allow5G" to r.allow5G,
+                    "allowForeground" to r.allowForeground,
+                    "allowBackground" to r.allowBackground,
+                    "allowScreenOff" to r.allowScreenOff,
+                    "blockForegroundTrackers" to r.blockForegroundTrackers,
+                    "blockBackgroundTrackers" to r.blockBackgroundTrackers,
+                    "allowLanNearby" to r.allowLanNearby,
+                    "applyRules" to r.applyRules,
+                    "bypassLockdown" to r.bypassLockdown,
+                    "lockdownAllowForeground" to r.lockdownAllowForeground,
+                    "lockdownAllowBackground" to r.lockdownAllowBackground,
+                    "allowAdsOverride" to r.allowAdsOverride,
+                    "isLivestreamSafe" to r.isLivestreamSafe,
+                    "isPaymentApp" to r.isPaymentApp,
+                    "lockdownEssentialOnly" to r.lockdownEssentialOnly,
+                    "streamHoldEnabled" to r.streamHoldEnabled,
+                    "blockIpSharing" to r.blockIpSharing,
+                    "blockLocationSharing" to r.blockLocationSharing,
+                    "blockPushForeground" to r.blockPushForeground,
+                    "blockPushBackground" to r.blockPushBackground,
+                    "blockPushInApp" to r.blockPushInApp,
+                    "blockOverlayTriggers" to r.blockOverlayTriggers,
+                    "streamMediaOnlyMode" to r.streamMediaOnlyMode,
+                    "blockIncomingData" to r.blockIncomingData,
+                    "blockOutgoingData" to r.blockOutgoingData,
+                    "noLogPolicy" to r.noLogPolicy,
+                    "blockLogSharing" to r.blockLogSharing,
+                    "streamDisablePinLockTrigger" to r.streamDisablePinLockTrigger,
+                    "streamBlockServerCutSignals" to r.streamBlockServerCutSignals,
+                    "streamBlockOverlayEnabled" to r.streamBlockOverlayEnabled,
+                    "blockShortConnections" to r.blockShortConnections,
+                    "blockWriteSettings" to r.blockWriteSettings,
+                    "blockOtherAppAccess" to r.blockOtherAppAccess,
+                    "blockAdsPerApp" to r.blockAdsPerApp,
+                    "blockDirectRawIp" to r.blockDirectRawIp,
+                    "blockBlurScreenOverlay" to r.blockBlurScreenOverlay,
+                    "blockGooglePlayServices" to r.blockGooglePlayServices,
+                    "blockOtherVpnAccess" to r.blockOtherVpnAccess,
+                    "blockCleartextHttpPerApp" to r.blockCleartextHttpPerApp,
+                    "blockQuicPerApp" to r.blockQuicPerApp,
+                    "routeThroughVpn" to r.routeThroughVpn,
+                    "perAppKillSwitch" to r.perAppKillSwitch,
+                    "blockTelemetryFingerprinting" to r.blockTelemetryFingerprinting,
+                    "blockAutoUpdateEndpoints" to r.blockAutoUpdateEndpoints,
+                    "blockWebRtcStunTurn" to r.blockWebRtcStunTurn,
+                    "blockSmtpMailRelay" to r.blockSmtpMailRelay,
+                    "blockRemoteDesktopP2p" to r.blockRemoteDesktopP2p,
+                    "blockCloudStorageExfil" to r.blockCloudStorageExfil,
+                    "antiKickEnabled" to r.antiKickEnabled,
+                    "antiBlockEnabled" to r.antiBlockEnabled,
+                    "isCustomConfigured" to r.isCustomConfigured
+                )
+            }
+
+            val endpointsList = endpoints.map { e ->
+                linkedMapOf<String, Any>(
+                    "packageName" to e.packageName,
+                    "hostOrIp" to e.hostOrIp,
+                    "port" to e.port,
+                    "action" to e.action
+                )
+            }
+
+            val dnsList = customDns.map { d ->
+                linkedMapOf<String, Any>(
+                    "domain" to d.domain,
+                    "category" to d.category,
+                    "isAllowException" to d.isAllowException
+                )
+            }
+
+            val rootMap: Map<String, Any> = linkedMapOf(
+                "format" to DualKeySettingsCrypto.FORMAT_ID,
+                "preferences" to prefsMap,
+                "appRules" to rulesList,
+                "endpointRules" to endpointsList,
+                "customDnsRules" to dnsList
+            )
+            return encodeJsonValue(rootMap)
+        }
+
+        private fun encodeJsonValue(value: Any?): String = when (value) {
+            null -> "null"
+            is Boolean, is Number -> value.toString()
+            is String -> buildString(value.length + 2) {
+                append('"')
+                for (ch in value) {
+                    when (ch) {
+                        '\\' -> append("\\\\")
+                        '"' -> append("\\\"")
+                        '\n' -> append("\\n")
+                        '\r' -> append("\\r")
+                        '\t' -> append("\\t")
+                        '\b' -> append("\\b")
+                        '\u000C' -> append("\\f")
+                        else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+                    }
+                }
+                append('"')
+            }
+            is Map<*, *> -> value.entries.joinToString(prefix = "{", postfix = "}", separator = ",") { (k, v) ->
+                "${encodeJsonValue(k.toString())}:${encodeJsonValue(v)}"
+            }
+            is Iterable<*> -> value.joinToString(prefix = "[", postfix = "]", separator = ",") { encodeJsonValue(it) }
+            else -> encodeJsonValue(value.toString())
+        }
+
+        private fun applyNonSensitivePreferences(
+            cur: FirewallPreferences,
+            p: JSONObject,
+            restoredIsolated: Set<String>?
+        ): FirewallPreferences {
+            val ignoredAv = p.optJSONArray("ignoredAvPackages")?.let { arr ->
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        val pkg = arr.optString(i).trim()
+                        if (pkg.isNotBlank()) add(pkg)
+                    }
+                }
+            }
+            return cur.copy(
+                // NOTE: strictly preserves cur.isFirewallEnabled, Vault locks/hashes, proxy credentials & cleanerTreeUris
+                isLockdownMode = p.optBoolean("isLockdownMode", cur.isLockdownMode),
+                engineMode = runCatching { EngineMode.valueOf(p.optString("engineMode")) }.getOrDefault(cur.engineMode),
+                posture = runCatching { FirewallPosture.valueOf(p.optString("posture")) }.getOrDefault(cur.posture),
+                activeProfile = runCatching { TacticalProfile.valueOf(p.optString("activeProfile")) }.getOrDefault(cur.activeProfile),
+                autoStartOnBoot = p.optBoolean("autoStartOnBoot", cur.autoStartOnBoot),
+                ipv6LeakProtection = p.optBoolean("ipv6LeakProtection", cur.ipv6LeakProtection),
+                captivePortalBypass = p.optBoolean("captivePortalBypass", cur.captivePortalBypass),
+                lockAllMobileData = p.optBoolean("lockAllMobileData", cur.lockAllMobileData),
+                lockSim1Global = p.optBoolean("lockSim1Global", cur.lockSim1Global),
+                lockSim2Global = p.optBoolean("lockSim2Global", cur.lockSim2Global),
+                block2gDowngradeGlobal = p.optBoolean("block2gDowngradeGlobal", cur.block2gDowngradeGlobal),
+                adBlockerGlobalEnabled = p.optBoolean("adBlockerGlobalEnabled", cur.adBlockerGlobalEnabled),
+                blockBackgroundTrackersGlobal = p.optBoolean("blockBackgroundTrackersGlobal", cur.blockBackgroundTrackersGlobal),
+                blockForegroundTrackersGlobal = p.optBoolean("blockForegroundTrackersGlobal", cur.blockForegroundTrackersGlobal),
+                blockNearbyLanGlobal = p.optBoolean("blockNearbyLanGlobal", cur.blockNearbyLanGlobal),
+                blockMdns = p.optBoolean("blockMdns", cur.blockMdns),
+                blockSsdpUpnp = p.optBoolean("blockSsdpUpnp", cur.blockSsdpUpnp),
+                blockNetbiosLlmnr = p.optBoolean("blockNetbiosLlmnr", cur.blockNetbiosLlmnr),
+                blockCastDiscovery = p.optBoolean("blockCastDiscovery", cur.blockCastDiscovery),
+                blockPrivateLanSubnets = p.optBoolean("blockPrivateLanSubnets", cur.blockPrivateLanSubnets),
+                blockPlaintextHttp = p.optBoolean("blockPlaintextHttp", cur.blockPlaintextHttp),
+                blockDnsBypassPorts = p.optBoolean("blockDnsBypassPorts", cur.blockDnsBypassPorts),
+                blockDangerousPorts = p.optBoolean("blockDangerousPorts", cur.blockDangerousPorts),
+                blockQuicUdp443 = p.optBoolean("blockQuicUdp443", cur.blockQuicUdp443),
+                blockDohCanaryAndResolvers = p.optBoolean("blockDohCanaryAndResolvers", cur.blockDohCanaryAndResolvers),
+                blockStunWebRtcLeaks = p.optBoolean("blockStunWebRtcLeaks", cur.blockStunWebRtcLeaks),
+                blockCloudC2Abuse = p.optBoolean("blockCloudC2Abuse", cur.blockCloudC2Abuse),
+                blockHomographPhishingDns = p.optBoolean("blockHomographPhishingDns", cur.blockHomographPhishingDns),
+                quarantineNewInstalledApps = p.optBoolean("quarantineNewInstalledApps", cur.quarantineNewInstalledApps),
+                antiTapjackingEnabled = p.optBoolean("antiTapjackingEnabled", cur.antiTapjackingEnabled),
+                screenPrivacyFlagSecure = p.optBoolean("screenPrivacyFlagSecure", cur.screenPrivacyFlagSecure),
+                nightScheduleEnabled = p.optBoolean("nightScheduleEnabled", cur.nightScheduleEnabled),
+                nightStartHour = p.optInt("nightStartHour", cur.nightStartHour).coerceIn(0, 23),
+                nightEndHour = p.optInt("nightEndHour", cur.nightEndHour).coerceIn(0, 23),
+                ddosProtectionEnabled = p.optBoolean("ddosProtectionEnabled", cur.ddosProtectionEnabled),
+                ddosPpsThreshold = p.optInt("ddosPpsThreshold", cur.ddosPpsThreshold).coerceIn(20, 2000),
+                portScanDetectionEnabled = p.optBoolean("portScanDetectionEnabled", cur.portScanDetectionEnabled),
+                wifiEvilTwinMonitorEnabled = p.optBoolean("wifiEvilTwinMonitorEnabled", cur.wifiEvilTwinMonitorEnabled),
+                dohEnabled = p.optBoolean("dohEnabled", cur.dohEnabled),
+                dohProvider = runCatching { DohProvider.valueOf(p.optString("dohProvider")) }.getOrDefault(cur.dohProvider),
+                customDohUrl = p.optString("customDohUrl", cur.customDohUrl),
+                categoryTrackersEnabled = p.optBoolean("categoryTrackersEnabled", cur.categoryTrackersEnabled),
+                categoryTelemetryEnabled = p.optBoolean("categoryTelemetryEnabled", cur.categoryTelemetryEnabled),
+                categoryAdsEnabled = p.optBoolean("categoryAdsEnabled", cur.categoryAdsEnabled),
+                categoryMalwareEnabled = p.optBoolean("categoryMalwareEnabled", cur.categoryMalwareEnabled),
+                categoryCryptoEnabled = p.optBoolean("categoryCryptoEnabled", cur.categoryCryptoEnabled),
+                proxyChainEnabled = p.optBoolean("proxyChainEnabled", cur.proxyChainEnabled),
+                proxyProtocol = runCatching { ProxyProtocol.valueOf(p.optString("proxyProtocol")) }.getOrDefault(cur.proxyProtocol),
+                proxyHost = p.optString("proxyHost", cur.proxyHost),
+                proxyPort = p.optInt("proxyPort", cur.proxyPort).coerceIn(1, 65535),
+                proxyBypassLocalLan = p.optBoolean("proxyBypassLocalLan", cur.proxyBypassLocalLan),
+                compactAppListMode = p.optBoolean("compactAppListMode", cur.compactAppListMode),
+                appRowLayoutMode = runCatching { AppRowLayoutMode.valueOf(p.optString("appRowLayoutMode")) }.getOrDefault(cur.appRowLayoutMode),
+                isSimpleUiMode = p.optBoolean("isSimpleUiMode", cur.isSimpleUiMode),
+                showColWifi = p.optBoolean("showColWifi", cur.showColWifi),
+                showColSim1 = p.optBoolean("showColSim1", cur.showColSim1),
+                showColSim2 = p.optBoolean("showColSim2", cur.showColSim2),
+                showColFg = p.optBoolean("showColFg", cur.showColFg),
+                showColBg = p.optBoolean("showColBg", cur.showColBg),
+                showColAds = p.optBoolean("showColAds", cur.showColAds),
+                showColLock = p.optBoolean("showColLock", cur.showColLock),
+                showColLockdown = p.optBoolean("showColLockdown", cur.showColLockdown),
+                theme = runCatching { AppThemeOption.valueOf(p.optString("theme")) }.getOrDefault(cur.theme),
+                dynamicMaterialYou = p.optBoolean("dynamicMaterialYou", cur.dynamicMaterialYou),
+                isolatedPackages = restoredIsolated ?: cur.isolatedPackages,
+                isolationStripAdsTrackers = p.optBoolean("isolationStripAdsTrackers", cur.isolationStripAdsTrackers),
+                isolationBlockBgAndLan = p.optBoolean("isolationBlockBgAndLan", cur.isolationBlockBgAndLan),
+                isolationBlockCleartextQuicStun = p.optBoolean("isolationBlockCleartextQuicStun", cur.isolationBlockCleartextQuicStun),
+                isolationAirGapOffline = p.optBoolean("isolationAirGapOffline", cur.isolationAirGapOffline),
+                isolationForceProxy = p.optBoolean("isolationForceProxy", cur.isolationForceProxy),
+                isolationWipeClipboardOnSwitch = p.optBoolean("isolationWipeClipboardOnSwitch", cur.isolationWipeClipboardOnSwitch),
+                isolationBlockIpAndLocation = p.optBoolean("isolationBlockIpAndLocation", cur.isolationBlockIpAndLocation),
+                cleanerAutoScanOnOpen = p.optBoolean("cleanerAutoScanOnOpen", cur.cleanerAutoScanOnOpen),
+                cleanerDailyAutoCheckEnabled = p.optBoolean("cleanerDailyAutoCheckEnabled", cur.cleanerDailyAutoCheckEnabled),
+                paymentShieldMode = p.optBoolean("paymentShieldMode", cur.paymentShieldMode),
+                paymentAutoAppLock = p.optBoolean("paymentAutoAppLock", cur.paymentAutoAppLock),
+                paymentClipboardGuard = p.optBoolean("paymentClipboardGuard", cur.paymentClipboardGuard),
+                livestreamAntiCutEnabled = p.optBoolean("livestreamAntiCutEnabled", cur.livestreamAntiCutEnabled),
+                autoBlockBgTrackersWithStrictMode = p.optBoolean("autoBlockBgTrackersWithStrictMode", cur.autoBlockBgTrackersWithStrictMode),
+                preventAutoDisconnect = p.optBoolean("preventAutoDisconnect", cur.preventAutoDisconnect),
+                autoReconnectOnRevoke = p.optBoolean("autoReconnectOnRevoke", cur.autoReconnectOnRevoke),
+                dnsRebindingGuardEnabled = p.optBoolean("dnsRebindingGuardEnabled", cur.dnsRebindingGuardEnabled),
+                exploitPayloadInspectionEnabled = p.optBoolean("exploitPayloadInspectionEnabled", cur.exploitPayloadInspectionEnabled),
+                avScanInstalledApps = p.optBoolean("avScanInstalledApps", cur.avScanInstalledApps),
+                avScanHiddenApps = p.optBoolean("avScanHiddenApps", cur.avScanHiddenApps),
+                avScanRootkits = p.optBoolean("avScanRootkits", cur.avScanRootkits),
+                avScanNetworkCerts = p.optBoolean("avScanNetworkCerts", cur.avScanNetworkCerts),
+                avScanDownloadsFiles = p.optBoolean("avScanDownloadsFiles", cur.avScanDownloadsFiles),
+                avCloudAutoUpdateDaily = p.optBoolean("avCloudAutoUpdateDaily", cur.avCloudAutoUpdateDaily),
+                ignoredAvPackages = ignoredAv ?: cur.ignoredAvPackages,
+                vpnStrictZeroLogMode = p.optBoolean("vpnStrictZeroLogMode", cur.vpnStrictZeroLogMode),
+                allowPlaintextDnsFallback = p.optBoolean("allowPlaintextDnsFallback", cur.allowPlaintextDnsFallback),
+                disableSystemPtrLookups = p.optBoolean("disableSystemPtrLookups", cur.disableSystemPtrLookups),
+                blockPushGlobal = p.optBoolean("blockPushGlobal", cur.blockPushGlobal),
+                blockPushMqttPorts = p.optBoolean("blockPushMqttPorts", cur.blockPushMqttPorts),
+                blockOverlaySignalingGlobal = p.optBoolean("blockOverlaySignalingGlobal", cur.blockOverlaySignalingGlobal),
+                blockIpSharingGlobal = p.optBoolean("blockIpSharingGlobal", cur.blockIpSharingGlobal),
+                blockLocationEndpointsGlobal = p.optBoolean("blockLocationEndpointsGlobal", cur.blockLocationEndpointsGlobal),
+                backgroundDiscoveryScanEnabled = p.optBoolean("backgroundDiscoveryScanEnabled", cur.backgroundDiscoveryScanEnabled),
+                streamHoldPreserveMediaOnKillSwitch = p.optBoolean("streamHoldPreserveMediaOnKillSwitch", cur.streamHoldPreserveMediaOnKillSwitch),
+                streamBlockPushAndTelemetry = p.optBoolean("streamBlockPushAndTelemetry", cur.streamBlockPushAndTelemetry),
+                lockdownEssentialOnlyDefault = p.optBoolean("lockdownEssentialOnlyDefault", cur.lockdownEssentialOnlyDefault),
+                autoIntelligentMode = runCatching { AutoIntelligentMode.valueOf(p.optString("autoIntelligentMode")) }.getOrDefault(cur.autoIntelligentMode),
+                antiKeyloggerEnabled = p.optBoolean("antiKeyloggerEnabled", cur.antiKeyloggerEnabled),
+                sinkholeAutoSealEnabled = p.optBoolean("sinkholeAutoSealEnabled", cur.sinkholeAutoSealEnabled),
+                blockLogSharingGlobal = p.optBoolean("blockLogSharingGlobal", cur.blockLogSharingGlobal),
+                noLogGlobalPolicy = p.optBoolean("noLogGlobalPolicy", cur.noLogGlobalPolicy),
+                blockOtherVpnsGlobal = p.optBoolean("blockOtherVpnsGlobal", cur.blockOtherVpnsGlobal),
+                vpnOnlySelectedAppsMode = p.optBoolean("vpnOnlySelectedAppsMode", cur.vpnOnlySelectedAppsMode),
+                deviceRootMode = runCatching { DeviceRootMode.valueOf(p.optString("deviceRootMode")) }.getOrDefault(cur.deviceRootMode)
+            )
+        }
+
+        private fun applyNonSensitiveAppRule(base: AppRuleEntity, obj: JSONObject): AppRuleEntity = base.copy(
+            allowWifi = obj.optBoolean("allowWifi", base.allowWifi),
+            allowSim1 = obj.optBoolean("allowSim1", base.allowSim1),
+            allowSim2 = obj.optBoolean("allowSim2", base.allowSim2),
+            allowOtherNetwork = obj.optBoolean("allowOtherNetwork", base.allowOtherNetwork),
+            allowRoaming = obj.optBoolean("allowRoaming", base.allowRoaming),
+            allow2G = obj.optBoolean("allow2G", base.allow2G),
+            allow3G = obj.optBoolean("allow3G", base.allow3G),
+            allow4G = obj.optBoolean("allow4G", base.allow4G),
+            allow5G = obj.optBoolean("allow5G", base.allow5G),
+            allowForeground = obj.optBoolean("allowForeground", base.allowForeground),
+            allowBackground = obj.optBoolean("allowBackground", base.allowBackground),
+            allowScreenOff = obj.optBoolean("allowScreenOff", base.allowScreenOff),
+            blockForegroundTrackers = obj.optBoolean("blockForegroundTrackers", base.blockForegroundTrackers),
+            blockBackgroundTrackers = obj.optBoolean("blockBackgroundTrackers", base.blockBackgroundTrackers),
+            allowLanNearby = obj.optBoolean("allowLanNearby", base.allowLanNearby),
+            applyRules = obj.optBoolean("applyRules", base.applyRules),
+            bypassLockdown = obj.optBoolean("bypassLockdown", base.bypassLockdown),
+            lockdownAllowForeground = obj.optBoolean("lockdownAllowForeground", base.lockdownAllowForeground),
+            lockdownAllowBackground = obj.optBoolean("lockdownAllowBackground", base.lockdownAllowBackground),
+            allowAdsOverride = obj.optBoolean("allowAdsOverride", base.allowAdsOverride),
+            isLivestreamSafe = obj.optBoolean("isLivestreamSafe", base.isLivestreamSafe),
+            isPaymentApp = obj.optBoolean("isPaymentApp", base.isPaymentApp),
+            lockdownEssentialOnly = obj.optBoolean("lockdownEssentialOnly", base.lockdownEssentialOnly),
+            streamHoldEnabled = obj.optBoolean("streamHoldEnabled", base.streamHoldEnabled),
+            blockIpSharing = obj.optBoolean("blockIpSharing", base.blockIpSharing),
+            blockLocationSharing = obj.optBoolean("blockLocationSharing", base.blockLocationSharing),
+            blockPushForeground = obj.optBoolean("blockPushForeground", base.blockPushForeground),
+            blockPushBackground = obj.optBoolean("blockPushBackground", base.blockPushBackground),
+            blockPushInApp = obj.optBoolean("blockPushInApp", base.blockPushInApp),
+            blockOverlayTriggers = obj.optBoolean("blockOverlayTriggers", base.blockOverlayTriggers),
+            streamMediaOnlyMode = obj.optBoolean("streamMediaOnlyMode", base.streamMediaOnlyMode),
+            blockIncomingData = obj.optBoolean("blockIncomingData", base.blockIncomingData),
+            blockOutgoingData = obj.optBoolean("blockOutgoingData", base.blockOutgoingData),
+            noLogPolicy = obj.optBoolean("noLogPolicy", base.noLogPolicy),
+            blockLogSharing = obj.optBoolean("blockLogSharing", base.blockLogSharing),
+            streamDisablePinLockTrigger = obj.optBoolean("streamDisablePinLockTrigger", base.streamDisablePinLockTrigger),
+            streamBlockServerCutSignals = obj.optBoolean("streamBlockServerCutSignals", base.streamBlockServerCutSignals),
+            streamBlockOverlayEnabled = obj.optBoolean("streamBlockOverlayEnabled", base.streamBlockOverlayEnabled),
+            blockShortConnections = obj.optBoolean("blockShortConnections", base.blockShortConnections),
+            blockWriteSettings = obj.optBoolean("blockWriteSettings", base.blockWriteSettings),
+            blockOtherAppAccess = obj.optBoolean("blockOtherAppAccess", base.blockOtherAppAccess),
+            blockAdsPerApp = obj.optBoolean("blockAdsPerApp", base.blockAdsPerApp),
+            blockDirectRawIp = obj.optBoolean("blockDirectRawIp", base.blockDirectRawIp),
+            blockBlurScreenOverlay = obj.optBoolean("blockBlurScreenOverlay", base.blockBlurScreenOverlay),
+            blockGooglePlayServices = obj.optBoolean("blockGooglePlayServices", base.blockGooglePlayServices),
+            blockOtherVpnAccess = obj.optBoolean("blockOtherVpnAccess", base.blockOtherVpnAccess),
+            blockCleartextHttpPerApp = obj.optBoolean("blockCleartextHttpPerApp", base.blockCleartextHttpPerApp),
+            blockQuicPerApp = obj.optBoolean("blockQuicPerApp", base.blockQuicPerApp),
+            routeThroughVpn = obj.optBoolean("routeThroughVpn", base.routeThroughVpn),
+            perAppKillSwitch = obj.optBoolean("perAppKillSwitch", base.perAppKillSwitch),
+            blockTelemetryFingerprinting = obj.optBoolean("blockTelemetryFingerprinting", base.blockTelemetryFingerprinting),
+            blockAutoUpdateEndpoints = obj.optBoolean("blockAutoUpdateEndpoints", base.blockAutoUpdateEndpoints),
+            blockWebRtcStunTurn = obj.optBoolean("blockWebRtcStunTurn", base.blockWebRtcStunTurn),
+            blockSmtpMailRelay = obj.optBoolean("blockSmtpMailRelay", base.blockSmtpMailRelay),
+            blockRemoteDesktopP2p = obj.optBoolean("blockRemoteDesktopP2p", base.blockRemoteDesktopP2p),
+            blockCloudStorageExfil = obj.optBoolean("blockCloudStorageExfil", base.blockCloudStorageExfil),
+            antiKickEnabled = obj.optBoolean("antiKickEnabled", base.antiKickEnabled),
+            antiBlockEnabled = obj.optBoolean("antiBlockEnabled", base.antiBlockEnabled),
+            isCustomConfigured = obj.optBoolean("isCustomConfigured", base.isCustomConfigured),
+            lastUpdatedMs = System.currentTimeMillis()
         )
     }
 }

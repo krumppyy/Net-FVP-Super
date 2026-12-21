@@ -46,9 +46,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.clip
+import com.example.data.model.SecurityRiskWarning
 import com.example.data.model.SetupFlawCategory
 import com.example.data.model.SetupFlawItem
 import com.example.data.model.SetupFlawSeverity
+import com.example.data.model.TotalAuditReport
+import com.example.ui.components.UnbiasedAuditScorecardSection
 import com.example.ui.theme.LocalTacticalColors
 import com.example.vpn.SetupAuditEngine
 
@@ -62,7 +65,10 @@ fun SetupAdvisorSubScreen(
     flaws: List<SetupFlawItem>,
     onRefresh: () -> Unit,
     onApplyFix: (SetupFlawItem) -> Unit,
-    onApplyAllSafeFixes: () -> Unit
+    onApplyAllSafeFixes: () -> Unit,
+    totalAuditReport: TotalAuditReport? = null,
+    securityWarnings: List<SecurityRiskWarning> = emptyList(),
+    onFixWarning: (SecurityRiskWarning) -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     var selectedSeverity by remember { mutableStateOf<SetupFlawSeverity?>(null) }
@@ -88,6 +94,78 @@ fun SetupAdvisorSubScreen(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Unbiased Total Security Audit Scorecard (compared honestly to similar Android apps)
+        if (totalAuditReport != null) {
+            item {
+                UnbiasedAuditScorecardSection(report = totalAuditReport)
+            }
+        }
+
+        // Active Intelligent Background Guard Warnings (from turned-off switches)
+        if (securityWarnings.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, tactical.cardBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("advisor_active_warnings_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Weakened Protections (${securityWarnings.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tactical.warning
+                        )
+                        securityWarnings.forEach { warning ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(1.dp, tactical.cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "${warning.severity.label} · ${warning.title}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Risk: ${warning.whatCouldGoWrong}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Do this: ${warning.whatToDo}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        Button(
+                                            onClick = { onFixWarning(warning) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = tactical.safe),
+                                            modifier = Modifier.height(48.dp).testTag("advisor_guard_fix_${warning.id}")
+                                        ) {
+                                            Text("Fix Now (Turn On)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Summary Card
         item {
             val accent = when {

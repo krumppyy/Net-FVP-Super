@@ -217,7 +217,8 @@ class RuleEvaluator {
         val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
         val isStreamMediaOnly = rule?.streamMediaOnlyMode == true
         val isStreamHoldActive = (rule?.streamHoldEnabled == true || isStreamMediaOnly || isStreamSafe ||
-            rule?.streamBlockServerCutSignals == true || rule?.streamDisablePinLockTrigger == true) &&
+            rule?.streamBlockServerCutSignals == true || rule?.streamDisablePinLockTrigger == true ||
+            rule?.antiKickEnabled == true || rule?.antiBlockEnabled == true) &&
             prefs.streamHoldPreserveMediaOnKillSwitch
         val isEssentialOnlyInLockdown = prefs.isLockdownMode &&
             rule?.bypassLockdown == true &&
@@ -473,22 +474,26 @@ class RuleEvaluator {
             rule?.streamBlockOverlayEnabled == true ||
             isStreamMediaOnly
 
-        // 1-stream-pin-cut. User-assignable Livestream PIN-Lock & Auto Server-Cut Signal Blockers
+        // 1-stream-pin-cut. Separate per-app Anti-Block & Anti-Kick (plus legacy & Apex Zero-Trust side-channel rules)
+        val apexEnforcesStreamSignals = prefs.autoIntelligentMode == com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM &&
+            (isStreamSafe || isStreamHoldActive)
+        val antiBlockActive = rule?.antiBlockEnabled == true || rule?.streamDisablePinLockTrigger == true || apexEnforcesStreamSignals
+        val antiKickActive = rule?.antiKickEnabled == true || rule?.streamBlockServerCutSignals == true || apexEnforcesStreamSignals
         if (checkDomainForPush.isNotBlank()) {
-            if (rule?.streamDisablePinLockTrigger == true && isStreamPinLockHost(checkDomainForPush)) {
+            if (antiBlockActive && (isStreamPinLockHost(checkDomainForPush) || (rule?.antiBlockEnabled == true && isInAppOverlayEndpoint))) {
                 return EvaluationResult(
                     decision = PacketDecision.STREAM_CUT_BLOCKED,
-                    reason = "Livestream PIN-lock trigger blocked ($checkDomainForPush)",
+                    reason = "Anti-Block blocked side-channel lock/overlay signal ($checkDomainForPush)",
                     executionState = execState,
-                    threatCategory = "STREAM_PIN_LOCK_BLOCKED"
+                    threatCategory = "ANTI_BLOCK_TRIGGERED"
                 )
             }
-            if (rule?.streamBlockServerCutSignals == true && isStreamCutSignalHost(checkDomainForPush)) {
+            if (antiKickActive && isStreamCutSignalHost(checkDomainForPush)) {
                 return EvaluationResult(
                     decision = PacketDecision.STREAM_CUT_BLOCKED,
-                    reason = "Livestream auto server-cut signal blocked ($checkDomainForPush)",
+                    reason = "Anti-Kick blocked side-channel disconnect signal ($checkDomainForPush)",
                     executionState = execState,
-                    threatCategory = "STREAM_SERVER_CUT_BLOCKED"
+                    threatCategory = "ANTI_KICK_BLOCKED"
                 )
             }
         }
@@ -1539,17 +1544,22 @@ class RuleEvaluator {
                 d.contains("room-lock") || d.contains("lockroom") || d.contains("lock-room") ||
                 d.contains("passcode.") || d.contains("verify-pin") || d.contains("verifypin") ||
                 d.contains("room-pwd") || d.contains("roompwd") || d.contains("pwd-check") ||
-                d.contains("password-lock") || d.contains("auth-room") || d.startsWith("lock.")
+                d.contains("password-lock") || d.contains("auth-room") ||
+                d.contains("reauth-gate") || d.startsWith("lock.")
         }
 
         fun isStreamCutSignalHost(domain: String): Boolean {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
             return d.contains("kick.") || d.contains("kickout") || d.contains("kick-out") ||
+                d.contains("kick-user") || d.contains("user-kick") || d.contains("session-kick") ||
+                d.contains("room-kick") || d.contains("ctrl-kick") || d.contains("kickmsg") ||
+                d.contains("evict") || d.contains("force-exit") || d.contains("forceexit") ||
                 d.contains("force-close") || d.contains("forceclose") ||
                 d.contains("room-close") || d.contains("roomclose") || d.contains("close-room") ||
-                d.contains("stream-cut") || d.contains("streamcut") || d.contains("live-end") ||
-                d.contains("host-logout") || d.contains("force-logout") ||
+                d.contains("stream-cut") || d.contains("streamcut") || d.contains("live-cut") ||
+                d.contains("live-end") || d.contains("end-live") || d.contains("drop-room") ||
+                d.contains("host-logout") || d.contains("force-logout") || d.contains("forced-logout") ||
                 d.contains("disconnect-ctrl") || d.contains("logout-push") ||
                 d.contains("ban-room") || d.contains("room-ban") ||
                 d.startsWith("kick-") || d.startsWith("ctrl-close")

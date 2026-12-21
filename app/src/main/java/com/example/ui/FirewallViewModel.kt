@@ -85,6 +85,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -129,6 +131,28 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _lastUndoLabel = MutableStateFlow<String?>(null)
     val lastUndoLabel: StateFlow<String?> = _lastUndoLabel.asStateFlow()
     private var undoRulesSnapshot: List<AppRuleEntity>? = null
+
+    private val _isSuDetected = MutableStateFlow(com.example.vpn.DeviceModeOptimizer.isSuBinaryPresent())
+    val isSuDetected: StateFlow<Boolean> = _isSuDetected.asStateFlow()
+
+    private val _lastWeaknessAlert = MutableStateFlow<com.example.data.model.SecurityRiskWarning?>(null)
+    val lastWeaknessAlert: StateFlow<com.example.data.model.SecurityRiskWarning?> = _lastWeaknessAlert.asStateFlow()
+
+    val securityWarnings: StateFlow<List<com.example.data.model.SecurityRiskWarning>> = preferences
+        .map { com.example.vpn.SecurityImpactGuard.evaluateWeaknesses(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val totalAuditReport: StateFlow<com.example.data.model.TotalAuditReport> = combine(
+        preferences,
+        repository.appRulesFlow,
+        _isSuDetected
+    ) { prefs, rules, su ->
+        com.example.vpn.SecurityImpactGuard.computeTotalAuditReport(prefs, rules, su)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        com.example.vpn.SecurityImpactGuard.computeTotalAuditReport(FirewallPreferences(), emptyList(), false)
+    )
 
     val appRules: StateFlow<List<AppRuleEntity>> = repository.appRulesFlow.stateIn(
         viewModelScope,
@@ -548,13 +572,14 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             var strictCoupled = false
             var avAutoChanged = false
             var avAutoTarget = false
+            var newRisk: com.example.data.model.SecurityRiskWarning? = null
             prefsRepo.update { current ->
                 val rawNext = transform(current)
                 if (rawNext.avCloudAutoUpdateDaily != current.avCloudAutoUpdateDaily) {
                     avAutoChanged = true
                     avAutoTarget = rawNext.avCloudAutoUpdateDaily
                 }
-                if (rawNext.autoBlockBgTrackersWithStrictMode &&
+                val finalNext = if (rawNext.autoBlockBgTrackersWithStrictMode &&
                     rawNext.isStrictBlockModeActive() &&
                     !rawNext.blockBackgroundTrackersGlobal
                 ) {
@@ -562,6 +587,17 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                     rawNext.copy(blockBackgroundTrackersGlobal = true)
                 } else {
                     rawNext
+                }
+                newRisk = com.example.vpn.SecurityImpactGuard.detectNewlyIntroducedRisk(current, finalNext)
+                finalNext
+            }
+            if (newRisk != null) {
+                _lastWeaknessAlert.value = newRisk
+            } else {
+                // Auto-clear alert if the user fixed it manually
+                val activeAlert = _lastWeaknessAlert.value
+                if (activeAlert != null && securityWarnings.value.none { it.id == activeAlert.id }) {
+                    _lastWeaknessAlert.value = null
                 }
             }
             if (avAutoChanged) {
@@ -572,6 +608,44 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             }
             FirewallRuntimeHub.reloadVpnRules(app)
         }
+    }
+
+    fun dismissWeaknessAlert() {
+        _lastWeaknessAlert.value = null
+    }
+
+    fun applySecurityWarningFix(warning: com.example.data.model.SecurityRiskWarning) {
+        updatePreferences { cur -> com.example.vpn.SecurityImpactGuard.applyFix(cur, warning.fixAction) }
+        _lastWeaknessAlert.value = null
+        emitMessage("Protected: ${warning.title.replace(" is OFF", "").replace(" is ALLOWED", "")} restored")
+    }
+
+    fun switchDeviceRootModeOneTap(targetMode: com.example.data.model.DeviceRootMode) {
+        val suFound = com.example.vpn.DeviceModeOptimizer.isSuBinaryPresent()
+        _isSuDetected.value = suFound
+        updatePreferences { cur -> com.example.vpn.DeviceModeOptimizer.applyMode(cur, targetMode) }
+        val msg = when {
+            targetMode == com.example.data.model.DeviceRootMode.NON_ROOT_VPN ->
+                "Switched to Non-Root VPN Mode (safe on every Android device)"
+            suFound ->
+                "Switched to Rooted Hybrid Mode (su detected · script ready)"
+            else ->
+                "Rooted Hybrid Mode prepared (no su binary detected — VPN stays active safely)"
+        }
+        emitMessage(msg)
+    }
+
+    fun copyRootHardeningScript() {
+        val blocked = appRules.value
+            .filter { !it.allowWifi && !it.allowSim1 && !it.allowSim2 }
+            .map { it.packageName to it.uid }
+        val script = com.example.vpn.DeviceModeOptimizer.buildRootScript(
+            blockedPackagesWithUids = blocked,
+            strictAntiDisconnect = preferences.value.preventAutoDisconnect
+        )
+        val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("NetFvpRootScript", script))
+        emitMessage("Copied Root iptables script (${blocked.size.coerceAtMost(40)} blocked apps)")
     }
 
     fun togglePaymentShieldMode() {
@@ -1126,6 +1200,22 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             FirewallRuntimeHub.reloadVpnRules(app)
             refreshSetupAudit()
             emitMessage("Livestream defense updated (PIN:${if (disablePin) "BLK" else "ON"} · Cut:${if (blockCut) "BLK" else "ON"} · Overlay:${if (blockOverlay) "BLK" else "ON"})")
+        }
+    }
+
+    fun setAntiKick(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAntiKick(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Anti-Kick ON (side-channel disconnect hosts blocked)" else "Anti-Kick OFF")
+        }
+    }
+
+    fun setAntiBlock(packageName: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setAntiBlock(packageName, enabled)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Anti-Block ON (side-channel room-lock/overlay hosts blocked)" else "Anti-Block OFF")
         }
     }
 
@@ -2370,6 +2460,71 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 emitMessage("Restored backup ($count rules imported)")
             }.onFailure { err ->
                 emitMessage("Restore failed: ${err.message}")
+            }
+        }
+    }
+
+    fun restoreAllToBaseDefaults() {
+        viewModelScope.launch {
+            val result = repository.restoreAllToBaseDefaults()
+            result.onSuccess { count ->
+                IsolationBoxRuntime.stopAndSealSession(app)
+                FirewallRuntimeHub.reloadVpnRules(app)
+                refreshPermissionProfiles()
+                refreshSetupAudit()
+                emitMessage("Total reset done ($count apps). Tap 'Back to My Settings' anytime to undo.")
+            }.onFailure { err ->
+                emitMessage("Base reset failed: ${err.message}")
+            }
+        }
+    }
+
+    fun saveUserSettingsSnapshot() {
+        viewModelScope.launch {
+            val result = repository.saveUserSettingsSnapshot()
+            result.onSuccess { count ->
+                emitMessage("Saved your settings snapshot ($count items · zero secrets stored)")
+            }.onFailure { err ->
+                emitMessage("Save snapshot failed: ${err.message}")
+            }
+        }
+    }
+
+    fun restoreSavedUserSettingsSnapshot() {
+        viewModelScope.launch {
+            val result = repository.restoreSavedUserSettingsSnapshot()
+            result.onSuccess { count ->
+                FirewallRuntimeHub.reloadVpnRules(app)
+                refreshPermissionProfiles()
+                refreshSetupAudit()
+                emitMessage("Restored back to your saved settings ($count items · Vault untouched)")
+            }.onFailure { err ->
+                emitMessage("Restore my settings failed: ${err.message}")
+            }
+        }
+    }
+
+    fun exportDualKeySettings(uri: Uri, primaryKey: String, secondaryKey: String) {
+        viewModelScope.launch {
+            val result = repository.exportDualKeySettings(uri, primaryKey, secondaryKey)
+            result.onSuccess { count ->
+                emitMessage("Two-key encrypted bundle saved ($count items · Zero secrets included)")
+            }.onFailure { err ->
+                emitMessage("Two-key export failed: ${err.message}")
+            }
+        }
+    }
+
+    fun importDualKeySettings(uri: Uri, primaryKey: String, secondaryKey: String) {
+        viewModelScope.launch {
+            val result = repository.importDualKeySettings(uri, primaryKey, secondaryKey)
+            result.onSuccess { count ->
+                FirewallRuntimeHub.reloadVpnRules(app)
+                refreshPermissionProfiles()
+                refreshSetupAudit()
+                emitMessage("Applied two-key settings bundle ($count items · Vault secrets untouched)")
+            }.onFailure { err ->
+                emitMessage("Two-key unlock/apply failed: ${err.message}")
             }
         }
     }

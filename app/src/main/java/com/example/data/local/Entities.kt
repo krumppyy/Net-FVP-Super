@@ -93,6 +93,9 @@ data class AppRuleEntity(
     val blockSmtpMailRelay: Boolean = false,
     val blockRemoteDesktopP2p: Boolean = false,
     val blockCloudStorageExfil: Boolean = false,
+    // v14: Separate per-app side-channel Anti-Kick and Anti-Block mechanisms
+    val antiKickEnabled: Boolean = false,
+    val antiBlockEnabled: Boolean = false,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,

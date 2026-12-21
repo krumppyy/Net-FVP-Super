@@ -118,6 +118,7 @@ import com.example.data.model.FirewallPreferences
 import com.example.data.model.HostResolutionReport
 import com.example.ui.components.AppFirewallInspectorSheet
 import com.example.ui.components.AppIconCache
+import com.example.ui.components.SimpleAppRowCard
 import com.example.ui.theme.LocalTacticalColors
 import com.example.ui.theme.MonoTelemetryStyle
 import kotlinx.coroutines.flow.Flow
@@ -243,7 +244,9 @@ fun AppsFirewallScreen(
     onSetBlockWebRtcStunTurn: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockSmtpMailRelay: (String, Boolean) -> Unit = { _, _ -> },
     onSetBlockRemoteDesktopP2p: (String, Boolean) -> Unit = { _, _ -> },
-    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> }
+    onSetBlockCloudStorageExfil: (String, Boolean) -> Unit = { _, _ -> },
+    onSetAntiKick: (String, Boolean) -> Unit = { _, _ -> },
+    onSetAntiBlock: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val tactical = LocalTacticalColors.current
     val listState = rememberLazyListState()
@@ -329,7 +332,8 @@ fun AppsFirewallScreen(
                     .testTag("apps_search_input")
             )
 
-            // Prominent 1-Tap LOCKDOWN ALL button
+            // Prominent 1-Tap LOCKDOWN ALL button (hidden in Simple Mode for calm beginner UI)
+            if (!prefs.isSimpleUiMode) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (prefs.isLockdownMode) tactical.threat else tactical.threat.copy(alpha = 0.14f),
@@ -477,9 +481,35 @@ fun AppsFirewallScreen(
                     )
                 }
             }
+            } // end !prefs.isSimpleUiMode Pro toolbar controls
         }
 
-        // Row 2: 1-Tap Global FG / BG / Multi-SIM Lock Strip + Filter Chips
+        // Row 2: Simple Mode shows only 5 plain chips; Pro Mode shows full bulk bar + all chips
+        if (prefs.isSimpleUiMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(
+                    AppFilterTab.ALL,
+                    AppFilterTab.USER,
+                    AppFilterTab.SYSTEM,
+                    AppFilterTab.BLOCKED,
+                    AppFilterTab.LIVESTREAM
+                ).forEach { tab ->
+                    FilterChip(
+                        selected = selectedFilter == tab,
+                        onClick = { selectedFilter = tab },
+                        label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("apps_simple_filter_${tab.name.lowercase()}")
+                    )
+                }
+            }
+        } else {
         val allFgLocked = remember(rules) { rules.isNotEmpty() && rules.all { !it.allowForeground } }
         val allBgLocked = remember(rules) { rules.isNotEmpty() && rules.all { !it.allowBackground } }
         Row(
@@ -562,6 +592,7 @@ fun AppsFirewallScreen(
                 )
             }
         }
+        } // end !prefs.isSimpleUiMode filter strip
 
         // 1-Tap Undo Banner (protects against accidental bulk locks or swipes)
         AnimatedVisibility(visible = lastUndoLabel != null) {
@@ -616,7 +647,11 @@ fun AppsFirewallScreen(
             Text("BLOCKED", style = MaterialTheme.typography.labelSmall, color = tactical.threat, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "· ${filteredRules.size} · Hold icon for guide",
+                text = if (prefs.isSimpleUiMode) {
+                    "· ${filteredRules.size} apps · Simple Mode (tap More for Anti-Kick/Block)"
+                } else {
+                    "· ${filteredRules.size} · Hold icon for guide"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -699,7 +734,39 @@ fun AppsFirewallScreen(
                         val openFeatureHelp: (ButtonFeatureInfo) -> Unit = { inspectedButton = it }
 
                         val cardContent: @Composable () -> Unit = {
-                            when (prefs.appRowLayoutMode) {
+                            if (prefs.isSimpleUiMode) {
+                                val isInternetOpen = rule.allowWifi || rule.allowSim1 || rule.allowSim2
+                                val areAdsBlocked = !rule.allowAdsOverride && rule.blockBackgroundTrackers
+                                SimpleAppRowCard(
+                                    rule = rule,
+                                    onToggleInternet = {
+                                        val next = !isInternetOpen
+                                        onUpdateRule(
+                                            rule.copy(
+                                                applyRules = true,
+                                                allowWifi = next,
+                                                allowSim1 = next,
+                                                allowSim2 = next,
+                                                allowForeground = next,
+                                                allowBackground = next,
+                                                allowScreenOff = next,
+                                                isCustomConfigured = true
+                                            )
+                                        )
+                                    },
+                                    onToggleAdsTrackers = {
+                                        val blockNow = !areAdsBlocked
+                                        onSetAllowAdsOverride(rule.packageName, !blockNow)
+                                        onUpdateRule(rule.copy(blockBackgroundTrackers = blockNow, isCustomConfigured = true))
+                                    },
+                                    onToggleAntiKick = { onSetAntiKick(rule.packageName, !rule.antiKickEnabled) },
+                                    onToggleAntiBlock = { onSetAntiBlock(rule.packageName, !rule.antiBlockEnabled) },
+                                    onOpenDetails = {
+                                        inspectOpenConnectionsTab = false
+                                        inspectingPackage = rule.packageName
+                                    }
+                                )
+                            } else when (prefs.appRowLayoutMode) {
                                 AppRowLayoutMode.SINGLE_ROW_8_BIG -> {
                                     BigRightAlignedAppRow(
                                         rule = rule,
@@ -1044,7 +1111,9 @@ fun AppsFirewallScreen(
             onSetBlockWebRtcStunTurn = onSetBlockWebRtcStunTurn,
             onSetBlockSmtpMailRelay = onSetBlockSmtpMailRelay,
             onSetBlockRemoteDesktopP2p = onSetBlockRemoteDesktopP2p,
-            onSetBlockCloudStorageExfil = onSetBlockCloudStorageExfil
+            onSetBlockCloudStorageExfil = onSetBlockCloudStorageExfil,
+            onSetAntiKick = onSetAntiKick,
+            onSetAntiBlock = onSetAntiBlock
         )
     }
 }

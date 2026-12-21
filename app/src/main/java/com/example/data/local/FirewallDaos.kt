@@ -256,6 +256,12 @@ interface AppRuleDao {
 
     @Query("UPDATE app_rules SET blockCloudStorageExfil = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun setBlockCloudStorageExfil(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET antiKickEnabled = :enabled, isLivestreamSafe = CASE WHEN :enabled = 1 THEN 1 ELSE isLivestreamSafe END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setAntiKick(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET antiBlockEnabled = :enabled, isLivestreamSafe = CASE WHEN :enabled = 1 THEN 1 ELSE isLivestreamSafe END, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setAntiBlock(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
 }
 
 @Dao
@@ -370,6 +376,9 @@ interface DnsBlocklistDao {
 
     @Query("DELETE FROM dns_blocklist WHERE domain = :domain")
     suspend fun deleteDomain(domain: String)
+
+    @Query("DELETE FROM dns_blocklist WHERE isUserCustom = 1")
+    suspend fun deleteCustomRules()
 
     @Query("SELECT COUNT(*) FROM dns_blocklist WHERE category = :category AND isEnabled = 1 AND isAllowException = 0")
     suspend fun countEnabledByCategory(category: String): Int

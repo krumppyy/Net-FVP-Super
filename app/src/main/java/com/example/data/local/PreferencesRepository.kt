@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppRowLayoutMode
 import com.example.data.model.AppThemeOption
 import com.example.data.model.AutoIntelligentMode
+import com.example.data.model.DeviceRootMode
 import com.example.data.model.DohProvider
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
@@ -172,6 +173,9 @@ class PreferencesRepository(private val context: Context) {
         val LAST_QUICK_SCAN_MS = longPreferencesKey("last_quick_scan_ms")
         val BLOCK_OTHER_VPNS_GLOBAL = booleanPreferencesKey("block_other_vpns_global")
         val VPN_ONLY_SELECTED_APPS_MODE = booleanPreferencesKey("vpn_only_selected_apps_mode")
+        val DEVICE_ROOT_MODE = stringPreferencesKey("device_root_mode")
+        val HAS_SAVED_USER_SNAPSHOT = booleanPreferencesKey("has_saved_user_snapshot")
+        val SAVED_USER_SNAPSHOT_MS = longPreferencesKey("saved_user_snapshot_ms")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -315,7 +319,11 @@ class PreferencesRepository(private val context: Context) {
         noLogGlobalPolicy = prefs[Keys.NO_LOG_GLOBAL_POLICY] ?: false,
         lastQuickScanMs = prefs[Keys.LAST_QUICK_SCAN_MS] ?: 0L,
         blockOtherVpnsGlobal = prefs[Keys.BLOCK_OTHER_VPNS_GLOBAL] ?: false,
-        vpnOnlySelectedAppsMode = prefs[Keys.VPN_ONLY_SELECTED_APPS_MODE] ?: false
+        vpnOnlySelectedAppsMode = prefs[Keys.VPN_ONLY_SELECTED_APPS_MODE] ?: false,
+        deviceRootMode = prefs[Keys.DEVICE_ROOT_MODE]?.let { runCatching { DeviceRootMode.valueOf(it) }.getOrNull() }
+            ?: DeviceRootMode.NON_ROOT_VPN,
+        hasSavedUserSnapshot = prefs[Keys.HAS_SAVED_USER_SNAPSHOT] ?: false,
+        savedUserSnapshotMs = prefs[Keys.SAVED_USER_SNAPSHOT_MS] ?: 0L
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -453,6 +461,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LAST_QUICK_SCAN_MS] = updated.lastQuickScanMs
             prefs[Keys.BLOCK_OTHER_VPNS_GLOBAL] = updated.blockOtherVpnsGlobal
             prefs[Keys.VPN_ONLY_SELECTED_APPS_MODE] = updated.vpnOnlySelectedAppsMode
+            prefs[Keys.DEVICE_ROOT_MODE] = updated.deviceRootMode.name
+            prefs[Keys.HAS_SAVED_USER_SNAPSHOT] = updated.hasSavedUserSnapshot
+            prefs[Keys.SAVED_USER_SNAPSHOT_MS] = updated.savedUserSnapshotMs
         }
     }
 

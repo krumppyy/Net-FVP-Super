@@ -3,6 +3,7 @@ package com.example
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
@@ -94,8 +95,10 @@ import com.example.ui.components.IsolatedWebSandboxDialog
 import com.example.ui.components.LockdownWhitelistSheet
 import com.example.ui.components.MultiModalVaultGate
 import com.example.ui.components.NoviceTutorialGuideSheet
+import com.example.ui.components.SmartSecurityWeaknessBanner
 import com.example.ui.screens.AppsFirewallScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DualKeySettingsDialog
 import com.example.ui.screens.SettingsAndThemesScreen
 import com.example.ui.screens.ShieldDefenseScreen
 import com.example.data.model.SetupFixAction
@@ -203,9 +206,15 @@ fun NetFvpSuperAppRoot(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isPreferencesLoaded by viewModel.isPreferencesLoaded.collectAsStateWithLifecycle()
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
+    val isSuDetected by viewModel.isSuDetected.collectAsStateWithLifecycle()
+    val lastWeaknessAlert by viewModel.lastWeaknessAlert.collectAsStateWithLifecycle()
+    val securityWarnings by viewModel.securityWarnings.collectAsStateWithLifecycle()
+    val totalAuditReport by viewModel.totalAuditReport.collectAsStateWithLifecycle()
     var showLockdownSheet by remember { mutableStateOf(false) }
     var showTutorialGuide by remember { mutableStateOf(false) }
     var showWebSandbox by remember { mutableStateOf(false) }
+    var pendingDualKeyExportKeys by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pendingDualKeyImportUri by remember { mutableStateOf<Uri?>(null) }
     var toolsInitialSubTab by remember { mutableIntStateOf(TOOLS_SUBTAB_ISOLATION) }
     var initialPermissionPackage by remember { mutableStateOf<String?>(null) }
     var toolsNavNonce by remember { mutableIntStateOf(0) }
@@ -280,6 +289,24 @@ fun NetFvpSuperAppRoot(
     val importBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> uri?.let { viewModel.importBackup(it) } }
+
+    val exportDualKeyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val keys = pendingDualKeyExportKeys
+        pendingDualKeyExportKeys = null
+        if (uri != null && keys != null) {
+            viewModel.exportDualKeySettings(uri, keys.first, keys.second)
+        }
+    }
+
+    val importDualKeyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingDualKeyImportUri = uri
+        }
+    }
 
     val exportLogsJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -498,26 +525,31 @@ fun NetFvpSuperAppRoot(
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                                 }
                             } else {
-                                // Crisp Simple / Pro Ops Mode switcher pill
+                                // Crisp Simple / Pro Mode switcher pill (48.dp touch target, zero glow)
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                    border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
-                                        .padding(start = 10.dp)
+                                        .padding(start = 8.dp)
+                                        .height(48.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable {
                                             viewModel.updatePreferences { it.copy(isSimpleUiMode = !it.isSimpleUiMode) }
                                         }
                                         .testTag("top_bar_mode_toggle")
                                 ) {
-                                    Text(
-                                        text = if (prefs.isSimpleUiMode) "SIMPLE" else "PRO",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = if (prefs.isSimpleUiMode) "SIMPLE" else "PRO",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -609,14 +641,24 @@ fun NetFvpSuperAppRoot(
                         }
                     }
 
-                    Box(
+                    Column(
                         modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        val activeWarning = lastWeaknessAlert
+                        if (activeWarning != null) {
+                            SmartSecurityWeaknessBanner(
+                                warning = activeWarning,
+                                onFixNow = { viewModel.applySecurityWarningFix(activeWarning) },
+                                onDismiss = { viewModel.dismissWeaknessAlert() },
+                                modifier = Modifier.widthIn(max = 760.dp)
+                            )
+                        }
                         NavHost(
                             navController = navController,
                             startDestination = ROUTE_DASHBOARD,
                             modifier = Modifier
+                                .weight(1f)
                                 .fillMaxSize()
                                 .widthIn(max = 760.dp)
                         ) {
@@ -735,7 +777,24 @@ fun NetFvpSuperAppRoot(
                                     setupFlaws = setupFlaws,
                                     onRunQuickScan = { viewModel.runQuickScanModeAware() },
                                     onApplySetupFix = handleSetupFlawFix,
-                                    onSelectAutoIntelligentMode = { viewModel.applyAutoIntelligentMode(it) }
+                                    onSelectAutoIntelligentMode = { viewModel.applyAutoIntelligentMode(it) },
+                                    auditScore = totalAuditReport.totalScore,
+                                    securityWarnings = securityWarnings,
+                                    isSuDetected = isSuDetected,
+                                    onApplySimplePreset = { key ->
+                                        when (key) {
+                                            "everyday" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.AUTO_ADAPT)
+                                            "streaming" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM)
+                                            "strict" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.ZERO_TRUST_MAX)
+                                        }
+                                    },
+                                    onSwitchRootMode = { viewModel.switchDeviceRootModeOneTap(it) },
+                                    onSwitchToProMode = { viewModel.updatePreferences { it.copy(isSimpleUiMode = false) } },
+                                    onSaveMySettings = { viewModel.saveUserSettingsSnapshot() },
+                                    onRestoreBaseDefaults = { viewModel.restoreAllToBaseDefaults() },
+                                    onBackToMySettings = { viewModel.restoreSavedUserSettingsSnapshot() },
+                                    onFixWarning = { viewModel.applySecurityWarningFix(it) },
+                                    onOpenAudit = { openToolsAt(TOOLS_SUBTAB_ADVISOR) }
                                 )
                             }
 
@@ -868,7 +927,9 @@ fun NetFvpSuperAppRoot(
                                     onSetBlockWebRtcStunTurn = { pkg, enabled -> viewModel.setBlockWebRtcStunTurn(pkg, enabled) },
                                     onSetBlockSmtpMailRelay = { pkg, enabled -> viewModel.setBlockSmtpMailRelay(pkg, enabled) },
                                     onSetBlockRemoteDesktopP2p = { pkg, enabled -> viewModel.setBlockRemoteDesktopP2p(pkg, enabled) },
-                                    onSetBlockCloudStorageExfil = { pkg, enabled -> viewModel.setBlockCloudStorageExfil(pkg, enabled) }
+                                    onSetBlockCloudStorageExfil = { pkg, enabled -> viewModel.setBlockCloudStorageExfil(pkg, enabled) },
+                                    onSetAntiKick = { pkg, enabled -> viewModel.setAntiKick(pkg, enabled) },
+                                    onSetAntiBlock = { pkg, enabled -> viewModel.setAntiBlock(pkg, enabled) }
                                 )
                             }
 
@@ -1106,7 +1167,10 @@ fun NetFvpSuperAppRoot(
                                     onRefreshSetupAudit = { viewModel.refreshSetupAudit() },
                                     onApplyAllSafeSetupFixes = { viewModel.applyAllSafeSetupFixes() },
                                     onOpenLocationSettings = openLocationSettings,
-                                    onApplySetupFlawFix = handleSetupFlawFix
+                                    onApplySetupFlawFix = handleSetupFlawFix,
+                                    totalAuditReport = totalAuditReport,
+                                    securityWarnings = securityWarnings,
+                                    onFixWarning = { viewModel.applySecurityWarningFix(it) }
                                 )
                             }
 
@@ -1134,8 +1198,23 @@ fun NetFvpSuperAppRoot(
                                     onImportBackup = {
                                         importBackupLauncher.launch(arrayOf("application/json", "text/plain"))
                                     },
+                                    onExportDualKeySettings = { key1, key2 ->
+                                        pendingDualKeyExportKeys = key1 to key2
+                                        exportDualKeyLauncher.launch("net_fvp_2key_settings_${System.currentTimeMillis()}.json")
+                                    },
+                                    onRequestImportDualKeySettings = {
+                                        importDualKeyLauncher.launch(arrayOf("application/json", "text/plain"))
+                                    },
+                                    onRestoreAllToBaseDefaults = {
+                                        viewModel.restoreAllToBaseDefaults()
+                                    },
                                     onOpenAlwaysOnVpn = openAlwaysOnVpnSettings,
-                                    onOpenBatteryOptimization = openBatteryOptimizationSettings
+                                    onOpenBatteryOptimization = openBatteryOptimizationSettings,
+                                    isSuDetected = isSuDetected,
+                                    onSwitchRootMode = { viewModel.switchDeviceRootModeOneTap(it) },
+                                    onCopyRootScript = { viewModel.copyRootHardeningScript() },
+                                    onSaveMySettings = { viewModel.saveUserSettingsSnapshot() },
+                                    onBackToMySettings = { viewModel.restoreSavedUserSettingsSnapshot() }
                                 )
                             }
                         }
@@ -1173,6 +1252,19 @@ fun NetFvpSuperAppRoot(
 
             if (showTutorialGuide) {
                 NoviceTutorialGuideSheet(onDismiss = { showTutorialGuide = false })
+            }
+
+            pendingDualKeyImportUri?.let { uri ->
+                DualKeySettingsDialog(
+                    title = "Unlock & Apply Settings (2 Keys)",
+                    description = "Enter BOTH distinct keys used when this bundle was exported. Your Vault passwords, Secure Notes & lock settings remain untouched.",
+                    confirmLabel = "Unlock & Apply",
+                    onDismiss = { pendingDualKeyImportUri = null },
+                    onConfirm = { key1, key2 ->
+                        pendingDualKeyImportUri = null
+                        viewModel.importDualKeySettings(uri, key1, key2)
+                    }
+                )
             }
         }
     }

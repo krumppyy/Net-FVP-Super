@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,11 +33,15 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -63,10 +68,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.local.DualKeySettingsCrypto
 import com.example.data.model.AppThemeOption
+import com.example.data.model.DeviceRootMode
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.ui.components.MinimalModeSwitch
 import com.example.ui.components.PatternLockPad
 import com.example.ui.components.TacticalSwitchRow
 import com.example.ui.theme.LocalTacticalColors
@@ -92,14 +100,24 @@ fun SettingsAndThemesScreen(
     onOpenTutorialGuide: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onExportDualKeySettings: (String, String) -> Unit = { _, _ -> },
+    onRequestImportDualKeySettings: () -> Unit = {},
+    onRestoreAllToBaseDefaults: () -> Unit = {},
     onOpenAlwaysOnVpn: () -> Unit,
-    onOpenBatteryOptimization: () -> Unit
+    onOpenBatteryOptimization: () -> Unit,
+    isSuDetected: Boolean = false,
+    onSwitchRootMode: (DeviceRootMode) -> Unit = {},
+    onCopyRootScript: () -> Unit = {},
+    onSaveMySettings: () -> Unit = {},
+    onBackToMySettings: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val context = LocalContext.current
     val biometricSupported = remember { BiometricAuthHelper.isBiometricAvailable(context) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showPatternDialog by remember { mutableStateOf(false) }
+    var showDualKeyExportDialog by remember { mutableStateOf(false) }
+    var showRestoreDefaultsDialog by remember { mutableStateOf(false) }
 
     val darkThemes = remember { AppThemeOption.entries.filter { it.isDark } }
     val lightThemes = remember { AppThemeOption.entries.filter { !it.isDark } }
@@ -156,28 +174,64 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 0.5. Interface Mode (Simple Mode vs Pro Ops Mode)
+        // 0.5. App Mode (Simple Mode vs Pro Mode) — flat, zero-glow switcher
         item {
             SettingsCard(
-                title = "INTERFACE MODE (SIMPLE VS PRO OPS)",
+                title = "APP MODE (SIMPLE VS PRO)",
                 icon = Icons.Filled.VerifiedUser
             ) {
-                TacticalSwitchRow(
-                    title = if (prefs.isSimpleUiMode) "Simple Mode (Novice-Friendly)" else "Pro Ops Mode (Full Telemetry)",
-                    subtitle = if (prefs.isSimpleUiMode) {
-                        "Streamlined dashboard & plain-English summaries with zero clutter."
+                Text(
+                    text = if (prefs.isSimpleUiMode) {
+                        "Simple Mode hides dense matrices and technical controls, showing only clear Safe/Open buttons."
                     } else {
-                        "Shows live PPS waveform, full SOC protocol controls & raw IPv4/IPv6 telemetry."
+                        "Pro Mode unlocks the full 8-column App Matrix, packet telemetry, dual-key backup, and root scripts."
                     },
-                    isRightSelected = !prefs.isSimpleUiMode,
-                    leftLabel = "SIMPLE",
-                    rightLabel = "PRO",
-                    leftColor = tactical.safe,
-                    rightColor = MaterialTheme.colorScheme.primary,
-                    leftStatusHint = "Simple Mode active · Tap PRO for full telemetry",
-                    rightStatusHint = "Pro Ops Mode active · Tap SIMPLE for streamlined UI",
-                    onToggle = { isPro -> onUpdatePrefs { p -> p.copy(isSimpleUiMode = !isPro) } }
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                MinimalModeSwitch(
+                    isRightSelected = !prefs.isSimpleUiMode,
+                    leftLabel = "Simple",
+                    rightLabel = "Pro",
+                    modifier = Modifier.testTag("settings_simple_pro_switch"),
+                    onSelectRight = { isPro -> onUpdatePrefs { p -> p.copy(isSimpleUiMode = !isPro) } }
+                )
+            }
+        }
+
+        // 0.6. Device Mode (Non-Root VPN vs Rooted Hybrid) — honest su detection + 1-tap tweak
+        item {
+            val isRootMode = prefs.deviceRootMode == DeviceRootMode.ROOT_HYBRID
+            SettingsCard(
+                title = "DEVICE MODE (NON-ROOT VS ROOTED)",
+                icon = Icons.Filled.Security
+            ) {
+                Text(
+                    text = if (isSuDetected) {
+                        "Root binary (su) detected on this device. Switching to Rooted Hybrid tunes engine defaults and lets you copy optional iptables hardening rules."
+                    } else {
+                        "No root binary (su) detected. Non-Root VPN mode uses Android's built-in VpnService without needing root."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isSuDetected) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                MinimalModeSwitch(
+                    isRightSelected = isRootMode,
+                    leftLabel = "Non-Root",
+                    rightLabel = "Rooted",
+                    modifier = Modifier.testTag("settings_root_mode_switch"),
+                    onSelectRight = { selectRoot ->
+                        onSwitchRootMode(if (selectRoot) DeviceRootMode.ROOT_HYBRID else DeviceRootMode.NON_ROOT_VPN)
+                    }
+                )
+                if (isRootMode && !prefs.isSimpleUiMode) {
+                    OutlinedButton(
+                        onClick = onCopyRootScript,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("copy_root_script_button")
+                    ) {
+                        Text("Copy Root iptables Hardening Script")
+                    }
+                }
             }
         }
 
@@ -334,7 +388,8 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 3. VPN Engine Mode Switcher
+        // 3. VPN Engine Mode Switcher (Pro Mode)
+        if (!prefs.isSimpleUiMode) {
         item {
             SettingsCard(
                 title = "LOCAL VPN ENGINE MODE",
@@ -371,6 +426,7 @@ fun SettingsAndThemesScreen(
                 }
             }
         }
+        } // end Pro Mode Engine & Posture
 
         // 5. Anti-Kill, Zero-Gap Kernel Lockdown & Boot Persistence
         item {
@@ -453,7 +509,8 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 6. App Self-Hardening
+        // 6. App Self-Hardening (Pro Mode)
+        if (!prefs.isSimpleUiMode) {
         item {
             SettingsCard(
                 title = "APP SELF-HARDENING (TAPJACKING & SCREEN PRIVACY)",
@@ -504,7 +561,7 @@ fun SettingsAndThemesScreen(
                 ) {
                     Button(
                         onClick = onExportBackup,
-                        modifier = Modifier.weight(1f).testTag("export_backup_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_backup_button")
                     ) {
                         Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -512,12 +569,151 @@ fun SettingsAndThemesScreen(
                     }
                     OutlinedButton(
                         onClick = onImportBackup,
-                        modifier = Modifier.weight(1f).testTag("import_backup_button")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("import_backup_button")
                     ) {
                         Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Restore JSON")
                     }
+                }
+            }
+        }
+
+        // 7b. Two-Key Settings Reassignment (Zero Secrets)
+        item {
+            SettingsCard(
+                title = "TWO-KEY SETTINGS REASSIGNMENT (ZERO SECRETS)",
+                icon = Icons.Filled.VpnKey
+            ) {
+                Text(
+                    text = "Reassign or transfer ALL non-sensitive firewall settings, per-app rules, endpoint overrides, and custom DNS rules encrypted with TWO different keys (PBKDF2-HMAC-SHA256 + AES-256-GCM). Both keys are required to unlock.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tactical.safe.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, tactical.safe.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Secrets strictly excluded",
+                            tint = tactical.safe,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Strictly excluded: Password Manager, Secure Notes, Vault PIN/Pattern, Biometric, Proxy credentials, SAF folder URIs & logs are NEVER exported or overwritten.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showDualKeyExportDialog = true },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dual_key_export_button")
+                    ) {
+                        Icon(Icons.Filled.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export (2 Keys)")
+                    }
+                    OutlinedButton(
+                        onClick = onRequestImportDualKeySettings,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("dual_key_import_button")
+                    ) {
+                        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Apply (2 Keys)")
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Scope note: Apex Zero-Trust side-channel anti-kick filtering blocks separate kick/eviction signaling domains only; a rootless Android VPN cannot decrypt or strip in-band TLS/WebSocket commands inside the same video socket.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        } // end Pro Mode Self-Hardening & Backups
+
+        // 7c. Restore All to Base Defaults (Vault-Safe) + 1-Click Back to My Saved Settings
+        item {
+            SettingsCard(
+                title = "RESTORE ALL TO BASE DEFAULTS",
+                icon = Icons.Filled.RestartAlt
+            ) {
+                Text(
+                    text = "Reverts all firewall settings, posture, per-app rules, endpoint rules, permission policies, custom DNS blocklists, Isolation Box, discovery queue, and logs back to baseline (before user intervention).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tactical.safe.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, tactical.safe.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Vault Protected: Password Manager entries, Secure Notes, Vault PIN/Pattern/Biometric lock, and SAF cleaner permissions remain intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tactical.safe,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onSaveMySettings,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_user_settings_button")
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save Mine")
+                    }
+                    Button(
+                        onClick = onBackToMySettings,
+                        enabled = prefs.hasSavedUserSnapshot,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("back_to_user_settings_button")
+                    ) {
+                        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Back to Mine")
+                    }
+                }
+                if (prefs.hasSavedUserSnapshot) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Saved snapshot ready (1-click restores your settings; auto-saved before every reset).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tactical.safe
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showRestoreDefaultsDialog = true },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_base_defaults_button")
+                ) {
+                    Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Total Reset to Base Defaults")
                 }
             }
         }
@@ -575,6 +771,140 @@ fun SettingsAndThemesScreen(
             }
         )
     }
+
+    if (showDualKeyExportDialog) {
+        DualKeySettingsDialog(
+            title = "Export & Reassign (2 Keys)",
+            description = "Choose TWO different keys (min ${DualKeySettingsCrypto.MIN_KEY_LENGTH} chars each). Both keys are required to unlock and apply this bundle. Passwords, Secure Notes & Vault Lock are excluded.",
+            confirmLabel = "Choose File & Encrypt",
+            onDismiss = { showDualKeyExportDialog = false },
+            onConfirm = { key1, key2 ->
+                showDualKeyExportDialog = false
+                onExportDualKeySettings(key1, key2)
+            }
+        )
+    }
+
+    if (showRestoreDefaultsDialog) {
+        AlertDialog(
+            onDismissRequest = { showRestoreDefaultsDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Restore All to Base Defaults?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "This resets ALL firewall settings, profiles, per-app rules, endpoint overrides, permission policies, custom DNS rules, discovery queue, and logs back to baseline defaults."
+                    )
+                    Text(
+                        "Your Password Manager entries, Secure Notes, and Vault PIN/Pattern/Biometric lock will NOT be touched.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tactical.safe,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showRestoreDefaultsDialog = false
+                        onRestoreAllToBaseDefaults()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_restore_base_defaults_button")
+                ) {
+                    Text("Reset Now")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showRestoreDefaultsDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun DualKeySettingsDialog(
+    title: String,
+    description: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit
+) {
+    var key1 by remember { mutableStateOf("") }
+    var key2 by remember { mutableStateOf("") }
+    val validationError = remember(key1, key2) {
+        if (key1.isEmpty() && key2.isEmpty()) null
+        else DualKeySettingsCrypto.validateKeys(key1, key2)
+    }
+    val canSubmit = DualKeySettingsCrypto.validateKeys(key1, key2) == null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Filled.VpnKey, contentDescription = null) },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = key1,
+                    onValueChange = { key1 = it },
+                    label = { Text("Key 1 (Primary)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth().testTag("dual_key_primary_input")
+                )
+                OutlinedTextField(
+                    value = key2,
+                    onValueChange = { key2 = it },
+                    label = { Text("Key 2 (Secondary · Different)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth().testTag("dual_key_secondary_input")
+                )
+                if (validationError != null) {
+                    Text(
+                        text = validationError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(key1.trim(), key2.trim()) },
+                enabled = canSubmit,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("dual_key_confirm_button")
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

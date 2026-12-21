@@ -70,7 +70,9 @@ import com.example.data.model.AvScanReport
 import com.example.data.model.DeviceHealthSnapshot
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.SafeCleanerFile
+import com.example.data.model.SecurityRiskWarning
 import com.example.data.model.SetupFlawItem
+import com.example.data.model.TotalAuditReport
 import com.example.data.model.UninstallAppInfo
 import com.example.isolation.IsolationSessionState
 import com.example.ui.components.DualStatePillToggle
@@ -167,7 +169,10 @@ fun ToolsHubScreen(
     onApplySetupFlawFix: (SetupFlawItem) -> Unit = {},
     onApplyAllSafeSetupFixes: () -> Unit = {},
     onOpenLocationSettings: () -> Unit = {},
-    onApplyPermissionPresetBulk: (List<AppPermissionProfile>, PermissionBulkPreset, String) -> Unit = { _, _, _ -> }
+    onApplyPermissionPresetBulk: (List<AppPermissionProfile>, PermissionBulkPreset, String) -> Unit = { _, _, _ -> },
+    totalAuditReport: TotalAuditReport? = null,
+    securityWarnings: List<SecurityRiskWarning> = emptyList(),
+    onFixWarning: (SecurityRiskWarning) -> Unit = {}
 ) {
     var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 7)) }
 
@@ -372,7 +377,10 @@ fun ToolsHubScreen(
                 flaws = setupFlaws,
                 onRefresh = onRefreshSetupAudit,
                 onApplyFix = onApplySetupFlawFix,
-                onApplyAllSafeFixes = onApplyAllSafeSetupFixes
+                onApplyAllSafeFixes = onApplyAllSafeSetupFixes,
+                totalAuditReport = totalAuditReport,
+                securityWarnings = securityWarnings,
+                onFixWarning = onFixWarning
             )
         }
     }

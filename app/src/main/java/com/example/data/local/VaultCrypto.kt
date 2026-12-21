@@ -147,3 +147,105 @@ object VaultCrypto {
         runCatching { Base64.decode(value, Base64.NO_WRAP) }
             .getOrElse { java.util.Base64.getDecoder().decode(value) }
 }
+
+/**
+ * Dual-key authenticated encryption engine (PBKDF2-HMAC-SHA256 + AES-256-GCM) for reassigning
+ * or transferring ALL non-sensitive Net FVP Super settings across configurations.
+ *
+ * Security invariants:
+ * - Requires TWO distinct user-supplied keys (Primary Key + Secondary Key, each >= 6 chars, not equal).
+ * - Neither key alone can decrypt the payload; modifying either key or any byte fails GCM auth.
+ * - Pure JVM/Android standard library (zero Google/third-party dependencies).
+ */
+object DualKeySettingsCrypto {
+
+    const val MIN_KEY_LENGTH = 6
+    const val FORMAT_ID = "net_fvp_super_dual_key_settings_v1"
+    private const val PBKDF2_ITERATIONS = 120_000
+    private const val KEY_BITS = 256
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private const val AAD = "net_fvp_super_dual_key_settings_v1"
+
+    private val secureRandom = SecureRandom()
+
+    fun validateKeys(primaryKey: String, secondaryKey: String): String? {
+        val k1 = primaryKey.trim()
+        val k2 = secondaryKey.trim()
+        if (k1.length < MIN_KEY_LENGTH) return "Key 1 must be at least $MIN_KEY_LENGTH characters."
+        if (k2.length < MIN_KEY_LENGTH) return "Key 2 must be at least $MIN_KEY_LENGTH characters."
+        if (k1 == k2) return "Key 1 and Key 2 must be two different keys."
+        return null
+    }
+
+    fun encryptPayload(
+        plaintextJson: String,
+        primaryKey: String,
+        secondaryKey: String
+    ): Triple<String, String, String> {
+        val validationError = validateKeys(primaryKey, secondaryKey)
+        require(validationError == null) { validationError ?: "Invalid keys" }
+
+        val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
+        val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
+        val secretKey = deriveDualKey(primaryKey.trim(), secondaryKey.trim(), salt)
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(AAD.toByteArray(Charsets.UTF_8))
+        val ciphertext = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
+
+        return Triple(encodeB64(salt), encodeB64(iv), encodeB64(ciphertext))
+    }
+
+    fun decryptPayload(
+        saltB64: String,
+        ivB64: String,
+        ciphertextB64: String,
+        primaryKey: String,
+        secondaryKey: String
+    ): Result<String> = runCatching {
+        val validationError = validateKeys(primaryKey, secondaryKey)
+        require(validationError == null) { validationError ?: "Invalid keys" }
+
+        val salt = decodeB64(saltB64)
+        val iv = decodeB64(ivB64)
+        val ciphertext = decodeB64(ciphertextB64)
+        require(salt.size == SALT_BYTES && iv.size == IV_BYTES && ciphertext.isNotEmpty()) {
+            "Corrupted encrypted settings envelope"
+        }
+
+        val secretKey = deriveDualKey(primaryKey.trim(), secondaryKey.trim(), salt)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(AAD.toByteArray(Charsets.UTF_8))
+        String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }.recoverCatching { err ->
+        if (err is IllegalArgumentException) throw err
+        throw SecurityException("Wrong Key 1 or Key 2, or bundle was tampered with.")
+    }
+
+    private fun deriveDualKey(primaryKey: String, secondaryKey: String, salt: ByteArray): SecretKey {
+        // Length-prefixed canonical binding prevents key-boundary ambiguity (e.g., "abc"+"def" vs "ab"+"cdef")
+        val combinedChars = "${primaryKey.length}:$primaryKey|${secondaryKey.length}:$secondaryKey|$AAD".toCharArray()
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = javax.crypto.spec.PBEKeySpec(combinedChars, salt, PBKDF2_ITERATIONS, KEY_BITS)
+        return try {
+            val keyBytes = factory.generateSecret(spec).encoded
+            SecretKeySpec(keyBytes, "AES")
+        } finally {
+            combinedChars.fill('\u0000')
+            spec.clearPassword()
+        }
+    }
+
+    private fun encodeB64(bytes: ByteArray): String =
+        runCatching { Base64.encodeToString(bytes, Base64.NO_WRAP) }
+            .getOrElse { java.util.Base64.getEncoder().encodeToString(bytes) }
+
+    private fun decodeB64(value: String): ByteArray =
+        runCatching { Base64.decode(value, Base64.NO_WRAP) }
+            .getOrElse { java.util.Base64.getDecoder().decode(value) }
+}
+
