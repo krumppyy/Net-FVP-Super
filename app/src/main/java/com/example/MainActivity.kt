@@ -212,7 +212,9 @@ fun NetFvpSuperAppRoot(
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isPreferencesLoaded by viewModel.isPreferencesLoaded.collectAsStateWithLifecycle()
     val isVaultUnlocked by viewModel.isVaultUnlocked.collectAsStateWithLifecycle()
+    val rootDetection by viewModel.rootDetection.collectAsStateWithLifecycle()
     val isSuDetected by viewModel.isSuDetected.collectAsStateWithLifecycle()
+    val wifiSecurityReport by viewModel.wifiSecurityReport.collectAsStateWithLifecycle()
     val lastWeaknessAlert by viewModel.lastWeaknessAlert.collectAsStateWithLifecycle()
     val securityWarnings by viewModel.securityWarnings.collectAsStateWithLifecycle()
     val totalAuditReport by viewModel.totalAuditReport.collectAsStateWithLifecycle()
@@ -561,17 +563,26 @@ fun NetFvpSuperAppRoot(
                             }
                         },
                         title = {
-                            Text(
-                                text = when (currentRoute) {
-                                    ROUTE_APPS -> "App Matrix"
-                                    ROUTE_TRAFFIC -> "Live Traffic"
-                                    ROUTE_SHIELD -> "Defense & AdBlock"
-                                    ROUTE_TOOLS -> "Security Tools"
-                                    ROUTE_SETTINGS -> "Settings & Themes"
-                                    else -> "NET FVP SUPER"
-                                },
-                                style = MaterialTheme.typography.titleLarge
-                            )
+                            val titleTactical = com.example.ui.theme.LocalTacticalColors.current
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = when (currentRoute) {
+                                        ROUTE_APPS -> "App Matrix"
+                                        ROUTE_TRAFFIC -> "Live Traffic"
+                                        ROUTE_SHIELD -> "Defense & AdBlock"
+                                        ROUTE_TOOLS -> "Security Tools"
+                                        ROUTE_SETTINGS -> "Settings & Themes"
+                                        else -> "NET FVP SUPER"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = rootDetection.modeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (rootDetection.isRooted) titleTactical.warning else titleTactical.safe,
+                                    modifier = Modifier.testTag("top_bar_root_mode_badge")
+                                )
+                            }
                         },
                         actions = {
                             IconButton(
@@ -790,8 +801,9 @@ fun NetFvpSuperAppRoot(
                                     isSuDetected = isSuDetected,
                                     onApplySimplePreset = { key ->
                                         when (key) {
-                                            "everyday" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.AUTO_ADAPT)
-                                            "streaming" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM)
+                                            "BALANCED", "everyday" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.AUTO_ADAPT)
+                                            "LIVESTREAM", "streaming" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM)
+                                            "PAYMENT" -> viewModel.togglePaymentShieldMode()
                                             "strict" -> viewModel.applyAutoIntelligentMode(com.example.data.model.AutoIntelligentMode.ZERO_TRUST_MAX)
                                         }
                                     },
@@ -801,7 +813,13 @@ fun NetFvpSuperAppRoot(
                                     onRestoreBaseDefaults = { viewModel.restoreAllToBaseDefaults() },
                                     onBackToMySettings = { viewModel.restoreSavedUserSettingsSnapshot() },
                                     onFixWarning = { viewModel.applySecurityWarningFix(it) },
-                                    onOpenAudit = { openToolsAt(TOOLS_SUBTAB_ADVISOR) }
+                                    onOpenAudit = { openToolsAt(TOOLS_SUBTAB_ADVISOR) },
+                                    rootModeBadgeLabel = rootDetection.modeLabel,
+                                    wifiSafetySummary = if (wifiSecurityReport.isConnectedToWifi) {
+                                        "${wifiSecurityReport.standardLabel.substringBefore(" (")} · ${wifiSecurityReport.securityLevel.label}"
+                                    } else {
+                                        ""
+                                    }
                                 )
                             }
 
@@ -1185,7 +1203,10 @@ fun NetFvpSuperAppRoot(
                                         viewModel.blockPackageFromAudit(pkg)
                                         viewModel.refreshSelfIntegrity()
                                     },
-                                    onOpenOverlaySettings = { pkg -> viewModel.openAppOsPermissions(pkg, true) }
+                                    onOpenOverlaySettings = { pkg -> viewModel.openAppOsPermissions(pkg, true) },
+                                    wifiSecurityReport = wifiSecurityReport,
+                                    onRefreshWifiSecurity = { viewModel.refreshWifiSecurityGuard() },
+                                    onAutoHardenWifi = { viewModel.applyWifiHardeningNow() }
                                 )
                             }
 
@@ -1229,7 +1250,10 @@ fun NetFvpSuperAppRoot(
                                     onSwitchRootMode = { viewModel.switchDeviceRootModeOneTap(it) },
                                     onCopyRootScript = { viewModel.copyRootHardeningScript() },
                                     onSaveMySettings = { viewModel.saveUserSettingsSnapshot() },
-                                    onBackToMySettings = { viewModel.restoreSavedUserSettingsSnapshot() }
+                                    onBackToMySettings = { viewModel.restoreSavedUserSettingsSnapshot() },
+                                    rootDetection = rootDetection,
+                                    onRedetectRoot = { viewModel.redetectRootAndAutoTune(silentIfUnchanged = false) },
+                                    onCopyRootRollbackScript = { viewModel.copyRootRollbackScript() }
                                 )
                             }
                         }

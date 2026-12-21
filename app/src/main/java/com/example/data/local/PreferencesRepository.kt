@@ -21,9 +21,11 @@ import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.ProxyProtocol
 import com.example.data.model.TacticalProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -181,6 +183,7 @@ class PreferencesRepository(private val context: Context) {
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
         .catch { emit(emptyPreferences()) }
         .map(::mapPreferences)
+        .flowOn(Dispatchers.IO)
 
     private fun mapPreferences(prefs: Preferences): FirewallPreferences = FirewallPreferences(
         isFirewallEnabled = prefs[Keys.FIREWALL_ENABLED] ?: false,

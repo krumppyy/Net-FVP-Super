@@ -188,7 +188,9 @@ fun DashboardScreen(
     onRestoreBaseDefaults: () -> Unit = {},
     onBackToMySettings: () -> Unit = {},
     onFixWarning: (SecurityRiskWarning) -> Unit = {},
-    onOpenAudit: () -> Unit = {}
+    onOpenAudit: () -> Unit = {},
+    rootModeBadgeLabel: String = if (isSuDetected) "ROOTED MODE" else "NON-ROOTED MODE",
+    wifiSafetySummary: String = ""
 ) {
     if (prefs.isSimpleUiMode) {
         SimpleHomeView(
@@ -210,7 +212,9 @@ fun DashboardScreen(
             onBackToMySettings = onBackToMySettings,
             onFixWarning = onFixWarning,
             onOpenApps = onNavigateToApps,
-            onOpenAudit = onOpenAudit
+            onOpenAudit = onOpenAudit,
+            modeBadgeLabel = rootModeBadgeLabel,
+            wifiSummary = wifiSafetySummary
         )
         return
     }
@@ -257,14 +261,22 @@ fun DashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Audit $auditScore/100 · ${if (prefs.deviceRootMode == DeviceRootMode.ROOT_HYBRID) "Root Hybrid" else "Non-Root VPN"}",
+                            text = "Audit $auditScore/100 · $rootModeBadgeLabel",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (securityWarnings.isEmpty()) "All core switches hardened · Tap for full comparison"
-                            else "${securityWarnings.size} weakened setting(s) detected · Tap to fix",
+                            text = buildString {
+                                if (wifiSafetySummary.isNotBlank()) {
+                                    append(wifiSafetySummary)
+                                    append(" · ")
+                                }
+                                append(
+                                    if (securityWarnings.isEmpty()) "All core switches hardened · Tap for audit"
+                                    else "${securityWarnings.size} weakened setting(s) · Tap to fix"
+                                )
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (securityWarnings.isEmpty()) tactical.safe else tactical.warning
                         )

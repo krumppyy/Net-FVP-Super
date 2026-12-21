@@ -196,7 +196,9 @@ fun SimpleHomeView(
     onBackToMySettings: () -> Unit,
     onFixWarning: (SecurityRiskWarning) -> Unit,
     onOpenApps: () -> Unit,
-    onOpenAudit: () -> Unit
+    onOpenAudit: () -> Unit,
+    modeBadgeLabel: String = if (isSuDetected) "ROOTED MODE" else "NON-ROOTED MODE",
+    wifiSummary: String = ""
 ) {
     val tactical = LocalTacticalColors.current
     val statusColor = if (isVpnRunning) tactical.safe else tactical.warning
@@ -251,7 +253,22 @@ fun SimpleHomeView(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, tactical.cardBorder),
+                        modifier = Modifier.testTag("simple_home_mode_badge")
+                    ) {
+                        Text(
+                            text = if (wifiSummary.isNotBlank()) "$modeBadgeLabel · $wifiSummary" else modeBadgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = onToggleShield,
                         colors = ButtonDefaults.buttonColors(
@@ -959,4 +976,164 @@ fun SelfIntegrityAndOverlayCard(
         }
     }
 }
+
+/**
+ * Calm, zero-glow Wi-Fi Generation & Encryption Vulnerability Guard card.
+ * Highlights 802.11a/b/g/n/ac/ax/be standard, encryption type, CVE advisories (KRACK, FragAttacks,
+ * Dragonblood), captive portal exposure, and provides a 1-tap defensive hardening action.
+ */
+@Composable
+fun WifiSecurityGuardCard(
+    report: com.example.vpn.WifiSecurityReport,
+    onRefresh: () -> Unit,
+    onAutoHarden: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tactical = LocalTacticalColors.current
+    val levelColor = when (report.securityLevel) {
+        com.example.vpn.WifiSecurityLevel.CRITICAL -> tactical.threat
+        com.example.vpn.WifiSecurityLevel.HIGH -> tactical.threat
+        com.example.vpn.WifiSecurityLevel.MEDIUM -> tactical.warning
+        com.example.vpn.WifiSecurityLevel.SAFE -> tactical.safe
+        com.example.vpn.WifiSecurityLevel.UNKNOWN -> MaterialTheme.colorScheme.primary
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tactical.cardBorder),
+        modifier = modifier.fillMaxWidth().testTag("wifi_security_guard_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Security,
+                    contentDescription = "Wi-Fi Vulnerability Guard",
+                    tint = levelColor,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Wi-Fi Version & Security Guard",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "${report.securityLevel.label} · Safety ${report.safetyScore}/100",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = levelColor
+                    )
+                }
+                TextButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("wifi_guard_rescan_button")
+                ) {
+                    Text("Scan")
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, tactical.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Standard: ${report.standardLabel}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Encryption: ${report.encryptionLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (report.frequencyBandLabel.isNotBlank() || report.linkSpeedMbps > 0) {
+                        Text(
+                            text = buildString {
+                                if (report.frequencyBandLabel.isNotBlank()) append(report.frequencyBandLabel)
+                                if (report.linkSpeedMbps > 0) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("${report.linkSpeedMbps} Mbps")
+                                }
+                                if (report.isCaptivePortal) append(" · Captive Portal")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = report.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (report.vulnerabilities.isNotEmpty()) {
+                report.vulnerabilities.forEach { vuln ->
+                    val vColor = when (vuln.severity) {
+                        com.example.vpn.WifiSecurityLevel.CRITICAL,
+                        com.example.vpn.WifiSecurityLevel.HIGH -> tactical.threat
+                        com.example.vpn.WifiSecurityLevel.MEDIUM -> tactical.warning
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = BorderStroke(1.dp, tactical.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "${vuln.severity.label} · ${vuln.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = vColor
+                            )
+                            Text(
+                                text = "Ref: ${vuln.cveOrRef}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = vuln.explanation,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Mitigation: ${vuln.mitigation}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onAutoHarden,
+                colors = ButtonDefaults.buttonColors(containerColor = tactical.safe, contentColor = Color.White),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("wifi_guard_harden_button")
+            ) {
+                Text("Auto-Harden Wi-Fi Guard (1-Tap)")
+            }
+        }
+    }
+}
+
 

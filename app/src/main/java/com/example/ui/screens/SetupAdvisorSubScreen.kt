@@ -53,9 +53,11 @@ import com.example.data.model.SetupFlawSeverity
 import com.example.data.model.TotalAuditReport
 import com.example.ui.components.SelfIntegrityAndOverlayCard
 import com.example.ui.components.UnbiasedAuditScorecardSection
+import com.example.ui.components.WifiSecurityGuardCard
 import com.example.ui.theme.LocalTacticalColors
 import com.example.vpn.SelfIntegrityReport
 import com.example.vpn.SetupAuditEngine
+import com.example.vpn.WifiSecurityReport
 
 /**
  * Intelligent Setup Flaws Analyzer & Rectification Menu.
@@ -75,7 +77,10 @@ fun SetupAdvisorSubScreen(
     onRefreshSelfIntegrity: () -> Unit = {},
     onCopyApkFingerprint: (String) -> Unit = {},
     onBlockOverlayApp: (String) -> Unit = {},
-    onOpenOverlaySettings: (String) -> Unit = {}
+    onOpenOverlaySettings: (String) -> Unit = {},
+    wifiSecurityReport: WifiSecurityReport? = null,
+    onRefreshWifiSecurity: () -> Unit = {},
+    onAutoHardenWifi: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     var selectedSeverity by remember { mutableStateOf<SetupFlawSeverity?>(null) }
@@ -105,6 +110,17 @@ fun SetupAdvisorSubScreen(
         if (totalAuditReport != null) {
             item {
                 UnbiasedAuditScorecardSection(report = totalAuditReport)
+            }
+        }
+
+        // Wi-Fi Version & Encryption Vulnerability Guard
+        if (wifiSecurityReport != null) {
+            item {
+                WifiSecurityGuardCard(
+                    report = wifiSecurityReport,
+                    onRefresh = onRefreshWifiSecurity,
+                    onAutoHarden = onAutoHardenWifi
+                )
             }
         }
 

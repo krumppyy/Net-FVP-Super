@@ -109,7 +109,10 @@ fun SettingsAndThemesScreen(
     onSwitchRootMode: (DeviceRootMode) -> Unit = {},
     onCopyRootScript: () -> Unit = {},
     onSaveMySettings: () -> Unit = {},
-    onBackToMySettings: () -> Unit = {}
+    onBackToMySettings: () -> Unit = {},
+    rootDetection: com.example.vpn.RootDetectionResult = com.example.vpn.RootDetectionResult(isRooted = isSuDetected),
+    onRedetectRoot: () -> Unit = {},
+    onCopyRootRollbackScript: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val context = LocalContext.current
@@ -199,22 +202,43 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 0.6. Device Mode (Non-Root VPN vs Rooted Hybrid) — honest su detection + 1-tap tweak
+        // 0.6. Device Mode (Auto-Detected Non-Root VPN vs Rooted Hybrid)
         item {
             val isRootMode = prefs.deviceRootMode == DeviceRootMode.ROOT_HYBRID
             SettingsCard(
-                title = "DEVICE MODE (NON-ROOT VS ROOTED)",
+                title = "DEVICE MODE · ${rootDetection.modeLabel}",
                 icon = Icons.Filled.Security
             ) {
-                Text(
-                    text = if (isSuDetected) {
-                        "Root binary (su) detected on this device. Switching to Rooted Hybrid tunes engine defaults and lets you copy optional iptables hardening rules."
-                    } else {
-                        "No root binary (su) detected. Non-Root VPN mode uses Android's built-in VpnService without needing root."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isSuDetected) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = (if (rootDetection.isRooted) tactical.warning else tactical.safe).copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, tactical.cardBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("settings_detected_root_badge")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Auto-Detected: ${rootDetection.modeLabel}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (rootDetection.isRooted) tactical.warning else tactical.safe
+                        )
+                        Text(
+                            text = rootDetection.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (rootDetection.detectedIndicators.isNotEmpty()) {
+                            Text(
+                                text = rootDetection.detectedIndicators.take(3).joinToString(" · "),
+                                style = MonoTelemetryStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 MinimalModeSwitch(
                     isRightSelected = isRootMode,
                     leftLabel = "Non-Root",
@@ -224,12 +248,29 @@ fun SettingsAndThemesScreen(
                         onSwitchRootMode(if (selectRoot) DeviceRootMode.ROOT_HYBRID else DeviceRootMode.NON_ROOT_VPN)
                     }
                 )
+                OutlinedButton(
+                    onClick = onRedetectRoot,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("redetect_root_button")
+                ) {
+                    Text("Re-Detect Device & Auto-Tune")
+                }
                 if (isRootMode && !prefs.isSimpleUiMode) {
-                    OutlinedButton(
-                        onClick = onCopyRootScript,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("copy_root_script_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Copy Root iptables Hardening Script")
+                        OutlinedButton(
+                            onClick = onCopyRootScript,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy_root_script_button")
+                        ) {
+                            Text("Copy Apply Script", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onCopyRootRollbackScript,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy_root_rollback_button")
+                        ) {
+                            Text("Copy Rollback", maxLines = 1)
+                        }
                     }
                 }
             }

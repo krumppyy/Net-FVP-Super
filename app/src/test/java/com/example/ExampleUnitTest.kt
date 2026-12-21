@@ -3154,6 +3154,136 @@ class ExampleUnitTest {
         assertTrue(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(salt, pin, legacyHash))
         assertFalse(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(salt, "000000", legacyHash))
     }
+
+    @Test
+    fun v16_rootAutoDetect_rollback_and_wifiSecurityGuard() {
+        // 1. Root / Non-Root target mode mapping & auto-tuning
+        val nonRoot = com.example.vpn.RootDetectionResult(
+            isRooted = false,
+            detectedIndicators = emptyList(),
+            modeLabel = "NON-ROOTED MODE"
+        )
+        val rooted = com.example.vpn.RootDetectionResult(
+            isRooted = true,
+            detectedIndicators = listOf("Found: /system/bin/su"),
+            modeLabel = "ROOTED MODE"
+        )
+        assertEquals(
+            com.example.data.model.DeviceRootMode.NON_ROOT_VPN,
+            com.example.vpn.DeviceModeOptimizer.targetModeForDetection(nonRoot)
+        )
+        assertEquals(
+            com.example.data.model.DeviceRootMode.ROOT_HYBRID,
+            com.example.vpn.DeviceModeOptimizer.targetModeForDetection(rooted)
+        )
+
+        val tunedNonRoot = com.example.vpn.DeviceModeOptimizer.applyMode(
+            FirewallPreferences(allowPlaintextDnsFallback = true, blockDnsBypassPorts = false),
+            com.example.data.model.DeviceRootMode.NON_ROOT_VPN
+        )
+        assertEquals(com.example.data.model.EngineMode.HYBRID_TUN, tunedNonRoot.engineMode)
+        assertFalse(tunedNonRoot.allowPlaintextDnsFallback)
+        assertTrue(tunedNonRoot.blockDnsBypassPorts)
+        assertTrue(tunedNonRoot.blockDangerousPorts)
+
+        val tunedRoot = com.example.vpn.DeviceModeOptimizer.applyMode(
+            tunedNonRoot,
+            com.example.data.model.DeviceRootMode.ROOT_HYBRID
+        )
+        assertEquals(com.example.data.model.EngineMode.ROOT_IPTABLES, tunedRoot.engineMode)
+        assertTrue(tunedRoot.blockQuicUdp443)
+        assertTrue(tunedRoot.dnsRebindingGuardEnabled)
+
+        val rollback = com.example.vpn.DeviceModeOptimizer.buildRollbackScript()
+        assertTrue(rollback.contains("NETFVP_OUT"))
+        assertTrue(rollback.contains("-X NETFVP_OUT"))
+
+        // 2. Wi-Fi standard classification
+        val abg = com.example.vpn.WifiSecurityGuard.classifyWifiStandard(1)
+        val wifi4 = com.example.vpn.WifiSecurityGuard.classifyWifiStandard(4)
+        val wifi6 = com.example.vpn.WifiSecurityGuard.classifyWifiStandard(6)
+        val wifi7 = com.example.vpn.WifiSecurityGuard.classifyWifiStandard(8)
+        assertEquals("802.11a/b/g", abg.shortLabel)
+        assertTrue(abg.isLegacy)
+        assertEquals("Wi-Fi 4", wifi4.shortLabel)
+        assertTrue(wifi4.isLegacy)
+        assertEquals("Wi-Fi 6/6E", wifi6.shortLabel)
+        assertFalse(wifi6.isLegacy)
+        assertEquals("Wi-Fi 7", wifi7.shortLabel)
+        assertFalse(wifi7.isLegacy)
+
+        // 3. Wi-Fi risk & CVE evaluation
+        val openReport = com.example.vpn.WifiSecurityGuard.evaluateWifiRisk(
+            isConnectedToWifi = true,
+            standardInfo = abg,
+            encryptionLabel = "Open (No Encryption)",
+            securityLevel = com.example.vpn.WifiSecurityLevel.CRITICAL,
+            isCaptivePortal = true
+        )
+        assertEquals(com.example.vpn.WifiSecurityLevel.CRITICAL, openReport.securityLevel)
+        assertTrue(openReport.safetyScore < 30)
+        assertTrue(openReport.vulnerabilities.any { it.id == "legacy_abg" })
+        assertTrue(openReport.vulnerabilities.any { it.id == "captive_portal_mitm" })
+
+        val tkipReport = com.example.vpn.WifiSecurityGuard.evaluateWifiRisk(
+            isConnectedToWifi = true,
+            standardInfo = wifi4,
+            encryptionLabel = "WPA/WPA2 Legacy (TKIP)",
+            securityLevel = com.example.vpn.WifiSecurityLevel.HIGH
+        )
+        assertEquals(com.example.vpn.WifiSecurityLevel.HIGH, tkipReport.securityLevel)
+
+        val wpa2Report = com.example.vpn.WifiSecurityGuard.evaluateWifiRisk(
+            isConnectedToWifi = true,
+            standardInfo = wifi6,
+            encryptionLabel = "WPA2-PSK (AES-CCMP)",
+            securityLevel = com.example.vpn.WifiSecurityLevel.MEDIUM
+        )
+        assertTrue(wpa2Report.vulnerabilities.any { it.cveOrRef.contains("KRACK") })
+
+        val transitionReport = com.example.vpn.WifiSecurityGuard.evaluateWifiRisk(
+            isConnectedToWifi = true,
+            standardInfo = wifi6,
+            encryptionLabel = "WPA2/WPA3 Transition",
+            securityLevel = com.example.vpn.WifiSecurityLevel.MEDIUM
+        )
+        assertTrue(transitionReport.vulnerabilities.any { it.cveOrRef.contains("Dragonblood") })
+
+        val wpa3Report = com.example.vpn.WifiSecurityGuard.evaluateWifiRisk(
+            isConnectedToWifi = true,
+            standardInfo = wifi6,
+            encryptionLabel = "WPA3-SAE (Modern)",
+            securityLevel = com.example.vpn.WifiSecurityLevel.SAFE,
+            frequencyMhz = 5180,
+            linkSpeedMbps = 1200
+        )
+        assertEquals(com.example.vpn.WifiSecurityLevel.SAFE, wpa3Report.securityLevel)
+        assertTrue(wpa3Report.safetyScore >= 95)
+
+        // 4. 1-Tap Wi-Fi Guard Hardening preset
+        val hardenedWifi = com.example.vpn.WifiSecurityGuard.applyWifiHardening(
+            FirewallPreferences(
+                dohEnabled = false,
+                allowPlaintextDnsFallback = true,
+                ipv6LeakProtection = false,
+                dnsRebindingGuardEnabled = false,
+                blockNearbyLanGlobal = false,
+                blockPlaintextHttp = false,
+                blockDangerousPorts = false,
+                blockStunWebRtcLeaks = false,
+                blockHomographPhishingDns = false
+            )
+        )
+        assertTrue(hardenedWifi.dohEnabled)
+        assertFalse(hardenedWifi.allowPlaintextDnsFallback)
+        assertTrue(hardenedWifi.ipv6LeakProtection)
+        assertTrue(hardenedWifi.dnsRebindingGuardEnabled)
+        assertTrue(hardenedWifi.blockNearbyLanGlobal)
+        assertTrue(hardenedWifi.blockPlaintextHttp)
+        assertTrue(hardenedWifi.blockDangerousPorts)
+        assertTrue(hardenedWifi.blockStunWebRtcLeaks)
+        assertTrue(hardenedWifi.blockHomographPhishingDns)
+    }
 }
 
 

@@ -177,7 +177,10 @@ fun ToolsHubScreen(
     onRefreshSelfIntegrity: () -> Unit = {},
     onCopyApkFingerprint: (String) -> Unit = {},
     onBlockOverlayApp: (String) -> Unit = {},
-    onOpenOverlaySettings: (String) -> Unit = {}
+    onOpenOverlaySettings: (String) -> Unit = {},
+    wifiSecurityReport: com.example.vpn.WifiSecurityReport? = null,
+    onRefreshWifiSecurity: () -> Unit = {},
+    onAutoHardenWifi: () -> Unit = {}
 ) {
     var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 7)) }
 
@@ -390,7 +393,10 @@ fun ToolsHubScreen(
                 onRefreshSelfIntegrity = onRefreshSelfIntegrity,
                 onCopyApkFingerprint = onCopyApkFingerprint,
                 onBlockOverlayApp = onBlockOverlayApp,
-                onOpenOverlaySettings = onOpenOverlaySettings
+                onOpenOverlaySettings = onOpenOverlaySettings,
+                wifiSecurityReport = wifiSecurityReport,
+                onRefreshWifiSecurity = onRefreshWifiSecurity,
+                onAutoHardenWifi = onAutoHardenWifi
             )
         }
     }

@@ -86,6 +86,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -132,14 +133,21 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     val lastUndoLabel: StateFlow<String?> = _lastUndoLabel.asStateFlow()
     private var undoRulesSnapshot: List<AppRuleEntity>? = null
 
-    private val _isSuDetected = MutableStateFlow(com.example.vpn.DeviceModeOptimizer.isSuBinaryPresent())
+    private val _rootDetection = MutableStateFlow(com.example.vpn.RootDetectionResult())
+    val rootDetection: StateFlow<com.example.vpn.RootDetectionResult> = _rootDetection.asStateFlow()
+
+    private val _isSuDetected = MutableStateFlow(false)
     val isSuDetected: StateFlow<Boolean> = _isSuDetected.asStateFlow()
+
+    private val _wifiSecurityReport = MutableStateFlow(com.example.vpn.WifiSecurityReport())
+    val wifiSecurityReport: StateFlow<com.example.vpn.WifiSecurityReport> = _wifiSecurityReport.asStateFlow()
 
     private val _lastWeaknessAlert = MutableStateFlow<com.example.data.model.SecurityRiskWarning?>(null)
     val lastWeaknessAlert: StateFlow<com.example.data.model.SecurityRiskWarning?> = _lastWeaknessAlert.asStateFlow()
 
     val securityWarnings: StateFlow<List<com.example.data.model.SecurityRiskWarning>> = preferences
         .map { com.example.vpn.SecurityImpactGuard.evaluateWeaknesses(it) }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val totalAuditReport: StateFlow<com.example.data.model.TotalAuditReport> = combine(
@@ -148,11 +156,13 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         _isSuDetected
     ) { prefs, rules, su ->
         com.example.vpn.SecurityImpactGuard.computeTotalAuditReport(prefs, rules, su)
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        com.example.vpn.SecurityImpactGuard.computeTotalAuditReport(FirewallPreferences(), emptyList(), false)
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            com.example.vpn.SecurityImpactGuard.computeTotalAuditReport(FirewallPreferences(), emptyList(), false)
+        )
 
     val appRules: StateFlow<List<AppRuleEntity>> = repository.appRulesFlow.stateIn(
         viewModelScope,
@@ -406,6 +416,14 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             ) {
                 syncAvCloudDb(silentAuto = true)
             }
+            val detectionInit = com.example.vpn.DeviceModeOptimizer.detectRootEnvironment()
+            _rootDetection.value = detectionInit
+            _isSuDetected.value = detectionInit.isRooted
+            val targetInitMode = com.example.vpn.DeviceModeOptimizer.targetModeForDetection(detectionInit)
+            if (currentPrefs.deviceRootMode != targetInitMode) {
+                prefsRepo.update { cur -> com.example.vpn.DeviceModeOptimizer.applyMode(cur, targetInitMode) }
+            }
+            _wifiSecurityReport.value = com.example.vpn.WifiSecurityGuard.inspect(app)
             refreshSetupAudit()
         }
     }
@@ -441,6 +459,10 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 blockedPackages = blockedPkgsResume,
                 cachedLabels = cachedLabels
             )
+            val resumeDetection = com.example.vpn.DeviceModeOptimizer.detectRootEnvironment()
+            _rootDetection.value = resumeDetection
+            _isSuDetected.value = resumeDetection.isRooted
+            _wifiSecurityReport.value = com.example.vpn.WifiSecurityGuard.inspect(app)
             _antiDisconnectKillers.value = MalwareAntivirusEngine.detectCompetingKillerApps(app)
             _detectedVpns.value = MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, blockedPkgsResume)
             if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
@@ -460,6 +482,10 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             val report = DeviceSecurityAuditor.runFullAudit(app, cachedLabels)
             _deviceSecurityAudit.value = report
             _selfIntegrityReport.value = com.example.vpn.SelfIntegrityShield.inspect(app, blockedPkgs, cachedLabels)
+            val auditDetection = com.example.vpn.DeviceModeOptimizer.detectRootEnvironment()
+            _rootDetection.value = auditDetection
+            _isSuDetected.value = auditDetection.isRooted
+            _wifiSecurityReport.value = com.example.vpn.WifiSecurityGuard.inspect(app)
             val count = report.highRiskFindingCount
             emitMessage(
                 if (count == 0) "Device integrity scan clean (0 security risks found)"
@@ -646,17 +672,48 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
         emitMessage("Protected: ${warning.title.replace(" is OFF", "").replace(" is ALLOWED", "")} restored")
     }
 
+    fun redetectRootAndAutoTune(silentIfUnchanged: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val detection = com.example.vpn.DeviceModeOptimizer.detectRootEnvironment()
+            val prevMode = preferences.value.deviceRootMode
+            val targetMode = com.example.vpn.DeviceModeOptimizer.targetModeForDetection(detection)
+            _rootDetection.value = detection
+            _isSuDetected.value = detection.isRooted
+            if (prevMode != targetMode || !silentIfUnchanged) {
+                prefsRepo.update { cur -> com.example.vpn.DeviceModeOptimizer.applyMode(cur, targetMode) }
+                FirewallRuntimeHub.reloadVpnRules(app)
+            }
+            if (!silentIfUnchanged || prevMode != targetMode) {
+                emitMessage("${detection.modeLabel} active — ${if (detection.isRooted) "tuned for Rooted Hybrid + iptables scripts" else "tuned for Non-Root VpnService protection"}")
+            }
+        }
+    }
+
+    fun refreshWifiSecurityGuard() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val report = com.example.vpn.WifiSecurityGuard.inspect(app)
+            _wifiSecurityReport.value = report
+        }
+    }
+
+    fun applyWifiHardeningNow() {
+        updatePreferences { cur -> com.example.vpn.WifiSecurityGuard.applyWifiHardening(cur) }
+        refreshWifiSecurityGuard()
+        emitMessage("Wi-Fi Vulnerability Guard hardened: DoH, IPv6, DNS Rebinding, LAN & HTTP protections ON")
+    }
+
     fun switchDeviceRootModeOneTap(targetMode: com.example.data.model.DeviceRootMode) {
-        val suFound = com.example.vpn.DeviceModeOptimizer.isSuBinaryPresent()
-        _isSuDetected.value = suFound
+        val detection = com.example.vpn.DeviceModeOptimizer.detectRootEnvironment()
+        _rootDetection.value = detection
+        _isSuDetected.value = detection.isRooted
         updatePreferences { cur -> com.example.vpn.DeviceModeOptimizer.applyMode(cur, targetMode) }
         val msg = when {
             targetMode == com.example.data.model.DeviceRootMode.NON_ROOT_VPN ->
-                "Switched to Non-Root VPN Mode (safe on every Android device)"
-            suFound ->
-                "Switched to Rooted Hybrid Mode (su detected · script ready)"
+                "Switched to NON-ROOTED MODE (safe Android VpnService on every device)"
+            detection.isRooted ->
+                "Switched to ROOTED MODE (root indicators detected · apply & rollback scripts ready)"
             else ->
-                "Rooted Hybrid Mode prepared (no su binary detected — VPN stays active safely)"
+                "ROOTED MODE prepared (no root detected — Non-Root VpnService stays active safely)"
         }
         emitMessage(msg)
     }
@@ -669,9 +726,12 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             blockedPackagesWithUids = blocked,
             strictAntiDisconnect = preferences.value.preventAutoDisconnect
         )
-        val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        cm.setPrimaryClip(android.content.ClipData.newPlainText("NetFvpRootScript", script))
-        emitMessage("Copied Root iptables script (${blocked.size.coerceAtMost(40)} blocked apps)")
+        copyPlainText("Net FVP Root Script", script)
+    }
+
+    fun copyRootRollbackScript() {
+        val script = com.example.vpn.DeviceModeOptimizer.buildRollbackScript()
+        copyPlainText("Net FVP Root Rollback Script", script)
     }
 
     fun togglePaymentShieldMode() {
