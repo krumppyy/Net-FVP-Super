@@ -3134,5 +3134,26 @@ class ExampleUnitTest {
             assertFalse("Forbidden key leaked into v14 payload: $forbidden", jsonOut.contains("\"$forbidden\""))
         }
     }
+
+    @Test
+    fun v15_selfIntegrity_pbkdf2_constantTime_and_legacyCompat() {
+        val salt = "0123456789abcdef0123456789abcdef"
+        val pin = "482916"
+        val derived = com.example.vpn.SelfIntegrityShield.deriveSecretHashPbkdf2(salt, pin)
+
+        assertTrue(derived.startsWith(com.example.vpn.SelfIntegrityShield.PBKDF2_PREFIX))
+        assertTrue(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(salt, pin, derived))
+        assertFalse(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(salt, "482917", derived))
+        assertFalse(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime("wrong_salt", pin, derived))
+        assertFalse(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(salt, pin, ""))
+
+        // Verify legacy single-pass SHA-256 hashes still unlock smoothly without locking out existing users
+        val legacyHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$salt:$pin".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertTrue(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(salt, pin, legacyHash))
+        assertFalse(com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(salt, "000000", legacyHash))
+    }
 }
+
 

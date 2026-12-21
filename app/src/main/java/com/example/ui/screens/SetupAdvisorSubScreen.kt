@@ -51,8 +51,10 @@ import com.example.data.model.SetupFlawCategory
 import com.example.data.model.SetupFlawItem
 import com.example.data.model.SetupFlawSeverity
 import com.example.data.model.TotalAuditReport
+import com.example.ui.components.SelfIntegrityAndOverlayCard
 import com.example.ui.components.UnbiasedAuditScorecardSection
 import com.example.ui.theme.LocalTacticalColors
+import com.example.vpn.SelfIntegrityReport
 import com.example.vpn.SetupAuditEngine
 
 /**
@@ -68,7 +70,12 @@ fun SetupAdvisorSubScreen(
     onApplyAllSafeFixes: () -> Unit,
     totalAuditReport: TotalAuditReport? = null,
     securityWarnings: List<SecurityRiskWarning> = emptyList(),
-    onFixWarning: (SecurityRiskWarning) -> Unit = {}
+    onFixWarning: (SecurityRiskWarning) -> Unit = {},
+    selfIntegrityReport: SelfIntegrityReport? = null,
+    onRefreshSelfIntegrity: () -> Unit = {},
+    onCopyApkFingerprint: (String) -> Unit = {},
+    onBlockOverlayApp: (String) -> Unit = {},
+    onOpenOverlaySettings: (String) -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     var selectedSeverity by remember { mutableStateOf<SetupFlawSeverity?>(null) }
@@ -98,6 +105,19 @@ fun SetupAdvisorSubScreen(
         if (totalAuditReport != null) {
             item {
                 UnbiasedAuditScorecardSection(report = totalAuditReport)
+            }
+        }
+
+        // App Self-Integrity & Defensive Overlay/Screen-Lock Hijack Scanner
+        if (selfIntegrityReport != null) {
+            item {
+                SelfIntegrityAndOverlayCard(
+                    report = selfIntegrityReport,
+                    onRefresh = onRefreshSelfIntegrity,
+                    onCopyFingerprint = onCopyApkFingerprint,
+                    onBlockOverlayApp = onBlockOverlayApp,
+                    onOpenOverlaySettings = onOpenOverlaySettings
+                )
             }
         }
 

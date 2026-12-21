@@ -172,7 +172,12 @@ fun ToolsHubScreen(
     onApplyPermissionPresetBulk: (List<AppPermissionProfile>, PermissionBulkPreset, String) -> Unit = { _, _, _ -> },
     totalAuditReport: TotalAuditReport? = null,
     securityWarnings: List<SecurityRiskWarning> = emptyList(),
-    onFixWarning: (SecurityRiskWarning) -> Unit = {}
+    onFixWarning: (SecurityRiskWarning) -> Unit = {},
+    selfIntegrityReport: com.example.vpn.SelfIntegrityReport? = null,
+    onRefreshSelfIntegrity: () -> Unit = {},
+    onCopyApkFingerprint: (String) -> Unit = {},
+    onBlockOverlayApp: (String) -> Unit = {},
+    onOpenOverlaySettings: (String) -> Unit = {}
 ) {
     var selectedSubTab by remember(initialSubTab, navNonce) { mutableIntStateOf(initialSubTab.coerceIn(0, 7)) }
 
@@ -380,7 +385,12 @@ fun ToolsHubScreen(
                 onApplyAllSafeFixes = onApplyAllSafeSetupFixes,
                 totalAuditReport = totalAuditReport,
                 securityWarnings = securityWarnings,
-                onFixWarning = onFixWarning
+                onFixWarning = onFixWarning,
+                selfIntegrityReport = selfIntegrityReport,
+                onRefreshSelfIntegrity = onRefreshSelfIntegrity,
+                onCopyApkFingerprint = onCopyApkFingerprint,
+                onBlockOverlayApp = onBlockOverlayApp,
+                onOpenOverlaySettings = onOpenOverlaySettings
             )
         }
     }

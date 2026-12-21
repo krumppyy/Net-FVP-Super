@@ -469,7 +469,7 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPin(pin: String) {
         val saltHex = randomSaltHex()
-        val hashHex = sha256Hex("$saltHex:$pin")
+        val hashHex = com.example.vpn.SelfIntegrityShield.deriveSecretHashPbkdf2(saltHex, pin)
         update { it.copy(pinVaultEnabled = true, pinSalt = saltHex, pinHash = hashHex) }
     }
 
@@ -479,13 +479,17 @@ class PreferencesRepository(private val context: Context) {
 
     fun verifyPin(prefs: FirewallPreferences, candidatePin: String): Boolean {
         if (!prefs.pinVaultEnabled || prefs.pinHash.isBlank()) return false
-        return sha256Hex("${prefs.pinSalt}:$candidatePin") == prefs.pinHash
+        return com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(
+            prefs.pinSalt,
+            candidatePin,
+            prefs.pinHash
+        )
     }
 
     suspend fun setPattern(nodes: List<Int>) {
         val normalized = nodes.joinToString("-")
         val saltHex = randomSaltHex()
-        val hashHex = sha256Hex("$saltHex:$normalized")
+        val hashHex = com.example.vpn.SelfIntegrityShield.deriveSecretHashPbkdf2(saltHex, normalized)
         update {
             it.copy(
                 vaultPatternEnabled = true,
@@ -502,17 +506,16 @@ class PreferencesRepository(private val context: Context) {
     fun verifyPattern(prefs: FirewallPreferences, candidateNodes: List<Int>): Boolean {
         if (!prefs.vaultPatternEnabled || prefs.vaultPatternHash.isBlank()) return false
         val normalized = candidateNodes.joinToString("-")
-        return sha256Hex("${prefs.vaultPatternSalt}:$normalized") == prefs.vaultPatternHash
+        return com.example.vpn.SelfIntegrityShield.verifySecretConstantTime(
+            prefs.vaultPatternSalt,
+            normalized,
+            prefs.vaultPatternHash
+        )
     }
 
     private fun randomSaltHex(): String {
         val saltBytes = ByteArray(16)
         SecureRandom().nextBytes(saltBytes)
         return saltBytes.joinToString("") { "%02x".format(it) }
-    }
-
-    private fun sha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
     }
 }

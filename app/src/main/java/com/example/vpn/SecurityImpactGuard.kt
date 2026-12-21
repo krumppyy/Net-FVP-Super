@@ -272,10 +272,10 @@ object SecurityImpactGuard {
         if (prefs.hasVaultLockConfigured) vaultPts += 3
         if (prefs.vaultUseBiometric) vaultPts += 1
         val vaultCat = AuditCategoryScore(
-            name = "Vault & Backup Safety",
+            name = "Vault, Backup & Self-Integrity",
             score = vaultPts.coerceIn(0, 15),
             maxScore = 15,
-            note = "AES-256-GCM vault + 2-key reassignment excluding all secrets"
+            note = "AES-256-GCM + PBKDF2-120k lock, FLAG_SECURE + HIDE_OVERLAY_WINDOWS, 0-backup, 30s clip wipe"
         )
 
         // 6. Anti-Disconnect & Reliability (max 10 — capped at 9 on Android without system signature)

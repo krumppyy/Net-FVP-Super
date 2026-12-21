@@ -144,6 +144,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.decorView.filterTouchesWhenObscured = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { window.setHideOverlayWindows(true) }
+        }
         pendingDeepLinkRoute.value = intent?.getStringExtra("open_route")
         setContent {
             NetFvpSuperAppRoot(
@@ -186,6 +189,9 @@ class MainActivity : ComponentActivity() {
     internal fun applyWindowHardening(antiTapjacking: Boolean, flagSecure: Boolean) {
         antiTapjackingArmed = antiTapjacking
         window.decorView.filterTouchesWhenObscured = antiTapjacking
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { window.setHideOverlayWindows(antiTapjacking) }
+        }
         if (flagSecure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
@@ -210,6 +216,7 @@ fun NetFvpSuperAppRoot(
     val lastWeaknessAlert by viewModel.lastWeaknessAlert.collectAsStateWithLifecycle()
     val securityWarnings by viewModel.securityWarnings.collectAsStateWithLifecycle()
     val totalAuditReport by viewModel.totalAuditReport.collectAsStateWithLifecycle()
+    val selfIntegrityReport by viewModel.selfIntegrityReport.collectAsStateWithLifecycle()
     var showLockdownSheet by remember { mutableStateOf(false) }
     var showTutorialGuide by remember { mutableStateOf(false) }
     var showWebSandbox by remember { mutableStateOf(false) }
@@ -1170,7 +1177,15 @@ fun NetFvpSuperAppRoot(
                                     onApplySetupFlawFix = handleSetupFlawFix,
                                     totalAuditReport = totalAuditReport,
                                     securityWarnings = securityWarnings,
-                                    onFixWarning = { viewModel.applySecurityWarningFix(it) }
+                                    onFixWarning = { viewModel.applySecurityWarningFix(it) },
+                                    selfIntegrityReport = selfIntegrityReport,
+                                    onRefreshSelfIntegrity = { viewModel.refreshSelfIntegrity() },
+                                    onCopyApkFingerprint = { sha -> viewModel.copyPlainText("APK SHA-256", sha) },
+                                    onBlockOverlayApp = { pkg ->
+                                        viewModel.blockPackageFromAudit(pkg)
+                                        viewModel.refreshSelfIntegrity()
+                                    },
+                                    onOpenOverlaySettings = { pkg -> viewModel.openAppOsPermissions(pkg, true) }
                                 )
                             }
 

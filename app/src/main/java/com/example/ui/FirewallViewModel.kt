@@ -256,6 +256,11 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _deviceSecurityAudit = MutableStateFlow(DeviceSecurityAuditReport())
     val deviceSecurityAudit: StateFlow<DeviceSecurityAuditReport> = _deviceSecurityAudit.asStateFlow()
 
+    private val _selfIntegrityReport = MutableStateFlow(com.example.vpn.SelfIntegrityReport())
+    val selfIntegrityReport: StateFlow<com.example.vpn.SelfIntegrityReport> = _selfIntegrityReport.asStateFlow()
+
+    private var clipboardClearJob: kotlinx.coroutines.Job? = null
+
     private val _dnsSelfTestResult = MutableStateFlow<DnsSelfTestResult?>(null)
     val dnsSelfTestResult: StateFlow<DnsSelfTestResult?> = _dnsSelfTestResult.asStateFlow()
 
@@ -431,6 +436,11 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
                 .mapTo(HashSet()) { it.packageName }
             _deviceSecurityAudit.value = DeviceSecurityAuditor.runFullAudit(app, cachedLabels)
+            _selfIntegrityReport.value = com.example.vpn.SelfIntegrityShield.inspect(
+                context = app,
+                blockedPackages = blockedPkgsResume,
+                cachedLabels = cachedLabels
+            )
             _antiDisconnectKillers.value = MalwareAntivirusEngine.detectCompetingKillerApps(app)
             _detectedVpns.value = MalwareAntivirusEngine.detectSystemAndInstalledVpns(app, blockedPkgsResume)
             if (SafeStorageCleanerEngine.hasUsageStatsPermission(app)) {
@@ -442,14 +452,30 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
 
     fun runDeviceSecurityAudit() {
         viewModelScope.launch(Dispatchers.IO) {
-            val cachedLabels = repository.getAllRulesSnapshot().associate { it.packageName to it.appName }
+            val allRules = repository.getAllRulesSnapshot()
+            val cachedLabels = allRules.associate { it.packageName to it.appName }
+            val blockedPkgs = allRules
+                .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
+                .mapTo(HashSet()) { it.packageName }
             val report = DeviceSecurityAuditor.runFullAudit(app, cachedLabels)
             _deviceSecurityAudit.value = report
+            _selfIntegrityReport.value = com.example.vpn.SelfIntegrityShield.inspect(app, blockedPkgs, cachedLabels)
             val count = report.highRiskFindingCount
             emitMessage(
                 if (count == 0) "Device integrity scan clean (0 security risks found)"
                 else "Device integrity scan found $count security warning(s)"
             )
+        }
+    }
+
+    fun refreshSelfIntegrity() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val allRules = repository.getAllRulesSnapshot()
+            val cachedLabels = allRules.associate { it.packageName to it.appName }
+            val blockedPkgs = allRules
+                .filter { it.applyRules && !it.allowWifi && !it.allowSim1 && !it.allowSim2 && !it.allowOtherNetwork }
+                .mapTo(HashSet()) { it.packageName }
+            _selfIntegrityReport.value = com.example.vpn.SelfIntegrityShield.inspect(app, blockedPkgs, cachedLabels)
         }
     }
 
@@ -1877,7 +1903,29 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
             }
         }
         clipboard.setPrimaryClip(clip)
-        emitMessage("Copied $label (hidden from clipboard previews)")
+        emitMessage("Copied $label (hidden preview · auto-clears in 30s)")
+
+        // Automatically clear sensitive secret from clipboard after 30 seconds if unchanged
+        clipboardClearJob?.cancel()
+        clipboardClearJob = viewModelScope.launch {
+            delay(30_000L)
+            runCatching {
+                val current = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+                if (current == plainText) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        clipboard.clearPrimaryClip()
+                    } else {
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+                    }
+                }
+            }
+        }
+    }
+
+    fun copyPlainText(label: String, text: String) {
+        val clipboard = app.getSystemService(android.content.ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        emitMessage("Copied $label")
     }
 
     fun resetSingleAppRules(packageName: String) {

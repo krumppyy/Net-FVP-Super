@@ -1,7 +1,11 @@
 package com.example
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
@@ -19,13 +23,23 @@ import kotlinx.coroutines.launch
 
 /**
  * Full-screen native lock guard launched whenever a locked app comes to foreground.
- * Supports Fingerprint/Biometric, 3x3 Pattern, and PIN unlock with anti-brute-force logging.
+ * Hardened with FLAG_SECURE, filterTouchesWhenObscured, HIDE_OVERLAY_WINDOWS (API 31+),
+ * and obscured touch rejection to prevent screenshots and overlay tapjacking.
  */
 class AppLockOverlayActivity : ComponentActivity() {
+
+    private var lastObscuredNoticeMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Always prevent screenshots, recording, and non-system overlay hijacking on lock screen
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        window.decorView.filterTouchesWhenObscured = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { window.setHideOverlayWindows(true) }
+        }
+
         val app = application as NetFvpApp
         val targetPkg = intent.getStringExtra(EXTRA_TARGET_PACKAGE).orEmpty()
         val targetAppName = intent.getStringExtra(EXTRA_TARGET_APP_NAME).orEmpty().ifBlank { targetPkg }
@@ -68,6 +82,25 @@ class AppLockOverlayActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val fullyObscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0
+        val partiallyObscured = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            (ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
+        if (fullyObscured || partiallyObscured) {
+            val now = System.currentTimeMillis()
+            if (now - lastObscuredNoticeMs > 3000L) {
+                lastObscuredNoticeMs = now
+                Toast.makeText(
+                    this,
+                    "Blocked suspicious overlay touch over App Lock",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return false
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun handleVerification(

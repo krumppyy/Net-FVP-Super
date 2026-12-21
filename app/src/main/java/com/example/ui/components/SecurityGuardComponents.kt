@@ -799,3 +799,164 @@ fun UnbiasedAuditScorecardSection(
         }
     }
 }
+
+/**
+ * Calm, zero-glow Self-Integrity & Defensive Overlay/Screen-Lock Hijack Scanner card.
+ */
+@Composable
+fun SelfIntegrityAndOverlayCard(
+    report: com.example.vpn.SelfIntegrityReport,
+    onRefresh: () -> Unit,
+    onCopyFingerprint: (String) -> Unit,
+    onBlockOverlayApp: (String) -> Unit,
+    onOpenOverlaySettings: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tactical = LocalTacticalColors.current
+    val scoreColor = when {
+        report.selfScore >= 85 -> tactical.safe
+        report.selfScore >= 65 -> tactical.warning
+        else -> tactical.threat
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tactical.cardBorder),
+        modifier = modifier.fillMaxWidth().testTag("self_integrity_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Security, contentDescription = null, tint = scoreColor, modifier = Modifier.size(22.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("App Self-Integrity & Overlay Shield", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Self-score ${report.selfScore}/100 · Checks APK, hooks, backups & overlays", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("self_integrity_refresh_button")
+                ) {
+                    Text("Scan")
+                }
+            }
+
+            if (report.apkCertSha256.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, tactical.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("APK Signing SHA-256", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = report.apkCertSha256.take(35) + if (report.apkCertSha256.length > 35) "…" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = { onCopyFingerprint(report.apkCertSha256) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Copy")
+                        }
+                    }
+                }
+            }
+
+            report.checks.forEach { check ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (check.isPassing) Icons.Filled.CheckCircle else Icons.Filled.Warning,
+                        contentDescription = if (check.isPassing) "Passing" else "Needs review",
+                        tint = if (check.isPassing) tactical.safe else tactical.warning,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(check.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(check.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = tactical.cardBorder)
+            Text(
+                text = "Overlay & Screen-Lock Hijack Scanner (${report.riskyOverlayApps.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Flags sideloaded or high-risk apps that can draw over other apps (SYSTEM_ALERT_WINDOW), alter keyguard, or pair overlays with SMS/Accessibility.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (report.riskyOverlayApps.isEmpty()) {
+                Text(
+                    text = "No sideloaded or high-risk overlay apps found.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tactical.safe
+                )
+            } else {
+                report.riskyOverlayApps.forEach { app ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, tactical.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Block, contentDescription = null, tint = tactical.warning, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.appName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(app.riskSummary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onOpenOverlaySettings(app.packageName) },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text("Revoke Overlay", maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { onBlockOverlayApp(app.packageName) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (app.isNetworkBlocked) tactical.safe else tactical.threat,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text(if (app.isNetworkBlocked) "Net Blocked" else "Block Net", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
