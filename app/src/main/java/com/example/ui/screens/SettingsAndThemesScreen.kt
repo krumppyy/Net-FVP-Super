@@ -177,17 +177,17 @@ fun SettingsAndThemesScreen(
             }
         }
 
-        // 0.5. App Mode (Simple Mode vs Pro Mode) — flat, zero-glow switcher
+        // 0.5. Pro Mode toggle (OFF = clean 5-tab firewall; ON = unlocks Pro Tools)
         item {
             SettingsCard(
-                title = "APP MODE (SIMPLE VS PRO)",
+                title = "PRO MODE",
                 icon = Icons.Filled.VerifiedUser
             ) {
                 Text(
                     text = if (prefs.isSimpleUiMode) {
-                        "Simple Mode hides dense matrices and technical controls, showing only clear Safe/Open buttons."
+                        "Off = simple 5-tab firewall. On = shows Isolation Box, Cleaner, AV, Vault, Audit Lab, Root scripts & Pro Dashboard."
                     } else {
-                        "Pro Mode unlocks the full 8-column App Matrix, packet telemetry, dual-key backup, and root scripts."
+                        "Pro Mode is ON — Isolation Box, Cleaner, AV, Vault, Audit Lab, Permissions, Uninstaller, Root scripts & Pro controls are unlocked."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -195,7 +195,7 @@ fun SettingsAndThemesScreen(
                 MinimalModeSwitch(
                     isRightSelected = !prefs.isSimpleUiMode,
                     leftLabel = "Simple",
-                    rightLabel = "Pro",
+                    rightLabel = "Pro Mode",
                     modifier = Modifier.testTag("settings_simple_pro_switch"),
                     onSelectRight = { isPro -> onUpdatePrefs { p -> p.copy(isSimpleUiMode = !isPro) } }
                 )

@@ -531,8 +531,9 @@ class NetFvpVpnService : VpnService() {
             }
             .map { it.packageName }
 
+        val activeMode = prefs.effectiveNetworkOnlyMode()
         val useStrictSinkholeRouting =
-            prefs.engineMode == EngineMode.SINKHOLE_FAST || prefs.isLockdownMode
+            prefs.engineMode == EngineMode.SINKHOLE_FAST || activeMode == com.example.data.model.NetworkOnlyMode.LOCKDOWN
 
         if (useStrictSinkholeRouting) {
             // Hard Layer-3 blackhole strictly for genuinely blocked apps so allowed/bypass/stream-hold apps keep working.
@@ -610,6 +611,18 @@ class NetFvpVpnService : VpnService() {
                     val isIpv6 = resolverIp.contains(':')
                     if (!isIpv6 || prefs.ipv6LeakProtection) {
                         runCatching { builder.addRoute(resolverIp, if (isIpv6) 128 else 32) }
+                    }
+                }
+            }
+            // Dynamically route resolved push/in-app server IPs into local TUN so cached push sockets get dropped
+            val pushBlockingEnabled = prefs.blockPushGlobal ||
+                prefs.blockOverlaySignalingGlobal ||
+                cachedRulesByPkg.values.any { it.blockPushForeground || it.blockPushBackground || it.blockPushInApp }
+            if (pushBlockingEnabled) {
+                RuleEvaluator.getKnownPushIpsSnapshot().forEach { pushIp ->
+                    val isIpv6 = pushIp.contains(':')
+                    if (!isIpv6 || prefs.ipv6LeakProtection) {
+                        runCatching { builder.addRoute(pushIp, if (isIpv6) 128 else 32) }
                     }
                 }
             }
@@ -982,6 +995,9 @@ class NetFvpVpnService : VpnService() {
             if (parsed.dnsQueryDomain.isNotBlank()) {
                 val ips = PacketInspector.extractDnsAnswerIps(answer)
                 val queryLower = parsed.dnsQueryDomain.lowercase()
+                if (RuleEvaluator.isPushControlHost(queryLower) || RuleEvaluator.isInAppPromptHost(queryLower)) {
+                    ips.forEach { RuleEvaluator.recordPushServerIp(it) }
+                }
                 val isExplicitLocalSuffix = queryLower.endsWith(".local") ||
                     queryLower.endsWith(".lan") ||
                     queryLower.endsWith(".home") ||

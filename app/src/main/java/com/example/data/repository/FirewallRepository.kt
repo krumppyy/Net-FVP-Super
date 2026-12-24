@@ -697,6 +697,16 @@ class FirewallRepository(
             appRuleDao.setPushControls(packageName, fg, bg, inApp)
         }
 
+    suspend fun setFollowGlobalMode(packageName: String, follow: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setFollowGlobalMode(packageName, follow)
+        }
+
+    suspend fun setPushAllForApp(packageName: String, blocked: Boolean) =
+        withContext(Dispatchers.IO) {
+            appRuleDao.setPushAllForApp(packageName, blocked)
+        }
+
     suspend fun setBlockOverlayTriggers(packageName: String, enabled: Boolean) =
         withContext(Dispatchers.IO) {
             appRuleDao.setBlockOverlayTriggers(packageName, enabled)

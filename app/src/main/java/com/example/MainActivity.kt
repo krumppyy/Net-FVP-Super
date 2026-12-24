@@ -110,6 +110,14 @@ import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.screens.TrafficMonitorScreen
 import com.example.ui.theme.NetFvpSuperTheme
 
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import com.example.data.model.PacketDecision
+import com.example.ui.screens.SimpleAppsScreen
+import com.example.ui.screens.SimpleHomeScreen
+import com.example.ui.screens.SimpleRulesScreen
+
 const val ROUTE_DASHBOARD = "dashboard"
 const val ROUTE_APPS = "apps"
 const val ROUTE_TRAFFIC = "traffic"
@@ -125,11 +133,11 @@ private data class NavDestination(
 )
 
 private val TopDestinations = listOf(
-    NavDestination(ROUTE_DASHBOARD, "Command", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+    NavDestination(ROUTE_DASHBOARD, "Home", Icons.Filled.Home, Icons.Outlined.Home),
     NavDestination(ROUTE_APPS, "Apps", Icons.Filled.Apps, Icons.Outlined.Apps),
-    NavDestination(ROUTE_TRAFFIC, "Traffic", Icons.Filled.Timeline, Icons.Outlined.Timeline),
-    NavDestination(ROUTE_SHIELD, "Shield", Icons.Filled.Security, Icons.Outlined.Security),
-    NavDestination(ROUTE_TOOLS, "Tools", Icons.Filled.Build, Icons.Outlined.Build)
+    NavDestination(ROUTE_SHIELD, "Rules", Icons.Filled.Security, Icons.Outlined.Security),
+    NavDestination(ROUTE_TRAFFIC, "Activity", Icons.Filled.Timeline, Icons.Outlined.Timeline),
+    NavDestination(ROUTE_SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
 )
 
 class MainActivity : ComponentActivity() {
@@ -518,6 +526,12 @@ fun NetFvpSuperAppRoot(
             }
         }
 
+        LaunchedEffect(prefs.isSimpleUiMode, currentRoute) {
+            if (prefs.isSimpleUiMode && currentRoute == ROUTE_TOOLS) {
+                navigateTopLevel(ROUTE_DASHBOARD)
+            }
+        }
+
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 700.dp
 
@@ -528,7 +542,7 @@ fun NetFvpSuperAppRoot(
                 topBar = {
                     CenterAlignedTopAppBar(
                         navigationIcon = {
-                            if (currentRoute == ROUTE_SETTINGS) {
+                            if (currentRoute == ROUTE_TOOLS) {
                                 IconButton(
                                     onClick = { navController.popBackStack() },
                                     modifier = Modifier.testTag("top_bar_back_button")
@@ -546,7 +560,7 @@ fun NetFvpSuperAppRoot(
                                         .height(48.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable {
-                                            viewModel.updatePreferences { it.copy(isSimpleUiMode = !it.isSimpleUiMode) }
+                                            viewModel.setProModeEnabled(prefs.isSimpleUiMode)
                                         }
                                         .testTag("top_bar_mode_toggle")
                                 ) {
@@ -569,12 +583,12 @@ fun NetFvpSuperAppRoot(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = when (currentRoute) {
-                                        ROUTE_APPS -> "App Matrix"
-                                        ROUTE_TRAFFIC -> "Live Traffic"
-                                        ROUTE_SHIELD -> "Defense & AdBlock"
-                                        ROUTE_TOOLS -> "Security Tools"
-                                        ROUTE_SETTINGS -> "Settings & Themes"
-                                        else -> "NET FVP SUPER"
+                                        ROUTE_APPS -> "Apps"
+                                        ROUTE_TRAFFIC -> "Activity"
+                                        ROUTE_SHIELD -> "Rules"
+                                        ROUTE_TOOLS -> "Pro Tools"
+                                        ROUTE_SETTINGS -> "Settings"
+                                        else -> "Net FVP Super"
                                     },
                                     style = MaterialTheme.typography.titleMedium
                                 )
@@ -587,26 +601,27 @@ fun NetFvpSuperAppRoot(
                             }
                         },
                         actions = {
+                            if (!prefs.isSimpleUiMode && currentRoute != ROUTE_TOOLS) {
+                                IconButton(
+                                    onClick = { openToolsAt(TOOLS_SUBTAB_ISOLATION) },
+                                    modifier = Modifier.testTag("top_bar_pro_tools_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Build,
+                                        contentDescription = "Open Pro Tools",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { showTutorialGuide = true },
                                 modifier = Modifier.testTag("top_bar_tutorial_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.HelpOutline,
-                                    contentDescription = "Open Novice Tutorial Guidebook",
+                                    contentDescription = "Open Guide",
                                     tint = MaterialTheme.colorScheme.primary
                                 )
-                            }
-                            if (currentRoute != ROUTE_SETTINGS) {
-                                IconButton(
-                                    onClick = { navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true } },
-                                    modifier = Modifier.testTag("top_bar_settings_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Settings,
-                                        contentDescription = "Open Settings & Themes"
-                                    )
-                                }
                             }
                         },
                         colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
@@ -616,7 +631,7 @@ fun NetFvpSuperAppRoot(
                     )
                 },
                 bottomBar = {
-                    if (!useNavigationRail && currentRoute != ROUTE_SETTINGS) {
+                    if (!useNavigationRail && currentRoute != ROUTE_TOOLS) {
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             TopDestinations.forEach { dest ->
                                 val selected = currentRoute == dest.route
@@ -723,7 +738,34 @@ fun NetFvpSuperAppRoot(
                                 val blockedAppsCount = remember(appRules) {
                                     appRules.count { it.isAnyNetworkBlocked }
                                 }
+                                val recentLogsForStats by viewModel.recentLogs.collectAsStateWithLifecycle()
+                                val pushBlockedCount = remember(recentLogsForStats) {
+                                    recentLogsForStats.count { it.decision == PacketDecision.PUSH_BLOCKED.name }
+                                }
 
+                                if (prefs.isSimpleUiMode) {
+                                    SimpleHomeScreen(
+                                        isVpnRunning = isVpnRunning,
+                                        prefs = prefs,
+                                        activeNetwork = activeNetwork,
+                                        rootModeBadgeLabel = rootDetection.modeLabel,
+                                        blockedAppsCount = blockedAppsCount,
+                                        pushBlockedCount = pushBlockedCount,
+                                        adsAndTrackersBlockedCount = adsBlocked + bgTrackersBlocked + fgTrackersBlocked,
+                                        lockdownAllowedCount = lockdownAllowedCount,
+                                        onToggleFirewall = requestStartOrStopVpn,
+                                        onSelectNetworkMode = { viewModel.setNetworkOnlyMode(it) },
+                                        onSelectRulePrecedence = { viewModel.setGlobalRulePrecedence(it) },
+                                        onTogglePushBlocker = { viewModel.toggleGlobalPushBlocker(it) },
+                                        onToggleAdBlocker = { enabled ->
+                                            viewModel.updatePreferences {
+                                                it.copy(adBlockerGlobalEnabled = enabled, categoryAdsEnabled = enabled)
+                                            }
+                                        },
+                                        onOpenLockdownRules = { navigateTopLevel(ROUTE_SHIELD) },
+                                        onOpenProTools = { openToolsAt(TOOLS_SUBTAB_ISOLATION) }
+                                    )
+                                } else {
                                 DashboardScreen(
                                     isVpnRunning = isVpnRunning,
                                     prefs = prefs,
@@ -823,6 +865,7 @@ fun NetFvpSuperAppRoot(
                                         ""
                                     }
                                 )
+                                }
                             }
 
                             composable(ROUTE_APPS) {
@@ -834,6 +877,22 @@ fun NetFvpSuperAppRoot(
                                 val lastUndoLabel by viewModel.lastUndoLabel.collectAsStateWithLifecycle()
                                 val permissionProfiles by viewModel.permissionProfiles.collectAsStateWithLifecycle()
 
+                                if (prefs.isSimpleUiMode) {
+                                    SimpleAppsScreen(
+                                        rules = appRules,
+                                        prefs = prefs,
+                                        isSyncing = isSyncingApps,
+                                        evaluateLiveAppStatus = { viewModel.evaluateLiveAppStatus(it) },
+                                        onUpdateRule = { viewModel.updateAppRule(it) },
+                                        onSetApplyRules = { pkg, apply -> viewModel.setApplyRules(pkg, apply) },
+                                        onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
+                                        onSetFollowGlobalMode = { pkg, follow -> viewModel.setFollowGlobalMode(pkg, follow) },
+                                        onTogglePushAllForApp = { pkg, blocked -> viewModel.togglePushAllForApp(pkg, blocked) },
+                                        onResetApp = { pkg -> viewModel.resetSingleAppRules(pkg) },
+                                        onRefreshApps = { viewModel.refreshAppsAndAudit() },
+                                        onOpenOsPermissions = { pkg -> viewModel.openAppOsPermissions(pkg, false) }
+                                    )
+                                } else {
                                 AppsFirewallScreen(
                                     rules = appRules,
                                     prefs = prefs,
@@ -958,6 +1017,7 @@ fun NetFvpSuperAppRoot(
                                     onSetAntiKick = { pkg, enabled -> viewModel.setAntiKick(pkg, enabled) },
                                     onSetAntiBlock = { pkg, enabled -> viewModel.setAntiBlock(pkg, enabled) }
                                 )
+                                }
                             }
 
                             composable(ROUTE_TRAFFIC) {
@@ -1018,6 +1078,25 @@ fun NetFvpSuperAppRoot(
                                 val keyloggerRisks by viewModel.keyloggerRisks.collectAsStateWithLifecycle()
                                 val pendingDiscoveredCount by viewModel.pendingDiscoveredCount.collectAsStateWithLifecycle()
 
+                                if (prefs.isSimpleUiMode) {
+                                    SimpleRulesScreen(
+                                        prefs = prefs,
+                                        appRules = appRules,
+                                        dnsRules = dnsBlocklist,
+                                        onUpdatePrefs = { viewModel.updatePreferences(it) },
+                                        onToggleGlobalPushBlocker = { viewModel.toggleGlobalPushBlocker(it) },
+                                        onToggleLockdownMode = { viewModel.toggleLockdownMode() },
+                                        onSetDohProvider = { viewModel.setDohProvider(it) },
+                                        onAddDnsRule = { domain, allow -> viewModel.addCustomDnsRule(domain, allow) },
+                                        onDeleteDnsRule = { viewModel.deleteDnsRule(it) },
+                                        onUpdateAppRule = { viewModel.updateAppRule(it) },
+                                        onSetApplyRules = { pkg, apply -> viewModel.setApplyRules(pkg, apply) },
+                                        onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
+                                        onSetFollowGlobalMode = { pkg, follow -> viewModel.setFollowGlobalMode(pkg, follow) },
+                                        onResetApp = { pkg -> viewModel.resetSingleAppRules(pkg) },
+                                        onOpenOsPermissions = { pkg -> viewModel.openAppOsPermissions(pkg, false) }
+                                    )
+                                } else {
                                 ShieldDefenseScreen(
                                     prefs = prefs,
                                     dnsRules = dnsBlocklist,
@@ -1072,6 +1151,7 @@ fun NetFvpSuperAppRoot(
                                     onOpenSystemAppDetails = { pkg -> viewModel.openSystemAppDetails(pkg) },
                                     onSetBlockOtherVpnForAll = { enabled -> viewModel.setBlockOtherVpnForAll(enabled) }
                                 )
+                                }
                             }
 
                             composable(ROUTE_TOOLS) {

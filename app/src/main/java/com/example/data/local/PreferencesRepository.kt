@@ -19,6 +19,8 @@ import com.example.data.model.DohProvider
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.GlobalRulePrecedence
+import com.example.data.model.NetworkOnlyMode
 import com.example.data.model.ProxyProtocol
 import com.example.data.model.TacticalProfile
 import kotlinx.coroutines.Dispatchers
@@ -39,12 +41,16 @@ class PreferencesRepository(private val context: Context) {
     private object Keys {
         val FIREWALL_ENABLED = booleanPreferencesKey("firewall_enabled")
         val LOCKDOWN_MODE = booleanPreferencesKey("lockdown_mode")
+        val NETWORK_ONLY_MODE = stringPreferencesKey("network_only_mode")
+        val GLOBAL_RULE_PRECEDENCE = stringPreferencesKey("global_rule_precedence")
         val ENGINE_MODE = stringPreferencesKey("engine_mode")
         val POSTURE = stringPreferencesKey("posture")
         val ACTIVE_PROFILE = stringPreferencesKey("active_profile")
         val AUTO_START_BOOT = booleanPreferencesKey("auto_start_boot")
         val IPV6_LEAK_GUARD = booleanPreferencesKey("ipv6_leak_guard")
         val CAPTIVE_PORTAL_BYPASS = booleanPreferencesKey("captive_portal_bypass")
+        val LOCK_WIFI_GLOBAL = booleanPreferencesKey("lock_wifi_global")
+        val LOCK_OTHER_NETWORK_GLOBAL = booleanPreferencesKey("lock_other_network_global")
         val LOCK_ALL_MOBILE = booleanPreferencesKey("lock_all_mobile")
         val LOCK_SIM1_GLOBAL = booleanPreferencesKey("lock_sim1_global")
         val LOCK_SIM2_GLOBAL = booleanPreferencesKey("lock_sim2_global")
@@ -188,6 +194,10 @@ class PreferencesRepository(private val context: Context) {
     private fun mapPreferences(prefs: Preferences): FirewallPreferences = FirewallPreferences(
         isFirewallEnabled = prefs[Keys.FIREWALL_ENABLED] ?: false,
         isLockdownMode = prefs[Keys.LOCKDOWN_MODE] ?: false,
+        networkOnlyMode = prefs[Keys.NETWORK_ONLY_MODE]?.let { runCatching { NetworkOnlyMode.valueOf(it) }.getOrNull() }
+            ?: if (prefs[Keys.LOCKDOWN_MODE] == true) NetworkOnlyMode.LOCKDOWN else NetworkOnlyMode.ALL_NETWORKS,
+        globalRulePrecedence = prefs[Keys.GLOBAL_RULE_PRECEDENCE]?.let { runCatching { GlobalRulePrecedence.valueOf(it) }.getOrNull() }
+            ?: GlobalRulePrecedence.RESPECT_APP_RULES,
         engineMode = prefs[Keys.ENGINE_MODE]?.let { runCatching { EngineMode.valueOf(it) }.getOrNull() }
             ?: EngineMode.HYBRID_TUN,
         posture = prefs[Keys.POSTURE]?.let { runCatching { FirewallPosture.valueOf(it) }.getOrNull() }
@@ -197,6 +207,8 @@ class PreferencesRepository(private val context: Context) {
         autoStartOnBoot = prefs[Keys.AUTO_START_BOOT] ?: true,
         ipv6LeakProtection = prefs[Keys.IPV6_LEAK_GUARD] ?: true,
         captivePortalBypass = prefs[Keys.CAPTIVE_PORTAL_BYPASS] ?: true,
+        lockWifiGlobal = prefs[Keys.LOCK_WIFI_GLOBAL] ?: false,
+        lockOtherNetworkGlobal = prefs[Keys.LOCK_OTHER_NETWORK_GLOBAL] ?: false,
         lockAllMobileData = prefs[Keys.LOCK_ALL_MOBILE] ?: false,
         lockSim1Global = prefs[Keys.LOCK_SIM1_GLOBAL] ?: false,
         lockSim2Global = prefs[Keys.LOCK_SIM2_GLOBAL] ?: false,
@@ -248,7 +260,7 @@ class PreferencesRepository(private val context: Context) {
         compactAppListMode = prefs[Keys.COMPACT_APP_LIST] ?: true,
         appRowLayoutMode = prefs[Keys.APP_ROW_LAYOUT_MODE]?.let { runCatching { AppRowLayoutMode.valueOf(it) }.getOrNull() }
             ?: AppRowLayoutMode.SINGLE_ROW_8_BIG,
-        isSimpleUiMode = prefs[Keys.SIMPLE_UI_MODE] ?: false,
+        isSimpleUiMode = prefs[Keys.SIMPLE_UI_MODE] ?: true,
         showColWifi = prefs[Keys.COL_WIFI] ?: true,
         showColSim1 = prefs[Keys.COL_SIM1] ?: true,
         showColSim2 = prefs[Keys.COL_SIM2] ?: true,
@@ -337,12 +349,16 @@ class PreferencesRepository(private val context: Context) {
             val updated = transform(current)
             prefs[Keys.FIREWALL_ENABLED] = updated.isFirewallEnabled
             prefs[Keys.LOCKDOWN_MODE] = updated.isLockdownMode
+            prefs[Keys.NETWORK_ONLY_MODE] = updated.networkOnlyMode.name
+            prefs[Keys.GLOBAL_RULE_PRECEDENCE] = updated.globalRulePrecedence.name
             prefs[Keys.ENGINE_MODE] = updated.engineMode.name
             prefs[Keys.POSTURE] = updated.posture.name
             prefs[Keys.ACTIVE_PROFILE] = updated.activeProfile.name
             prefs[Keys.AUTO_START_BOOT] = updated.autoStartOnBoot
             prefs[Keys.IPV6_LEAK_GUARD] = updated.ipv6LeakProtection
             prefs[Keys.CAPTIVE_PORTAL_BYPASS] = updated.captivePortalBypass
+            prefs[Keys.LOCK_WIFI_GLOBAL] = updated.lockWifiGlobal
+            prefs[Keys.LOCK_OTHER_NETWORK_GLOBAL] = updated.lockOtherNetworkGlobal
             prefs[Keys.LOCK_ALL_MOBILE] = updated.lockAllMobileData
             prefs[Keys.LOCK_SIM1_GLOBAL] = updated.lockSim1Global
             prefs[Keys.LOCK_SIM2_GLOBAL] = updated.lockSim2Global

@@ -360,13 +360,17 @@ data class ActiveNetworkState(
 data class FirewallPreferences(
     val isFirewallEnabled: Boolean = false,
     val isLockdownMode: Boolean = false,
+    val networkOnlyMode: NetworkOnlyMode = NetworkOnlyMode.ALL_NETWORKS,
+    val globalRulePrecedence: GlobalRulePrecedence = GlobalRulePrecedence.RESPECT_APP_RULES,
     val engineMode: EngineMode = EngineMode.HYBRID_TUN,
     val posture: FirewallPosture = FirewallPosture.SMART_ALLOWLIST,
     val activeProfile: TacticalProfile = TacticalProfile.BALANCED,
     val autoStartOnBoot: Boolean = true,
     val ipv6LeakProtection: Boolean = true,
     val captivePortalBypass: Boolean = true,
-    // Global Multi-SIM & Mobile Network Locks + 2G Stingray Guard
+    // Global Multi-SIM & Mobile/Wi-Fi/Other Network Locks + 2G Stingray Guard
+    val lockWifiGlobal: Boolean = false,
+    val lockOtherNetworkGlobal: Boolean = false,
     val lockAllMobileData: Boolean = false,
     val lockSim1Global: Boolean = false,
     val lockSim2Global: Boolean = false,
@@ -424,7 +428,7 @@ data class FirewallPreferences(
     // Compact App Matrix Density, Right-Aligned Layout Mode & Customizable Columns
     val compactAppListMode: Boolean = true,
     val appRowLayoutMode: AppRowLayoutMode = AppRowLayoutMode.SINGLE_ROW_8_BIG,
-    val isSimpleUiMode: Boolean = false,
+    val isSimpleUiMode: Boolean = true,
     val showColWifi: Boolean = true,
     val showColSim1: Boolean = true,
     val showColSim2: Boolean = true,
@@ -530,6 +534,12 @@ data class FirewallPreferences(
             posture == FirewallPosture.ZERO_TRUST ||
             lockAllMobileData ||
             (adBlockerGlobalEnabled && blockNearbyLanGlobal && blockDnsBypassPorts && blockDangerousPorts)
+    }
+
+    fun effectiveNetworkOnlyMode(): NetworkOnlyMode = when {
+        networkOnlyMode != NetworkOnlyMode.ALL_NETWORKS -> networkOnlyMode
+        isLockdownMode -> NetworkOnlyMode.LOCKDOWN
+        else -> NetworkOnlyMode.ALL_NETWORKS
     }
 
     fun isEffectiveBgTrackersBlocked(): Boolean {
@@ -1127,3 +1137,32 @@ data class TotalAuditReport(
     val osLimitations: List<String>,
     val comparisons: List<CompetitorComparison>
 )
+
+enum class NetworkOnlyMode(val label: String, val shortLabel: String, val description: String) {
+    ALL_NETWORKS("All Networks", "All", "Apps can use Wi-Fi, SIM 1, SIM 2, or Other per their rules"),
+    WIFI_ONLY("Wi-Fi Only", "Wi-Fi Only", "Only Wi-Fi is allowed; Mobile & Other networks are blocked"),
+    SIM1_ONLY("SIM 1 Only", "SIM 1", "Only SIM 1 is allowed; Wi-Fi, SIM 2 & Other are blocked"),
+    SIM2_ONLY("SIM 2 Only", "SIM 2", "Only SIM 2 / eSIM is allowed; Wi-Fi, SIM 1 & Other are blocked"),
+    MOBILE_ONLY("Mobile Only", "Mobile", "Only cellular data (SIM 1 / SIM 2) is allowed; Wi-Fi & Other blocked"),
+    OTHER_ONLY("Other / Ethernet Only", "Other", "Only Ethernet / USB tether is allowed; Wi-Fi & Mobile blocked"),
+    LOCKDOWN("Lockdown", "Lockdown", "Blocks all apps except those marked Allow in Lockdown")
+}
+
+enum class GlobalRulePrecedence(val label: String, val shortLabel: String, val description: String) {
+    RESPECT_APP_RULES(
+        "Respect App Rules",
+        "Respect Rules",
+        "Global mode filters the network/Lockdown, AND each app's own Wi-Fi/SIM/FG/BG/Push/Ads rules still apply inside it"
+    ),
+    GLOBAL_OVERRIDE(
+        "Global Override",
+        "Override",
+        "Active global network mode or Lockdown strictly overrides individual app toggles"
+    ),
+    PER_APP_CHOICE(
+        "Per-App Choice",
+        "Per-App",
+        "Each app chooses whether to obey global modes via its own 'Follow Global Mode' switch"
+    )
+}
+

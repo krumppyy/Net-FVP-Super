@@ -20,7 +20,7 @@ import com.example.data.model.BlocklistCategory
         AppPermissionPolicyEntity::class,
         DiscoveredTrackerEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class NetFvpDatabase : RoomDatabase() {
@@ -198,6 +198,12 @@ abstract class NetFvpDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE app_rules ADD COLUMN followGlobalMode INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): NetFvpDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -205,7 +211,7 @@ abstract class NetFvpDatabase : RoomDatabase() {
                     NetFvpDatabase::class.java,
                     "net_fvp_super.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

@@ -1,0 +1,408 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.model.ActiveNetworkState
+import com.example.data.model.FirewallPreferences
+import com.example.data.model.GlobalRulePrecedence
+import com.example.data.model.NetworkOnlyMode
+import com.example.ui.theme.LocalTacticalColors
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SimpleHomeScreen(
+    isVpnRunning: Boolean,
+    prefs: FirewallPreferences,
+    activeNetwork: ActiveNetworkState,
+    rootModeBadgeLabel: String,
+    blockedAppsCount: Int,
+    pushBlockedCount: Int,
+    adsAndTrackersBlockedCount: Int,
+    lockdownAllowedCount: Int,
+    onToggleFirewall: () -> Unit,
+    onSelectNetworkMode: (NetworkOnlyMode) -> Unit,
+    onSelectRulePrecedence: (GlobalRulePrecedence) -> Unit,
+    onTogglePushBlocker: (Boolean) -> Unit,
+    onToggleAdBlocker: (Boolean) -> Unit,
+    onOpenLockdownRules: () -> Unit,
+    onOpenProTools: () -> Unit
+) {
+    val tactical = LocalTacticalColors.current
+    val activeMode = prefs.effectiveNetworkOnlyMode()
+    val statusColor = if (isVpnRunning) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("simple_home_screen"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Primary Firewall Power Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isVpnRunning) tactical.safe.copy(alpha = 0.5f) else tactical.cardBorder
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = statusColor.copy(alpha = 0.14f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = if (isVpnRunning) "Firewall active" else "Firewall paused",
+                                    tint = statusColor,
+                                    modifier = Modifier.padding(12.dp).size(26.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = if (isVpnRunning) "Firewall is ON" else "Firewall is OFF",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "$rootModeBadgeLabel · ${activeNetwork.badgeLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = onToggleFirewall,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isVpnRunning) tactical.threat else tactical.safe,
+                            contentColor = MaterialTheme.colorScheme.background
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("home_firewall_power_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PowerSettingsNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isVpnRunning) "Turn Firewall OFF" else "Turn Firewall ON",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Network Mode Selector (All, Wi-Fi Only, SIM 1, SIM 2, Mobile, Other, Lockdown)
+        item {
+            SimpleCard(title = "Network Mode", icon = Icons.Filled.Wifi) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    NetworkOnlyMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = activeMode == mode,
+                            onClick = { onSelectNetworkMode(mode) },
+                            label = {
+                                Text(
+                                    text = mode.shortLabel,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_network_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = activeMode.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (activeMode == NetworkOnlyMode.LOCKDOWN) {
+                    OutlinedButton(
+                        onClick = onOpenLockdownRules,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("home_manage_lockdown_button")
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Manage Lockdown Apps ($lockdownAllowedCount allowed)")
+                    }
+                }
+            }
+        }
+
+        // 3. How Global Mode Applies to Apps (All 3 Precedence Modes)
+        item {
+            SimpleCard(title = "How Network Mode Applies to Apps", icon = Icons.Filled.Lock) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    GlobalRulePrecedence.entries.forEach { mode ->
+                        FilterChip(
+                            selected = prefs.globalRulePrecedence == mode,
+                            onClick = { onSelectRulePrecedence(mode) },
+                            label = {
+                                Text(
+                                    text = mode.shortLabel,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_precedence_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = prefs.globalRulePrecedence.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 4. Quick Essentials (Push Blocker & AdBlocker)
+        item {
+            SimpleCard(title = "Quick Protection", icon = Icons.Filled.NotificationsOff) {
+                SimpleToggleRow(
+                    title = "Push Messaging Blocker",
+                    subtitle = "Stops push pings, MQTT ports & in-app prompts",
+                    checked = prefs.blockPushGlobal,
+                    testTag = "home_push_blocker_switch",
+                    onCheckedChange = onTogglePushBlocker
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                SimpleToggleRow(
+                    title = "Ad & Tracker Blocker",
+                    subtitle = "Blocks known ads and tracking domains",
+                    checked = prefs.adBlockerGlobalEnabled,
+                    testTag = "home_ad_blocker_switch",
+                    onCheckedChange = onToggleAdBlocker
+                )
+            }
+        }
+
+        // 5. Quiet Activity Counters
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                QuietStatCard(
+                    label = "Apps Blocked",
+                    value = blockedAppsCount.toString(),
+                    modifier = Modifier.weight(1f),
+                    testTag = "home_stat_apps_blocked"
+                )
+                QuietStatCard(
+                    label = "Push Blocked",
+                    value = pushBlockedCount.toString(),
+                    modifier = Modifier.weight(1f),
+                    testTag = "home_stat_push_blocked"
+                )
+                QuietStatCard(
+                    label = "Ads/Trackers",
+                    value = adsAndTrackersBlockedCount.toString(),
+                    modifier = Modifier.weight(1f),
+                    testTag = "home_stat_ads_blocked"
+                )
+            }
+        }
+
+        // 6. Pro Tools entry button — strictly hidden when Pro Mode is OFF!
+        if (!prefs.isSimpleUiMode) {
+            item {
+                OutlinedButton(
+                    onClick = onOpenProTools,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("home_open_pro_tools_button")
+                ) {
+                    Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open Pro Tools (Isolation, Cleaner, AV, Vault, Audit)")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SimpleCard(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    content: @Composable () -> Unit
+) {
+    val tactical = LocalTacticalColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tactical.cardBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun SimpleToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
+@Composable
+private fun QuietStatCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    testTag: String
+) {
+    val tactical = LocalTacticalColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, tactical.cardBorder),
+        modifier = modifier.testTag(testTag)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

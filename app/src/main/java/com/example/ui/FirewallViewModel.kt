@@ -619,10 +619,67 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     fun toggleLockdownMode() {
         viewModelScope.launch {
             val next = !preferences.value.isLockdownMode
-            prefsRepo.update { it.copy(isLockdownMode = next) }
+            val nextMode = if (next) com.example.data.model.NetworkOnlyMode.LOCKDOWN else com.example.data.model.NetworkOnlyMode.ALL_NETWORKS
+            prefsRepo.update { it.copy(isLockdownMode = next, networkOnlyMode = nextMode) }
             FirewallRuntimeHub.reloadVpnRules(app)
-            emitMessage(if (next) "LOCKDOWN ALL ENGAGED (Zero-Compromise)" else "Lockdown Mode disengaged")
+            emitMessage(if (next) "Lockdown Mode ON — only allowed apps can connect (with their rules)" else "Lockdown Mode OFF")
         }
+    }
+
+    fun setNetworkOnlyMode(mode: com.example.data.model.NetworkOnlyMode) {
+        viewModelScope.launch {
+            prefsRepo.update {
+                it.copy(
+                    networkOnlyMode = mode,
+                    isLockdownMode = (mode == com.example.data.model.NetworkOnlyMode.LOCKDOWN)
+                )
+            }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Network Mode: ${mode.label}")
+        }
+    }
+
+    fun setGlobalRulePrecedence(precedence: com.example.data.model.GlobalRulePrecedence) {
+        viewModelScope.launch {
+            prefsRepo.update { it.copy(globalRulePrecedence = precedence) }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Rule behavior: ${precedence.label}")
+        }
+    }
+
+    fun setFollowGlobalMode(packageName: String, follow: Boolean) {
+        viewModelScope.launch {
+            repository.setFollowGlobalMode(packageName, follow)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (follow) "App now follows global network mode" else "App uses its own rules instead of global mode")
+        }
+    }
+
+    fun togglePushAllForApp(packageName: String, blocked: Boolean) {
+        viewModelScope.launch {
+            repository.setPushAllForApp(packageName, blocked)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (blocked) "Push messaging blocked for app" else "Push messaging allowed for app")
+        }
+    }
+
+    fun toggleGlobalPushBlocker(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.update {
+                it.copy(
+                    blockPushGlobal = enabled,
+                    blockPushMqttPorts = enabled,
+                    blockOverlaySignalingGlobal = enabled
+                )
+            }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(if (enabled) "Push Messaging & In-App Prompts BLOCKED" else "Push Messaging Blocker turned OFF")
+        }
+    }
+
+    fun setProModeEnabled(enabled: Boolean) {
+        updatePreferences { it.copy(isSimpleUiMode = !enabled) }
+        emitMessage(if (enabled) "Pro Mode ON — Pro Tools unlocked" else "Simple Mode ON — extra tools hidden")
     }
 
     fun updatePreferences(transform: (FirewallPreferences) -> FirewallPreferences) {

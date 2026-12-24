@@ -58,17 +58,24 @@ class RuleEvaluator {
         val isStreamHoldActive = (rule.streamHoldEnabled || rule.streamMediaOnlyMode || (prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe)) &&
             prefs.streamHoldPreserveMediaOnKillSwitch
 
-        // 1. Lockdown Kill-Switch (Stream-Hold apps survive Kill-Switch toggling automatically!)
-        if (prefs.isLockdownMode && !isStreamHoldActive) {
-            if (!rule.bypassLockdown) {
-                return true to "Lockdown Kill-Switch active"
+        val mode = prefs.effectiveNetworkOnlyMode()
+        val enforceGlobalMode = when (prefs.globalRulePrecedence) {
+            com.example.data.model.GlobalRulePrecedence.RESPECT_APP_RULES -> true
+            com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE -> true
+            com.example.data.model.GlobalRulePrecedence.PER_APP_CHOICE -> rule.followGlobalMode
+        }
+
+        // 1. Explicit Global Network-Only / Lockdown Mode (supports all 3 precedence modes!)
+        if (enforceGlobalMode && mode != com.example.data.model.NetworkOnlyMode.ALL_NETWORKS && !isStreamHoldActive) {
+            val modeBlockReason = evaluateNetworkOnlyModeBlock(mode, rule, net, execState)
+            if (modeBlockReason != null) {
+                return true to modeBlockReason
             }
-            if (execState == AppExecutionState.FOREGROUND && !rule.lockdownAllowForeground) {
-                return true to "Lockdown: Foreground blocked"
+            if (prefs.globalRulePrecedence == com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE) {
+                // Global Override strictly allows/blocks based on active mode alone
+                return false to "Allowed by ${mode.shortLabel} (Global Override)"
             }
-            if (execState != AppExecutionState.FOREGROUND && !rule.lockdownAllowBackground) {
-                return true to "Lockdown: Background sealed (Zero-Compromise)"
-            }
+            // RESPECT_APP_RULES / PER_APP_CHOICE: fall through so app's own applied rules are enforced too!
         }
 
         // 1a. Persistent App Isolation Box Hardening (enforced across SINKHOLE_FAST & HYBRID_TUN!)
@@ -82,28 +89,36 @@ class RuleEvaluator {
                 return true to "Isolation Box: Air-Gap Offline active"
             }
             if (prefs.isolationBlockBgAndLan && execState != AppExecutionState.FOREGROUND) {
-                return true to "Isolation Box: Background sealed while switched"
+                return true to "Isolation Box: Background blocked"
             }
         }
 
         // 2. NetGuard-style "Apply rules and conditions" master toggle
-        if (!rule.applyRules && !prefs.isLockdownMode && !isActivelyIsolated) {
-            return false to "Apply Rules OFF (bypassing firewall)"
+        if (!rule.applyRules && mode != com.example.data.model.NetworkOnlyMode.LOCKDOWN && !isActivelyIsolated) {
+            return false to "Rules OFF (bypassing firewall)"
         }
 
-        // 2b. Global Multi-SIM / Mobile Network Locks & 2G Stingray Downgrade Guard
-        if (net.transport == ActiveTransport.CELLULAR) {
-            if (prefs.lockAllMobileData) {
-                return true to "All Mobile (SIM) Networks Locked"
+        // 2b. Global Network Locks (Wi-Fi / Other / Multi-SIM / 2G Stingray Guard)
+        if (enforceGlobalMode) {
+            if (net.transport == ActiveTransport.WIFI && prefs.lockWifiGlobal) {
+                return true to "Wi-Fi Locked Globally"
             }
-            if (net.simSlot == SimSlot.SIM_1 && prefs.lockSim1Global) {
-                return true to "SIM 1 Network Locked Globally"
+            if ((net.transport == ActiveTransport.ETHERNET || net.transport == ActiveTransport.OTHER) && prefs.lockOtherNetworkGlobal) {
+                return true to "Other / Ethernet Locked Globally"
             }
-            if (net.simSlot == SimSlot.SIM_2 && prefs.lockSim2Global) {
-                return true to "SIM 2 / eSIM Locked Globally"
-            }
-            if (net.cellularGen == CellularGen.GEN_2G && prefs.block2gDowngradeGlobal) {
-                return true to "2G Downgrade / Stingray Guard active"
+            if (net.transport == ActiveTransport.CELLULAR) {
+                if (prefs.lockAllMobileData) {
+                    return true to "All Mobile (SIM) Networks Locked"
+                }
+                if (net.simSlot == SimSlot.SIM_1 && prefs.lockSim1Global) {
+                    return true to "SIM 1 Network Locked Globally"
+                }
+                if (net.simSlot == SimSlot.SIM_2 && prefs.lockSim2Global) {
+                    return true to "SIM 2 / eSIM Locked Globally"
+                }
+                if (net.cellularGen == CellularGen.GEN_2G && prefs.block2gDowngradeGlobal) {
+                    return true to "2G Downgrade / Stingray Guard active"
+                }
             }
         }
 
@@ -223,7 +238,7 @@ class RuleEvaluator {
             rule?.streamBlockServerCutSignals == true || rule?.streamDisablePinLockTrigger == true ||
             rule?.antiKickEnabled == true || rule?.antiBlockEnabled == true) &&
             prefs.streamHoldPreserveMediaOnKillSwitch
-        val isEssentialOnlyInLockdown = prefs.isLockdownMode &&
+        val isEssentialOnlyInLockdown = prefs.effectiveNetworkOnlyMode() == com.example.data.model.NetworkOnlyMode.LOCKDOWN &&
             rule?.bypassLockdown == true &&
             rule.lockdownEssentialOnly
 
@@ -434,37 +449,23 @@ class RuleEvaluator {
             )
         }
 
-        // 1. Zero-Compromise Lockdown Kill-Switch
-        // Stream-Hold / Media-Only apps stay alive on their stream media/core plane even if Kill-Switch is toggled ON/OFF.
-        // Essential-Only Lockdown apps stay usable with only necessary connections (ads/trackers/LAN/IP/loc stripped below).
-        if (prefs.isLockdownMode) {
-            if (!isStreamHoldActive && rule?.bypassLockdown != true) {
-                return EvaluationResult(
-                    decision = PacketDecision.LOCKDOWN_BLOCKED,
-                    reason = "Lockdown Kill-Switch active",
-                    executionState = execState
-                )
-            }
-            if (!isStreamHoldActive && execState == AppExecutionState.FOREGROUND && rule?.lockdownAllowForeground == false) {
-                return EvaluationResult(
-                    decision = PacketDecision.LOCKDOWN_BLOCKED,
-                    reason = "Lockdown: Foreground blocked for app",
-                    executionState = execState
-                )
-            }
-            if (!isStreamHoldActive && execState != AppExecutionState.FOREGROUND && rule?.lockdownAllowBackground == false) {
-                return EvaluationResult(
-                    decision = PacketDecision.LOCKDOWN_BLOCKED,
-                    reason = "Lockdown: Background sealed (Zero-Compromise)",
-                    executionState = execState
-                )
-            }
+        val activeMode = prefs.effectiveNetworkOnlyMode()
+        val enforceGlobalMode = when (prefs.globalRulePrecedence) {
+            com.example.data.model.GlobalRulePrecedence.RESPECT_APP_RULES -> true
+            com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE -> true
+            com.example.data.model.GlobalRulePrecedence.PER_APP_CHOICE -> rule?.followGlobalMode ?: true
         }
 
         // 1-push. Per-App & Global Push Messaging / In-App Prompt / Overlay-Trigger Blocker (FG / BG / In-App)
-        // Runs BEFORE stream media pass-through so side-channel push/overlay prompts stay blocked even during Stream Hold!
+        // Runs FIRST before Lockdown override or Stream Hold so push blocking ALWAYS fires!
         val checkDomainForPush = inspectedDomain.ifBlank { reversePtrHost }
+        // Only fall back to cached push server IP when no clear non-push hostname/SNI is present
+        // (avoids false positives on shared CDN / Anycast IPs serving both media and push endpoints).
+        val isKnownPushIpHit = checkDomainForPush.isBlank() &&
+            packet.destIp.isNotBlank() &&
+            isKnownPushServerIp(packet.destIp)
         val isPushEndpoint = isPushControlHost(checkDomainForPush) ||
+            isKnownPushIpHit ||
             (prefs.blockPushMqttPorts && packet.destPort in PUSH_SIGNALING_PORTS)
         val isInAppOverlayEndpoint = isInAppPromptHost(checkDomainForPush)
         val pushBlockedForState = prefs.blockPushGlobal ||
@@ -476,6 +477,62 @@ class RuleEvaluator {
             rule?.blockOverlayTriggers == true ||
             rule?.streamBlockOverlayEnabled == true ||
             isStreamMediaOnly
+
+        if (isPushEndpoint && pushBlockedForState) {
+            if (checkDomainForPush.isNotBlank() && isPushControlHost(checkDomainForPush) && packet.destIp.isNotBlank()) {
+                recordPushServerIp(packet.destIp)
+            }
+            return EvaluationResult(
+                decision = PacketDecision.PUSH_BLOCKED,
+                reason = "Blocked Push (${execState.shortLabel}): ${checkDomainForPush.ifBlank { "${packet.destIp}:${packet.destPort}" }}",
+                executionState = execState,
+                threatCategory = "PUSH_BLOCKED"
+            )
+        }
+        if (isInAppOverlayEndpoint && inAppBlocked) {
+            return EvaluationResult(
+                decision = PacketDecision.PUSH_BLOCKED,
+                reason = "Blocked In-App Prompt: $checkDomainForPush",
+                executionState = execState,
+                threatCategory = "IN_APP_OVERLAY_BLOCKED"
+            )
+        }
+
+        // 1. Explicit Global Network-Only / Lockdown Mode (Respect App Rules / Global Override / Per-App Choice)
+        if (enforceGlobalMode && activeMode != com.example.data.model.NetworkOnlyMode.ALL_NETWORKS && !isStreamHoldActive) {
+            val modeBlockReason = if (rule != null) {
+                evaluateNetworkOnlyModeBlock(activeMode, rule, net, execState)
+            } else {
+                when (activeMode) {
+                    com.example.data.model.NetworkOnlyMode.LOCKDOWN -> "Blocked: Lockdown active"
+                    com.example.data.model.NetworkOnlyMode.WIFI_ONLY ->
+                        if (net.transport != ActiveTransport.WIFI && net.transport != ActiveTransport.NONE) "Blocked: Wi-Fi Only mode" else null
+                    com.example.data.model.NetworkOnlyMode.SIM1_ONLY ->
+                        if (!(net.transport == ActiveTransport.CELLULAR && net.simSlot == SimSlot.SIM_1) && net.transport != ActiveTransport.NONE) "Blocked: SIM 1 Only mode" else null
+                    com.example.data.model.NetworkOnlyMode.SIM2_ONLY ->
+                        if (!(net.transport == ActiveTransport.CELLULAR && net.simSlot == SimSlot.SIM_2) && net.transport != ActiveTransport.NONE) "Blocked: SIM 2 Only mode" else null
+                    com.example.data.model.NetworkOnlyMode.MOBILE_ONLY ->
+                        if (net.transport != ActiveTransport.CELLULAR && net.transport != ActiveTransport.NONE) "Blocked: Mobile Only mode" else null
+                    com.example.data.model.NetworkOnlyMode.OTHER_ONLY ->
+                        if (net.transport != ActiveTransport.ETHERNET && net.transport != ActiveTransport.OTHER && net.transport != ActiveTransport.NONE) "Blocked: Other Only mode" else null
+                    com.example.data.model.NetworkOnlyMode.ALL_NETWORKS -> null
+                }
+            }
+            if (modeBlockReason != null) {
+                return EvaluationResult(
+                    decision = PacketDecision.LOCKDOWN_BLOCKED,
+                    reason = modeBlockReason,
+                    executionState = execState
+                )
+            }
+            if (prefs.globalRulePrecedence == com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE) {
+                return EvaluationResult(
+                    decision = PacketDecision.ALLOWED,
+                    reason = "Allowed by ${activeMode.shortLabel} (Global Override)",
+                    executionState = execState
+                )
+            }
+        }
 
         // 1-stream-pin-cut. Separate per-app Anti-Block & Anti-Kick (plus legacy & Apex Zero-Trust side-channel rules)
         val apexEnforcesStreamSignals = prefs.autoIntelligentMode == com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM &&
@@ -511,23 +568,6 @@ class RuleEvaluator {
                 reason = "Log/diagnostic sharing blocked ($checkDomainForPush)",
                 executionState = execState,
                 threatCategory = "LOG_SHARE_BLOCKED"
-            )
-        }
-
-        if (isPushEndpoint && pushBlockedForState) {
-            return EvaluationResult(
-                decision = PacketDecision.PUSH_BLOCKED,
-                reason = "Push Messaging blocked (${execState.shortLabel}): ${checkDomainForPush.ifBlank { "port ${packet.destPort}" }}",
-                executionState = execState,
-                threatCategory = "PUSH_BLOCKED"
-            )
-        }
-        if (isInAppOverlayEndpoint && inAppBlocked) {
-            return EvaluationResult(
-                decision = PacketDecision.PUSH_BLOCKED,
-                reason = "In-app prompt / overlay trigger blocked: $checkDomainForPush",
-                executionState = execState,
-                threatCategory = "IN_APP_OVERLAY_BLOCKED"
             )
         }
 
@@ -644,7 +684,7 @@ class RuleEvaluator {
         }
 
         // 1b. NetGuard-style Apply Rules OFF -> bypass all firewall conditions (unless Lockdown or Isolation is active)
-        if (rule != null && !rule.applyRules && !prefs.isLockdownMode && !isActivelyIsolated) {
+        if (rule != null && !rule.applyRules && prefs.effectiveNetworkOnlyMode() != com.example.data.model.NetworkOnlyMode.LOCKDOWN && !isActivelyIsolated) {
             return EvaluationResult(
                 decision = PacketDecision.ALLOWED,
                 reason = "Apply Rules OFF (bypassing firewall)",
@@ -652,36 +692,52 @@ class RuleEvaluator {
             )
         }
 
-        // 1c. Global Multi-SIM / Mobile Network Locks & 2G Stingray Downgrade Guard
-        if (net.transport == ActiveTransport.CELLULAR) {
-            if (prefs.lockAllMobileData) {
+        // 1c. Global Network Locks (Wi-Fi / Other / Multi-SIM / 2G Stingray Downgrade Guard)
+        if (enforceGlobalMode) {
+            if (net.transport == ActiveTransport.WIFI && prefs.lockWifiGlobal) {
                 return EvaluationResult(
                     decision = PacketDecision.BLOCKED,
-                    reason = "All Mobile (SIM) Networks Locked Globally",
+                    reason = "Blocked: Wi-Fi Locked Globally",
                     executionState = execState
                 )
             }
-            if (net.simSlot == SimSlot.SIM_1 && prefs.lockSim1Global) {
+            if ((net.transport == ActiveTransport.ETHERNET || net.transport == ActiveTransport.OTHER) && prefs.lockOtherNetworkGlobal) {
                 return EvaluationResult(
                     decision = PacketDecision.BLOCKED,
-                    reason = "SIM 1 Network Locked Globally",
+                    reason = "Blocked: Other / Ethernet Locked Globally",
                     executionState = execState
                 )
             }
-            if (net.simSlot == SimSlot.SIM_2 && prefs.lockSim2Global) {
-                return EvaluationResult(
-                    decision = PacketDecision.BLOCKED,
-                    reason = "SIM 2 / eSIM Locked Globally",
-                    executionState = execState
-                )
-            }
-            if (net.cellularGen == CellularGen.GEN_2G && prefs.block2gDowngradeGlobal) {
-                return EvaluationResult(
-                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
-                    reason = "2G Downgrade / IMSI-Catcher Guard active",
-                    executionState = execState,
-                    threatCategory = "STINGRAY_2G"
-                )
+            if (net.transport == ActiveTransport.CELLULAR) {
+                if (prefs.lockAllMobileData) {
+                    return EvaluationResult(
+                        decision = PacketDecision.BLOCKED,
+                        reason = "Blocked: All Mobile (SIM) Locked",
+                        executionState = execState
+                    )
+                }
+                if (net.simSlot == SimSlot.SIM_1 && prefs.lockSim1Global) {
+                    return EvaluationResult(
+                        decision = PacketDecision.BLOCKED,
+                        reason = "Blocked: SIM 1 Locked Globally",
+                        executionState = execState
+                    )
+                }
+                if (net.simSlot == SimSlot.SIM_2 && prefs.lockSim2Global) {
+                    return EvaluationResult(
+                        decision = PacketDecision.BLOCKED,
+                        reason = "Blocked: SIM 2 / eSIM Locked Globally",
+                        executionState = execState
+                    )
+                }
+                if (net.cellularGen == CellularGen.GEN_2G && prefs.block2gDowngradeGlobal) {
+                    return EvaluationResult(
+                        decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                        reason = "2G Downgrade / IMSI-Catcher Guard active",
+                        executionState = execState,
+                        threatCategory = "STINGRAY_2G"
+                    )
+                }
             }
         }
 
@@ -1702,5 +1758,64 @@ class RuleEvaluator {
             if (d.isBlank()) return false
             return CLOUD_EXFIL_HINTS.any { d == it || d.endsWith(".$it") || d.contains(it) }
         }
+
+        // Bounded dynamic cache of resolved push/in-app server IPs so HYBRID_TUN routes & drops cached push sockets
+        private val knownPushIps: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
+
+        fun recordPushServerIp(ip: String) {
+            val clean = ip.trim()
+            if (clean.isBlank() || clean == "0.0.0.0" || clean == "::" || clean.startsWith("10.215.173.")) return
+            synchronized(knownPushIps) {
+                if (knownPushIps.size >= 256) {
+                    val iter = knownPushIps.iterator()
+                    if (iter.hasNext()) { iter.next(); iter.remove() }
+                }
+                knownPushIps.add(clean)
+            }
+        }
+
+        fun isKnownPushServerIp(ip: String): Boolean = ip.trim() in knownPushIps
+
+        fun getKnownPushIpsSnapshot(): Set<String> = synchronized(knownPushIps) { knownPushIps.toSet() }
+
+        internal fun clearKnownPushIpsForTesting() = synchronized(knownPushIps) { knownPushIps.clear() }
+
+        fun evaluateNetworkOnlyModeBlock(
+            mode: com.example.data.model.NetworkOnlyMode,
+            rule: AppRuleEntity,
+            net: ActiveNetworkState,
+            execState: AppExecutionState
+        ): String? = when (mode) {
+            com.example.data.model.NetworkOnlyMode.ALL_NETWORKS -> null
+            com.example.data.model.NetworkOnlyMode.WIFI_ONLY ->
+                if (net.transport != ActiveTransport.WIFI && net.transport != ActiveTransport.NONE) {
+                    "Blocked: Wi-Fi Only mode (${net.badgeLabel})"
+                } else null
+            com.example.data.model.NetworkOnlyMode.SIM1_ONLY ->
+                if (net.transport != ActiveTransport.NONE && !(net.transport == ActiveTransport.CELLULAR && net.simSlot == SimSlot.SIM_1)) {
+                    "Blocked: SIM 1 Only mode (${net.badgeLabel})"
+                } else null
+            com.example.data.model.NetworkOnlyMode.SIM2_ONLY ->
+                if (net.transport != ActiveTransport.NONE && !(net.transport == ActiveTransport.CELLULAR && net.simSlot == SimSlot.SIM_2)) {
+                    "Blocked: SIM 2 Only mode (${net.badgeLabel})"
+                } else null
+            com.example.data.model.NetworkOnlyMode.MOBILE_ONLY ->
+                if (net.transport != ActiveTransport.CELLULAR && net.transport != ActiveTransport.NONE) {
+                    "Blocked: Mobile Only mode (${net.badgeLabel})"
+                } else null
+            com.example.data.model.NetworkOnlyMode.OTHER_ONLY ->
+                if (net.transport != ActiveTransport.ETHERNET && net.transport != ActiveTransport.OTHER && net.transport != ActiveTransport.NONE) {
+                    "Blocked: Other / Ethernet Only mode (${net.badgeLabel})"
+                } else null
+            com.example.data.model.NetworkOnlyMode.LOCKDOWN -> when {
+                !rule.bypassLockdown -> "Blocked: Lockdown active (not allowed)"
+                execState == AppExecutionState.FOREGROUND && !rule.lockdownAllowForeground ->
+                    "Blocked: Lockdown (Foreground off)"
+                execState != AppExecutionState.FOREGROUND && !rule.lockdownAllowBackground ->
+                    "Blocked: Lockdown (Background off)"
+                else -> null
+            }
+        }
     }
 }
+

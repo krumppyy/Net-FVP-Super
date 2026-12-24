@@ -96,6 +96,8 @@ data class AppRuleEntity(
     // v14: Separate per-app side-channel Anti-Kick and Anti-Block mechanisms
     val antiKickEnabled: Boolean = false,
     val antiBlockEnabled: Boolean = false,
+    // v19: Controls whether this app obeys active global Network-Only / Lockdown modes in PER_APP_CHOICE precedence
+    val followGlobalMode: Boolean = true,
     val isCustomConfigured: Boolean = false,
     // Real TrafficStats counters
     val bytesRx: Long = 0L,

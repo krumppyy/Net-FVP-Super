@@ -3526,6 +3526,137 @@ class ExampleUnitTest {
         assertTrue(hardened.dohEnabled)
         assertFalse(hardened.isolationAirGapOffline)
     }
+
+    @Test
+    fun v19_networkOnlyModes_threePrecedences_and_pushIpBlocking() {
+        val evaluator = RuleEvaluator()
+        val pkg = "com.example.chat"
+        val defaultPrefs = FirewallPreferences()
+        assertTrue(defaultPrefs.isSimpleUiMode) // Pro Mode OFF by default
+
+        val baseRule = AppRuleEntity(
+            packageName = pkg,
+            uid = 12001,
+            appName = "Chat App",
+            isSystemApp = false,
+            allowWifi = true,
+            allowSim1 = true,
+            allowSim2 = false,
+            allowOtherNetwork = true,
+            allowForeground = true,
+            allowBackground = false,
+            bypassLockdown = true,
+            lockdownAllowForeground = true,
+            lockdownAllowBackground = false,
+            lockdownEssentialOnly = true,
+            blockPushBackground = true,
+            blockOverlayTriggers = true,
+            blockAutoUpdateEndpoints = true,
+            blockTelemetryFingerprinting = true,
+            followGlobalMode = true
+        )
+
+        val wifiFg = ActiveNetworkState(transport = ActiveTransport.WIFI, isScreenOn = true, foregroundPackage = pkg)
+        val sim1Fg = ActiveNetworkState(transport = ActiveTransport.CELLULAR, simSlot = SimSlot.SIM_1, isScreenOn = true, foregroundPackage = pkg)
+        val sim2Fg = ActiveNetworkState(transport = ActiveTransport.CELLULAR, simSlot = SimSlot.SIM_2, isScreenOn = true, foregroundPackage = pkg)
+        val ethFg = ActiveNetworkState(transport = ActiveTransport.ETHERNET, isScreenOn = true, foregroundPackage = pkg)
+        val wifiBg = wifiFg.copy(foregroundPackage = "com.other.home")
+
+        // 1. All 7 NetworkOnlyModes behave accurately
+        val wifiOnlyPrefs = FirewallPreferences(networkOnlyMode = com.example.data.model.NetworkOnlyMode.WIFI_ONLY)
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, wifiOnlyPrefs, wifiFg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, wifiOnlyPrefs, sim1Fg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, wifiOnlyPrefs, ethFg).first)
+
+        val sim1OnlyPrefs = FirewallPreferences(networkOnlyMode = com.example.data.model.NetworkOnlyMode.SIM1_ONLY)
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, sim1OnlyPrefs, sim1Fg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, sim1OnlyPrefs, wifiFg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, sim1OnlyPrefs, sim2Fg).first)
+
+        val sim2OnlyPrefs = FirewallPreferences(
+            networkOnlyMode = com.example.data.model.NetworkOnlyMode.SIM2_ONLY,
+            globalRulePrecedence = com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE
+        )
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, sim2OnlyPrefs, sim2Fg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, sim2OnlyPrefs, sim1Fg).first)
+
+        val mobileOnlyPrefs = FirewallPreferences(networkOnlyMode = com.example.data.model.NetworkOnlyMode.MOBILE_ONLY)
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, mobileOnlyPrefs, sim1Fg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, mobileOnlyPrefs, wifiFg).first)
+
+        val otherOnlyPrefs = FirewallPreferences(networkOnlyMode = com.example.data.model.NetworkOnlyMode.OTHER_ONLY)
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, otherOnlyPrefs, ethFg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, otherOnlyPrefs, wifiFg).first)
+
+        // 2. All 3 GlobalRulePrecedence modes
+        // RESPECT_APP_RULES: SIM 2 allowed by MOBILE_ONLY globally, still blocked by app's allowSim2=false
+        val respectPrefs = FirewallPreferences(
+            networkOnlyMode = com.example.data.model.NetworkOnlyMode.MOBILE_ONLY,
+            globalRulePrecedence = com.example.data.model.GlobalRulePrecedence.RESPECT_APP_RULES
+        )
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, respectPrefs, sim2Fg).first)
+
+        // GLOBAL_OVERRIDE: SIM 2 allowed because MOBILE_ONLY strictly overrides allowSim2=false
+        val overridePrefs = respectPrefs.copy(globalRulePrecedence = com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE)
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, overridePrefs, sim2Fg).first)
+
+        // PER_APP_CHOICE: App with followGlobalMode=false ignores WIFI_ONLY on SIM 1
+        val perAppPrefs = FirewallPreferences(
+            networkOnlyMode = com.example.data.model.NetworkOnlyMode.WIFI_ONLY,
+            globalRulePrecedence = com.example.data.model.GlobalRulePrecedence.PER_APP_CHOICE
+        )
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, perAppPrefs, sim1Fg).first)
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule.copy(followGlobalMode = false), perAppPrefs, sim1Fg).first)
+
+        // 3. Lockdown with applied rules (FG allowed, BG blocked, Overlay/Updates/Fingerprint still blocked)
+        val lockdownPrefs = FirewallPreferences(
+            networkOnlyMode = com.example.data.model.NetworkOnlyMode.LOCKDOWN,
+            isLockdownMode = true,
+            globalRulePrecedence = com.example.data.model.GlobalRulePrecedence.RESPECT_APP_RULES
+        )
+        assertFalse(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, lockdownPrefs, wifiFg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule, lockdownPrefs, wifiBg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule.copy(bypassLockdown = false), lockdownPrefs, wifiFg).first)
+        assertTrue(evaluator.evaluateAppBlockedForCurrentNetwork(baseRule.copy(allowWifi = false), lockdownPrefs, wifiFg).first)
+
+        val updatePkt = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "93.184.216.34",
+            sourcePort = 51000, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 30, totalLength = 70,
+            tlsSniDomain = "ota.updates.vendor.example"
+        )
+        val updateEval = evaluator.evaluatePacket(
+            uid = 12001, rule = baseRule, packet = updatePkt, prefs = lockdownPrefs,
+            net = wifiFg, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals(PacketDecision.AUTO_UPDATE_BLOCKED, updateEval.decision)
+
+        // 4. Push Blocker catches cached push server IP BEFORE Lockdown pass-through
+        try {
+            RuleEvaluator.clearKnownPushIpsForTesting()
+            RuleEvaluator.recordPushServerIp("142.250.71.188")
+            assertTrue(RuleEvaluator.isKnownPushServerIp("142.250.71.188"))
+            val pushIpPkt = ParsedPacket(
+                ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+                sourceIp = "10.215.173.1", destIp = "142.250.71.188",
+                sourcePort = 52000, destPort = 443,
+                headerLength = 20, payloadOffset = 40, payloadLength = 20, totalLength = 60
+            )
+            val pushEval = evaluator.evaluatePacket(
+                uid = 12001,
+                rule = baseRule.copy(blockPushForeground = true),
+                packet = pushIpPkt,
+                prefs = lockdownPrefs.copy(blockPushGlobal = true),
+                net = wifiFg,
+                endpoints = emptyList(),
+                dnsBlocklist = emptyList()
+            )
+            assertEquals(PacketDecision.PUSH_BLOCKED, pushEval.decision)
+        } finally {
+            RuleEvaluator.clearKnownPushIpsForTesting()
+        }
+    }
 }
 
 

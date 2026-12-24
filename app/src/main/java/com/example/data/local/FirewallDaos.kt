@@ -149,6 +149,12 @@ interface AppRuleDao {
     @Query("UPDATE app_rules SET blockPushForeground = :fg, blockPushBackground = :bg, blockPushInApp = :inApp, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun setPushControls(packageName: String, fg: Boolean, bg: Boolean, inApp: Boolean, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE app_rules SET followGlobalMode = :follow, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setFollowGlobalMode(packageName: String, follow: Boolean, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE app_rules SET blockPushForeground = :blocked, blockPushBackground = :blocked, blockPushInApp = :blocked, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
+    suspend fun setPushAllForApp(packageName: String, blocked: Boolean, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE app_rules SET blockOverlayTriggers = :enabled, isCustomConfigured = 1, lastUpdatedMs = :now WHERE packageName = :packageName")
     suspend fun setBlockOverlayTriggers(packageName: String, enabled: Boolean, now: Long = System.currentTimeMillis())
 
