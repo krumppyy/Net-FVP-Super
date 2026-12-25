@@ -92,6 +92,12 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!-- 24x7 StreamHold Shield Auto-Seal Watchdog JobService -->
+        <service
+            android:name=".vpn.StreamHoldWatchdogJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Quick Settings Tile for Instant Shield / Lockdown Toggle -->
         <service
             android:name=".vpn.NetFvpTileService"

@@ -38,6 +38,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
                             appCtx,
                             prefs.avCloudAutoUpdateDaily
                         )
+                        StreamHoldWatchdogJobService.scheduleOrCancel(
+                            appCtx,
+                            prefs.streamHoldShieldModeEnabled && prefs.streamHoldWatchdogEnabled
+                        )
                         com.example.widget.NetFvpCleanerWidgetProvider.refreshAllWidgetsSync(appCtx)
                     }.onFailure { android.util.Log.w("NetFVP", "Boot job scheduling failed", it) }
                     FirewallRuntimeHub.updateHumanOnlyVpnLock(prefs.humanOnlyVpnControl)

@@ -234,6 +234,7 @@ class RuleEvaluator {
         val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
         val isStreamMediaOnly = rule?.streamMediaOnlyMode == true
         val isStreamHoldActive = isStreamHoldActiveForRule(rule, prefs)
+        val isStreamHoldShieldActive = prefs.streamHoldShieldModeEnabled
         val isEssentialOnlyInLockdown = prefs.effectiveNetworkOnlyMode() == com.example.data.model.NetworkOnlyMode.LOCKDOWN &&
             rule?.bypassLockdown == true &&
             rule.lockdownEssentialOnly
@@ -465,10 +466,12 @@ class RuleEvaluator {
             (prefs.blockPushMqttPorts && packet.destPort in PUSH_SIGNALING_PORTS)
         val isInAppOverlayEndpoint = isInAppPromptHost(checkDomainForPush)
         val pushBlockedForState = prefs.blockPushGlobal ||
+            isStreamHoldShieldActive ||
             (execState == AppExecutionState.FOREGROUND && rule?.blockPushForeground == true) ||
             (execState != AppExecutionState.FOREGROUND && rule?.blockPushBackground == true) ||
             (isStreamMediaOnly && prefs.streamBlockPushAndTelemetry)
         val inAppBlocked = prefs.blockOverlaySignalingGlobal ||
+            (isStreamHoldShieldActive && prefs.streamHoldAntiPopupEnabled) ||
             rule?.blockPushInApp == true ||
             rule?.blockOverlayTriggers == true ||
             rule?.streamBlockOverlayEnabled == true ||
@@ -525,13 +528,14 @@ class RuleEvaluator {
             // keeping Isolation Box, SSRF/Exploit, DDoS, AdBlocker, and Tracker shields active.
         }
 
-        // 1-stream-pin-cut. Separate per-app Anti-Block & Anti-Kick (plus legacy & Apex Zero-Trust side-channel rules)
+        // 1-stream-pin-cut. Separate per-app Anti-Block & Anti-Kick (plus StreamHold Anti-API-Disconnect & Apex Zero-Trust)
         val apexEnforcesStreamSignals = prefs.autoIntelligentMode == com.example.data.model.AutoIntelligentMode.APEX_ZERO_TRUST_STREAM &&
             (isStreamSafe || isStreamHoldActive)
-        val antiBlockActive = rule?.antiBlockEnabled == true || rule?.streamDisablePinLockTrigger == true || apexEnforcesStreamSignals
-        val antiKickActive = rule?.antiKickEnabled == true || rule?.streamBlockServerCutSignals == true || apexEnforcesStreamSignals
+        val streamHoldAntiCut = isStreamHoldShieldActive && prefs.streamHoldAntiApiDisconnectEnabled
+        val antiBlockActive = rule?.antiBlockEnabled == true || rule?.streamDisablePinLockTrigger == true || apexEnforcesStreamSignals || streamHoldAntiCut
+        val antiKickActive = rule?.antiKickEnabled == true || rule?.streamBlockServerCutSignals == true || apexEnforcesStreamSignals || streamHoldAntiCut
         if (checkDomainForPush.isNotBlank()) {
-            if (antiBlockActive && (isStreamPinLockHost(checkDomainForPush) || (rule?.antiBlockEnabled == true && isInAppOverlayEndpoint))) {
+            if (antiBlockActive && (isStreamPinLockHost(checkDomainForPush) || ((rule?.antiBlockEnabled == true || streamHoldAntiCut) && isInAppOverlayEndpoint))) {
                 return EvaluationResult(
                     decision = PacketDecision.STREAM_CUT_BLOCKED,
                     reason = "Anti-Block blocked side-channel lock/overlay signal ($checkDomainForPush)",
@@ -542,9 +546,62 @@ class RuleEvaluator {
             if (antiKickActive && isStreamCutSignalHost(checkDomainForPush)) {
                 return EvaluationResult(
                     decision = PacketDecision.STREAM_CUT_BLOCKED,
-                    reason = "Anti-Kick blocked side-channel disconnect signal ($checkDomainForPush)",
+                    reason = "Anti-Kick / Anti-API-Disconnect blocked cut signal ($checkDomainForPush)",
                     executionState = execState,
                     threatCategory = "ANTI_KICK_BLOCKED"
+                )
+            }
+        }
+
+        // 1-streamhold-hardening. StreamHold Shield Mode nonstop defenses (mining, FTP, keylogger, fingerprint, popups, phishing)
+        if (isStreamHoldShieldActive && !isSelfApp) {
+            val hostToInspect = inspectedDomain.ifBlank { reversePtrHost }
+            if (prefs.streamHoldAntiMiningEnabled && isCryptoMiningHostOrPort(hostToInspect, packet.destPort)) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "StreamHold Anti-Mining blocked ${hostToInspect.ifBlank { "port ${packet.destPort}" }}",
+                    executionState = execState,
+                    threatCategory = "CRYPTO_MINING_BLOCKED"
+                )
+            }
+            if (prefs.streamHoldAntiFtpHackEnabled && isInsecureFtpHostOrPort(hostToInspect, packet.destPort)) {
+                return EvaluationResult(
+                    decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                    reason = "StreamHold Anti-FTP Hack blocked insecure transfer (${hostToInspect.ifBlank { "port ${packet.destPort}" }})",
+                    executionState = execState,
+                    threatCategory = "FTP_HACK_BLOCKED"
+                )
+            }
+            if (prefs.antiKeyloggerEnabled && hostToInspect.isNotBlank() && isKeyloggerOrSpywareHost(hostToInspect)) {
+                return EvaluationResult(
+                    decision = PacketDecision.KEYLOGGER_BLOCKED,
+                    reason = "StreamHold Anti-Keylogger blocked exfil channel ($hostToInspect)",
+                    executionState = execState,
+                    threatCategory = "KEYLOGGER_BLOCKED"
+                )
+            }
+            if (hostToInspect.isNotBlank() && isFingerprintingOrReplayHost(hostToInspect)) {
+                return EvaluationResult(
+                    decision = PacketDecision.FINGERPRINT_BLOCKED,
+                    reason = "StreamHold Anti-Fingerprint blocked tracker/replay SDK ($hostToInspect)",
+                    executionState = execState,
+                    threatCategory = "FINGERPRINT_BLOCKED"
+                )
+            }
+            if (prefs.streamHoldAntiPopupEnabled && hostToInspect.isNotBlank() && isPopupOrAdOverlayHost(hostToInspect)) {
+                return EvaluationResult(
+                    decision = PacketDecision.PUSH_BLOCKED,
+                    reason = "StreamHold Popup Blocker stopped overlay/interstitial ($hostToInspect)",
+                    executionState = execState,
+                    threatCategory = "POPUP_BLOCKED"
+                )
+            }
+            if (hostToInspect.isNotBlank() && isPhishingRiskHost(hostToInspect)) {
+                return EvaluationResult(
+                    decision = PacketDecision.SINKHOLED,
+                    reason = "StreamHold Anti-Phishing blocked suspicious domain ($hostToInspect)",
+                    executionState = execState,
+                    threatCategory = "HOMOGRAPH_PHISHING"
                 )
             }
         }
@@ -563,7 +620,7 @@ class RuleEvaluator {
         }
 
         // 1-stream. Separate Livestream Telemetry / Analytics / Ad / Optional Push trackers BEFORE media pass-through!
-        if (isStreamHoldActive && inspectedDomain.isNotBlank()) {
+        if ((isStreamHoldActive || isStreamHoldShieldActive) && inspectedDomain.isNotBlank()) {
             if (isLivestreamTelemetryHost(inspectedDomain)) {
                 return EvaluationResult(
                     decision = PacketDecision.BG_TRACKER_BLOCKED,
@@ -572,7 +629,7 @@ class RuleEvaluator {
                     threatCategory = "LIVESTREAM_TELEMETRY"
                 )
             }
-            if ((prefs.streamBlockPushAndTelemetry || isStreamMediaOnly) && isPushControlHost(inspectedDomain)) {
+            if ((prefs.streamBlockPushAndTelemetry || isStreamMediaOnly || prefs.streamHoldShieldModeEnabled) && isPushControlHost(inspectedDomain)) {
                 return EvaluationResult(
                     decision = PacketDecision.PUSH_BLOCKED,
                     reason = "Stream Hold: Blocked push/overlay telemetry ($inspectedDomain) to protect active room",
@@ -783,8 +840,8 @@ class RuleEvaluator {
         }
 
         // 3. DDoS Flood & Port-Scan Intrusion Shield (Livestream Anti-Cut / Stream-Hold uses high burst ceiling to prevent stream freezes!)
-        val streamBurstExempt = isStreamSafe || isStreamHoldActive
-        if (prefs.ddosProtectionEnabled || prefs.portScanDetectionEnabled) {
+        val streamBurstExempt = isStreamSafe || isStreamHoldActive || prefs.streamHoldShieldModeEnabled
+        if (prefs.ddosProtectionEnabled || prefs.portScanDetectionEnabled || isStreamHoldShieldActive || isStreamHoldActive) {
             val effectivePpsLimit = if (streamBurstExempt) {
                 maxOf(prefs.ddosPpsThreshold * 10, 3200)
             } else {
@@ -831,7 +888,7 @@ class RuleEvaluator {
         }
 
         // 3b. Cloud Metadata SSRF & Cleartext Exploit Payload Shield (IPv4/IPv6/PHP/.NET/LFI/JNDI)
-        if (prefs.exploitPayloadInspectionEnabled) {
+        if (prefs.exploitPayloadInspectionEnabled || isStreamHoldShieldActive) {
             if (PacketInspector.isCloudMetadataIp(packet.destIp) ||
                 inspectedDomain.lowercase() in CLOUD_METADATA_DOMAINS
             ) {
@@ -852,24 +909,37 @@ class RuleEvaluator {
             }
         }
 
-        // 4. Protocol Hardening Guards (Cleartext HTTP, DNS Bypass DoT/53, Dangerous Ports)
-        if ((prefs.blockPlaintextHttp || isEssentialOnlyInLockdown) &&
+        // 4. Protocol Hardening Guards (Cleartext HTTP, DNS Bypass DoT/53, Insecure / Dangerous Ports)
+        val streamHoldBlockInsecure = isStreamHoldShieldActive && prefs.streamHoldInsecurePortBlock
+        if ((prefs.blockPlaintextHttp || isEssentialOnlyInLockdown || streamHoldBlockInsecure) &&
             packet.protocolNumber == 6 &&
             packet.destPort == 80 &&
             !(net.isCaptivePortal && prefs.captivePortalBypass)
         ) {
             return EvaluationResult(
                 decision = if (isEssentialOnlyInLockdown) PacketDecision.ESSENTIAL_ONLY_BLOCKED else PacketDecision.PORT_HARDENING_BLOCKED,
-                reason = if (isEssentialOnlyInLockdown) "Lockdown Essential-Only: Cleartext HTTP blocked" else "Cleartext HTTP (port 80) blocked",
+                reason = when {
+                    streamHoldBlockInsecure -> "StreamHold Insecure Connection Block: Cleartext HTTP (port 80) blocked"
+                    isEssentialOnlyInLockdown -> "Lockdown Essential-Only: Cleartext HTTP blocked"
+                    else -> "Cleartext HTTP (port 80) blocked"
+                },
                 executionState = execState,
-                threatCategory = "PLAINTEXT_HTTP"
+                threatCategory = if (streamHoldBlockInsecure) "INSECURE_CONNECTION_BLOCKED" else "PLAINTEXT_HTTP"
             )
         }
-        if (prefs.blockDnsBypassPorts && packet.destPort == 853) {
+        if ((prefs.blockDnsBypassPorts || isStreamHoldShieldActive) && packet.destPort == 853) {
             return EvaluationResult(
                 decision = PacketDecision.PORT_HARDENING_BLOCKED,
                 reason = "External DoT (port 853) DNS bypass blocked",
                 executionState = execState
+            )
+        }
+        if (streamHoldBlockInsecure && !isSelfApp && packet.destPort in INSECURE_STREAMHOLD_PORTS) {
+            return EvaluationResult(
+                decision = PacketDecision.PORT_HARDENING_BLOCKED,
+                reason = "StreamHold blocked insecure port ${packet.destPort} (HTTPS/TLS required)",
+                executionState = execState,
+                threatCategory = "INSECURE_PORT_BLOCKED"
             )
         }
         if (prefs.blockDangerousPorts && packet.destPort in DANGEROUS_PORTS) {
@@ -1071,14 +1141,14 @@ class RuleEvaluator {
 
         // 7. Dedicated AdBlocker Engine (Global Auto-Block + Per-App Manual Override) & Tracker/DNS Sinkhole
         val appForcesBlockAds = rule?.blockAdsPerApp == true
-        val effectiveBlockPrefs = if (isEssentialOnlyInLockdown || appForcesBlockAds) {
+        val effectiveBlockPrefs = if (isEssentialOnlyInLockdown || appForcesBlockAds || isStreamHoldShieldActive) {
             prefs.copy(
                 adBlockerGlobalEnabled = true,
                 categoryAdsEnabled = true,
-                categoryTrackersEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryTrackersEnabled,
-                categoryTelemetryEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryTelemetryEnabled,
-                categoryMalwareEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryMalwareEnabled,
-                categoryCryptoEnabled = if (isEssentialOnlyInLockdown) true else prefs.categoryCryptoEnabled
+                categoryTrackersEnabled = if (isEssentialOnlyInLockdown || isStreamHoldShieldActive) true else prefs.categoryTrackersEnabled,
+                categoryTelemetryEnabled = if (isEssentialOnlyInLockdown || isStreamHoldShieldActive) true else prefs.categoryTelemetryEnabled,
+                categoryMalwareEnabled = if (isEssentialOnlyInLockdown || isStreamHoldShieldActive) true else prefs.categoryMalwareEnabled,
+                categoryCryptoEnabled = if (isEssentialOnlyInLockdown || isStreamHoldShieldActive) true else prefs.categoryCryptoEnabled
             )
         } else {
             prefs
@@ -1091,14 +1161,15 @@ class RuleEvaluator {
         )
         if (match != null && !match.isAllowException) {
             if (match.category == BlocklistCategory.ADS.name) {
-                val appAllowsAds = rule?.allowAdsOverride == true && !isEssentialOnlyInLockdown && !appForcesBlockAds
-                if ((prefs.adBlockerGlobalEnabled || isEssentialOnlyInLockdown || appForcesBlockAds) && !appAllowsAds) {
+                val appAllowsAds = rule?.allowAdsOverride == true && !isEssentialOnlyInLockdown && !appForcesBlockAds && !isStreamHoldShieldActive
+                if ((prefs.adBlockerGlobalEnabled || isEssentialOnlyInLockdown || appForcesBlockAds || isStreamHoldShieldActive) && !appAllowsAds) {
                     val forcedByEssentialOnly = !prefs.adBlockerGlobalEnabled && isEssentialOnlyInLockdown && !appForcesBlockAds
                     return EvaluationResult(
                         decision = if (forcedByEssentialOnly) PacketDecision.ESSENTIAL_ONLY_BLOCKED else PacketDecision.AD_BLOCKED,
                         reason = when {
                             forcedByEssentialOnly -> "Lockdown Essential-Only: Ad stripped (${domain.ifBlank { packet.destIp }})"
                             appForcesBlockAds && !prefs.adBlockerGlobalEnabled -> "Per-app AdBlocker blocked: ${domain.ifBlank { packet.destIp }}"
+                            isStreamHoldShieldActive && !prefs.adBlockerGlobalEnabled -> "StreamHold AdBlocker blocked: ${domain.ifBlank { packet.destIp }}"
                             else -> "AdBlocker blocked: ${domain.ifBlank { packet.destIp }}"
                         },
                         executionState = execState
@@ -1115,8 +1186,10 @@ class RuleEvaluator {
                         )
                     val baseBlockBg = prefs.blockBackgroundTrackersGlobal ||
                         coupledStrictBg ||
+                        isStreamHoldShieldActive ||
                         (rule?.blockBackgroundTrackers == true)
                     val baseBlockFg = prefs.blockForegroundTrackersGlobal ||
+                        isStreamHoldShieldActive ||
                         (rule?.blockForegroundTrackers == true)
                     val blockBg = baseBlockBg || isEssentialOnlyInLockdown
                     val blockFg = baseBlockFg || isEssentialOnlyInLockdown
@@ -1712,6 +1785,73 @@ class RuleEvaluator {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
             return FINGERPRINT_REPLAY_HINTS.any { d == it || d.endsWith(".$it") || d.contains(it) }
+        }
+
+        val INSECURE_FTP_PORTS = setOf(20, 21, 69)
+        val CRYPTO_MINING_PORTS = setOf(3333, 4444, 5555, 7777, 9999, 14444, 45560, 45700)
+        val INSECURE_STREAMHOLD_PORTS = setOf(
+            20, 21, 23, 25, 69, 110, 135, 137, 138, 139, 143, 389, 445,
+            512, 513, 514, 1433, 1521, 3306, 3389, 5432, 5900, 5985, 6379, 9200, 27017
+        )
+
+        private val CRYPTO_MINING_HINTS = listOf(
+            "coinhive", "cryptoloot", "coinimp", "webmine", "minero.cc", "xmrig",
+            "moneroocean", "supportxmr", "minexmr", "nanopool", "2miners", "nicehash",
+            "f2pool", "ethermine", "stratum.", "pool.hashvault", "crypto-loot", "jsecoin",
+            "authedmine", "mineralt"
+        )
+
+        fun isCryptoMiningHostOrPort(domain: String, destPort: Int): Boolean {
+            if (destPort in CRYPTO_MINING_PORTS) return true
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return CRYPTO_MINING_HINTS.any { d.contains(it) }
+        }
+
+        fun isInsecureFtpHostOrPort(domain: String, destPort: Int): Boolean {
+            if (destPort in INSECURE_FTP_PORTS) return true
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return d.startsWith("ftp.") || d.contains(".ftp.") || d.startsWith("tftp.")
+        }
+
+        private val POPUP_OVERLAY_HINTS = listOf(
+            "popads.net", "popcash.net", "propellerads", "adcash.com", "exoclick.com",
+            "taboola.com", "outbrain.com", "mgid.com", "pushcrew", "webpushs",
+            "popunder", "interstitial", "clickunder", "adsterra", "hilltopads", "monetag"
+        )
+
+        fun isPopupOrAdOverlayHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return POPUP_OVERLAY_HINTS.any { d == it || d.endsWith(".$it") || d.contains(it) } ||
+                isInAppPromptHost(d)
+        }
+
+        private val KEYLOGGER_SPYWARE_HINTS = listOf(
+            "keylog", "spyware", "mspy", "flexispy", "cocospy", "hoverwatch",
+            "stalkerware", "screenlog", "inputlog", "clipgrab", "spyzie", "kidguard",
+            "thetruthspy", "xnspy", "spyic"
+        )
+
+        fun isKeyloggerOrSpywareHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            return KEYLOGGER_SPYWARE_HINTS.any { d.contains(it) }
+        }
+
+        private val PHISHING_KEYWORD_HINTS = listOf(
+            "verify-account", "login-secure", "wallet-claim", "claim-airdrop", "free-nitro",
+            "signin-verify", "update-kyc", "account-suspend", "secure-bank-login", "otp-verify"
+        )
+
+        fun isPhishingRiskHost(domain: String): Boolean {
+            val d = domain.lowercase().trimEnd('.')
+            if (d.isBlank()) return false
+            if (d.startsWith("xn--") || d.contains(".xn--")) return true
+            if (PHISHING_KEYWORD_HINTS.any { d.contains(it) }) return true
+            return HIGH_ABUSE_PHISHING_TLDS.any { d.endsWith(it) } &&
+                (d.contains("login") || d.contains("verify") || d.contains("bank") || d.contains("pay") || d.contains("wallet"))
         }
 
         private val AUTO_UPDATE_HINTS = listOf(

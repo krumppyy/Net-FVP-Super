@@ -77,7 +77,9 @@ fun SimpleHomeScreen(
     onOpenProTools: () -> Unit,
     totalScanReport: TotalScanReport? = null,
     onOpenTotalScan: () -> Unit = {},
-    onResetHomePage: () -> Unit = {}
+    onResetHomePage: () -> Unit = {},
+    onToggleStreamHoldShield: (Boolean) -> Unit = {},
+    onOpenStreamHoldPanel: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val activeMode = prefs.effectiveNetworkOnlyMode()
@@ -185,6 +187,31 @@ fun SimpleHomeScreen(
                         if (totalScanReport == null) "Run Total Scan"
                         else "View Scan (${totalScanReport.score}/100 · ${totalScanReport.flaws.size} flaws)"
                     )
+                }
+            }
+        }
+
+        // 1c. StreamHold 24x7 Shield & Auto-Watchdog Card
+        item {
+            SimpleCard(title = "StreamHold 24x7 Shield", icon = Icons.Filled.Lock) {
+                SimpleToggleRow(
+                    title = if (prefs.streamHoldShieldModeEnabled) "StreamHold Shield ON (Watchdog Active)" else "StreamHold Shield Mode",
+                    subtitle = "Anti-cut, popups, ads, FG/BG trackers, mining, FTP, insecure ports, keylogger, phishing, DDoS & zero-log",
+                    checked = prefs.streamHoldShieldModeEnabled,
+                    testTag = "home_streamhold_switch",
+                    onCheckedChange = onToggleStreamHoldShield
+                )
+                OutlinedButton(
+                    onClick = onOpenStreamHoldPanel,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("home_open_streamhold_button")
+                ) {
+                    Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Open StreamHold Watchdog & VPN Profile")
                 }
             }
         }

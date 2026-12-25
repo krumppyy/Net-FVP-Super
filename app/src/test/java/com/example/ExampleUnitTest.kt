@@ -4123,4 +4123,180 @@ class ExampleUnitTest {
             )
         )
     }
+
+    @Test
+    fun v24_streamHoldShieldMode_allGuards_and_watchdogSealing() {
+        RuleEvaluator.clearKnownPushIpsForTesting()
+        val evaluator = RuleEvaluator()
+        val baseRule = AppRuleEntity(
+            packageName = "com.live.stream.test",
+            uid = 12345,
+            appName = "LiveStream",
+            isSystemApp = false,
+            isLivestreamSafe = true,
+            allowWifi = true,
+            allowForeground = true,
+            allowBackground = true
+        )
+        val fgWifi = ActiveNetworkState(
+            transport = ActiveTransport.WIFI,
+            isScreenOn = true,
+            foregroundPackage = baseRule.packageName
+        )
+        val streamPrefs = FirewallPreferences(
+            streamHoldShieldModeEnabled = true,
+            streamHoldAntiMiningEnabled = true,
+            streamHoldAntiFtpHackEnabled = true,
+            streamHoldAntiPopupEnabled = true,
+            streamHoldInsecurePortBlock = true,
+            streamHoldAntiApiDisconnectEnabled = true,
+            antiKeyloggerEnabled = true,
+            adBlockerGlobalEnabled = false,
+            blockForegroundTrackersGlobal = false,
+            blockBackgroundTrackersGlobal = false,
+            blockPlaintextHttp = false,
+            blockPushGlobal = false
+        )
+        val basePkt = ParsedPacket(
+            ipVersion = 4, protocolNumber = 6, protocolName = "TCP",
+            sourceIp = "10.215.173.1", destIp = "93.184.216.34",
+            sourcePort = 54123, destPort = 443,
+            headerLength = 20, payloadOffset = 40, payloadLength = 64, totalLength = 104
+        )
+
+        // 1. Anti-Mining (domain + stratum port 3333)
+        val mineRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(destPort = 3333, tlsSniDomain = "pool.supportxmr.com"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("CRYPTO_MINING_BLOCKED", mineRes.threatCategory)
+
+        // 2. Anti-FTP Hack (port 21 + ftp.* host)
+        val ftpRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(destPort = 21, tlsSniDomain = "ftp.legacy.example"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("FTP_HACK_BLOCKED", ftpRes.threatCategory)
+
+        // 3. Anti-Keylogger
+        val keylogRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(tlsSniDomain = "upload.keylog-server.net"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("KEYLOGGER_BLOCKED", keylogRes.threatCategory)
+
+        // 4. Anti-Fingerprint (global even when per-app flag is off)
+        val fpRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(tlsSniDomain = "api.fpjs.io"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("FINGERPRINT_BLOCKED", fpRes.threatCategory)
+
+        // 5. Popup & Overlay Blocker
+        val popupRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(tlsSniDomain = "cdn.popads.net"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("POPUP_BLOCKED", popupRes.threatCategory)
+
+        // 6. Anti-Phishing
+        val phishRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(tlsSniDomain = "secure-bank-login.example.com"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("HOMOGRAPH_PHISHING", phishRes.threatCategory)
+
+        // 7. Insecure Connection (HTTP 80) & Insecure Port (23 Telnet / 3306 MySQL / 6379 Redis)
+        val httpRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(destPort = 80),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("INSECURE_CONNECTION_BLOCKED", httpRes.threatCategory)
+
+        val portRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(destPort = 6379),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = emptyList()
+        )
+        assertEquals("INSECURE_PORT_BLOCKED", portRes.threatCategory)
+
+        // 8. Ads & FG/BG Trackers forced blocked even when global toggles drifted OFF
+        val adList = listOf(
+            DnsBlocklistEntity(domain = "ads.sample.test", category = BlocklistCategory.ADS.name, isEnabled = true),
+            DnsBlocklistEntity(domain = "track.sample.test", category = BlocklistCategory.TRACKERS.name, isEnabled = true)
+        )
+        val adRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(tlsSniDomain = "ads.sample.test"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.AD_BLOCKED, adRes.decision)
+
+        val fgTrackRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(tlsSniDomain = "track.sample.test"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.FG_TRACKER_BLOCKED, fgTrackRes.decision)
+
+        // 9. Legitimate HTTPS live media stays ALLOWED (anti-cut!)
+        val liveMediaRes = evaluator.evaluatePacket(
+            uid = baseRule.uid, rule = baseRule,
+            packet = basePkt.copy(destPort = 443, tlsSniDomain = "live-video.example-cdn.net"),
+            prefs = streamPrefs, net = fgWifi, endpoints = emptyList(), dnsBlocklist = adList
+        )
+        assertEquals(PacketDecision.ALLOWED, liveMediaRes.decision)
+
+        // 10. Watchdog auto-assigns most secure zero-log DoH VPN profile & seals drift WITHOUT touching human VPN slider
+        val drifted = FirewallPreferences(
+            isFirewallEnabled = false,
+            humanVpnTargetOn = false,
+            lastHumanVpnToggleMs = 12345L,
+            dohEnabled = false,
+            dohProvider = DohProvider.CLOUDFLARE,
+            allowPlaintextDnsFallback = true,
+            adBlockerGlobalEnabled = false,
+            blockForegroundTrackersGlobal = false,
+            blockBackgroundTrackersGlobal = false,
+            blockPushGlobal = false,
+            antiTapjackingEnabled = false,
+            antiKeyloggerEnabled = false,
+            vpnStrictZeroLogMode = false,
+            streamHoldShieldModeEnabled = false
+        )
+        val hardened = com.example.vpn.StreamHoldWatchdogEngine.applyHardenedStreamHoldProfile(drifted)
+        assertEquals(DohProvider.MULLVAD_ADBLOCK, hardened.dohProvider)
+        assertTrue(hardened.dohEnabled)
+        assertFalse(hardened.allowPlaintextDnsFallback)
+        assertTrue(hardened.vpnStrictZeroLogMode)
+        assertTrue(hardened.streamHoldShieldModeEnabled)
+        // Human-only slider MUST remain untouched!
+        assertFalse(hardened.isFirewallEnabled)
+        assertFalse(hardened.humanVpnTargetOn)
+        assertEquals(12345L, hardened.lastHumanVpnToggleMs)
+
+        // 11. Watchdog auditAndSeal detects drift, seals livestream app rules, detects network drop, and preserves slider
+        val sealRes = com.example.vpn.StreamHoldWatchdogEngine.auditAndSeal(
+            prefs = drifted,
+            appRules = listOf(baseRule),
+            isVpnRunning = false,
+            activeNetwork = ActiveNetworkState(transport = ActiveTransport.NONE),
+            nowMs = 50000L
+        )
+        assertTrue(sealRes.report.sealedCount > 0)
+        assertTrue(sealRes.report.networkDropped)
+        assertTrue(sealRes.updatedRules.first().streamHoldEnabled)
+        assertTrue(sealRes.updatedRules.first().antiKickEnabled)
+        assertTrue(sealRes.updatedRules.first().antiBlockEnabled)
+        assertFalse(sealRes.updatedPrefs.isFirewallEnabled)
+        assertFalse(sealRes.updatedPrefs.humanVpnTargetOn)
+        assertEquals(12345L, sealRes.updatedPrefs.lastHumanVpnToggleMs)
+    }
 }

@@ -528,7 +528,20 @@ data class FirewallPreferences(
     // v22: Human-only VPN ON/OFF slider lock (blocks boot/watchdog/auto-reconnect/software toggles)
     val humanOnlyVpnControl: Boolean = true,
     val humanVpnTargetOn: Boolean = false,
-    val lastHumanVpnToggleMs: Long = 0L
+    val lastHumanVpnToggleMs: Long = 0L,
+    // v24: StreamHold 24x7 Hardened Shield Mode & Auto Watchdog
+    val streamHoldShieldModeEnabled: Boolean = false,
+    val streamHoldWatchdogEnabled: Boolean = true,
+    val streamHoldSsdWriteGuardEnabled: Boolean = true,
+    val streamHoldInsecurePortBlock: Boolean = true,
+    val streamHoldAntiMiningEnabled: Boolean = true,
+    val streamHoldAntiFtpHackEnabled: Boolean = true,
+    val streamHoldAntiPopupEnabled: Boolean = true,
+    val streamHoldAntiApiDisconnectEnabled: Boolean = true,
+    val streamHoldAntiNetworkDropEnabled: Boolean = true,
+    val streamHoldAutoAssignSecureVpn: Boolean = true,
+    val streamHoldLastWatchdogScanMs: Long = 0L,
+    val streamHoldLastSealedCount: Int = 0
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||

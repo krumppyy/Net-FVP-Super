@@ -272,6 +272,9 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     private val _keyloggerRisks = MutableStateFlow<List<KeyloggerRiskApp>>(emptyList())
     val keyloggerRisks: StateFlow<List<KeyloggerRiskApp>> = _keyloggerRisks.asStateFlow()
 
+    private val _streamHoldReport = MutableStateFlow<com.example.vpn.StreamHoldWatchdogReport?>(null)
+    val streamHoldReport: StateFlow<com.example.vpn.StreamHoldWatchdogReport?> = _streamHoldReport.asStateFlow()
+
     private val _isQuickScanning = MutableStateFlow(false)
     val isQuickScanning: StateFlow<Boolean> = _isQuickScanning.asStateFlow()
 
@@ -763,6 +766,109 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
                 "Auto-Fixed ${result.fixedCount} flaw(s). VPN ON/OFF unchanged (human-only slider)."
             )
             runTotalScan()
+        }
+    }
+
+    fun toggleStreamHoldShieldMode(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled) {
+                val prefsNow = preferences.value
+                val rulesNow = appRules.value
+                val hardened = com.example.vpn.StreamHoldWatchdogEngine.applyHardenedStreamHoldProfile(prefsNow)
+                val result = withContext(Dispatchers.Default) {
+                    com.example.vpn.StreamHoldWatchdogEngine.auditAndSeal(
+                        prefs = hardened,
+                        appRules = rulesNow,
+                        isVpnRunning = isVpnRunning.value,
+                        activeNetwork = activeNetwork.value
+                    )
+                }
+                prefsRepo.update { current ->
+                    result.updatedPrefs.copy(
+                        isFirewallEnabled = current.isFirewallEnabled,
+                        humanVpnTargetOn = current.humanVpnTargetOn,
+                        lastHumanVpnToggleMs = current.lastHumanVpnToggleMs
+                    )
+                }
+                if (result.updatedRules != rulesNow) {
+                    repository.upsertRulesBatch(result.updatedRules)
+                }
+                com.example.vpn.StreamHoldWatchdogJobService.scheduleOrCancel(app, true)
+                _streamHoldReport.value = result.report
+                FirewallRuntimeHub.reloadVpnRules(app)
+                emitMessage(
+                    if (isVpnRunning.value) {
+                        "StreamHold 24x7 Shield ON · Secure VPN/DoH profile assigned"
+                    } else {
+                        "StreamHold 24x7 Shield armed · Slide VPN ON to enforce live"
+                    }
+                )
+            } else {
+                prefsRepo.update { current ->
+                    current.copy(streamHoldShieldModeEnabled = false)
+                }
+                com.example.vpn.StreamHoldWatchdogJobService.scheduleOrCancel(app, false)
+                FirewallRuntimeHub.reloadVpnRules(app)
+                emitMessage("StreamHold Shield Mode turned OFF")
+            }
+        }
+    }
+
+    fun runStreamHoldWatchdogScanAndSeal() {
+        viewModelScope.launch {
+            val prefsNow = preferences.value
+            val rulesNow = appRules.value
+            val result = withContext(Dispatchers.Default) {
+                com.example.vpn.StreamHoldWatchdogEngine.auditAndSeal(
+                    prefs = prefsNow,
+                    appRules = rulesNow,
+                    isVpnRunning = isVpnRunning.value,
+                    activeNetwork = activeNetwork.value
+                )
+            }
+            prefsRepo.update { current ->
+                result.updatedPrefs.copy(
+                    isFirewallEnabled = current.isFirewallEnabled,
+                    humanVpnTargetOn = current.humanVpnTargetOn,
+                    lastHumanVpnToggleMs = current.lastHumanVpnToggleMs
+                )
+            }
+            if (result.updatedRules != rulesNow) {
+                repository.upsertRulesBatch(result.updatedRules)
+            }
+            if (result.updatedPrefs.streamHoldShieldModeEnabled && result.updatedPrefs.streamHoldWatchdogEnabled) {
+                com.example.vpn.StreamHoldWatchdogJobService.scheduleOrCancel(app, true)
+            }
+            _streamHoldReport.value = result.report
+            if (result.report.sealedCount > 0) {
+                FirewallRuntimeHub.reloadVpnRules(app)
+            }
+            emitMessage(result.report.summary)
+        }
+    }
+
+    fun resetStreamHoldToDefaults() {
+        viewModelScope.launch {
+            prefsRepo.update { current ->
+                current.copy(
+                    streamHoldShieldModeEnabled = false,
+                    streamHoldWatchdogEnabled = true,
+                    streamHoldSsdWriteGuardEnabled = true,
+                    streamHoldInsecurePortBlock = true,
+                    streamHoldAntiMiningEnabled = true,
+                    streamHoldAntiFtpHackEnabled = true,
+                    streamHoldAntiPopupEnabled = true,
+                    streamHoldAntiApiDisconnectEnabled = true,
+                    streamHoldAntiNetworkDropEnabled = true,
+                    streamHoldAutoAssignSecureVpn = true,
+                    streamHoldLastWatchdogScanMs = 0L,
+                    streamHoldLastSealedCount = 0
+                )
+            }
+            com.example.vpn.StreamHoldWatchdogJobService.scheduleOrCancel(app, false)
+            _streamHoldReport.value = null
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("StreamHold settings reset to default (VPN power unchanged)")
         }
     }
 

@@ -115,6 +115,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import com.example.data.model.PacketDecision
 import com.example.data.model.ResetScope
+import com.example.ui.components.StreamHoldShieldSheet
 import com.example.ui.components.TotalScanSheet
 import com.example.ui.screens.SimpleAppsScreen
 import com.example.ui.screens.SimpleHomeScreen
@@ -231,12 +232,14 @@ fun NetFvpSuperAppRoot(
     val totalAuditReport by viewModel.totalAuditReport.collectAsStateWithLifecycle()
     val selfIntegrityReport by viewModel.selfIntegrityReport.collectAsStateWithLifecycle()
     val totalScanReport by viewModel.totalScanReport.collectAsStateWithLifecycle()
+    val streamHoldReport by viewModel.streamHoldReport.collectAsStateWithLifecycle()
     val isRunningTotalScan by viewModel.isRunningTotalScan.collectAsStateWithLifecycle()
     val lastBackupStatus by viewModel.lastBackupStatus.collectAsStateWithLifecycle()
     var showLockdownSheet by remember { mutableStateOf(false) }
     var showTutorialGuide by remember { mutableStateOf(false) }
     var showWebSandbox by remember { mutableStateOf(false) }
     var showTotalScanSheet by remember { mutableStateOf(false) }
+    var showStreamHoldSheet by remember { mutableStateOf(false) }
     var pendingDualKeyExportKeys by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingDualKeyImportUri by remember { mutableStateOf<Uri?>(null) }
     var toolsInitialSubTab by remember { mutableIntStateOf(TOOLS_SUBTAB_ISOLATION) }
@@ -419,9 +422,9 @@ fun NetFvpSuperAppRoot(
     }
 
     val shouldEnforceFlagSecure = prefs.screenPrivacyFlagSecure
-    LaunchedEffect(prefs.antiTapjackingEnabled, shouldEnforceFlagSecure) {
+    LaunchedEffect(prefs.antiTapjackingEnabled, prefs.streamHoldShieldModeEnabled, shouldEnforceFlagSecure) {
         activity?.applyWindowHardening(
-            antiTapjacking = prefs.antiTapjackingEnabled,
+            antiTapjacking = prefs.antiTapjackingEnabled || prefs.streamHoldShieldModeEnabled,
             flagSecure = shouldEnforceFlagSecure
         )
     }
@@ -784,7 +787,12 @@ fun NetFvpSuperAppRoot(
                                         onOpenProTools = { openToolsAt(TOOLS_SUBTAB_ISOLATION) },
                                         totalScanReport = totalScanReport,
                                         onOpenTotalScan = openTotalScan,
-                                        onResetHomePage = { viewModel.resetScopeToDefaults(ResetScope.PAGE_HOME) }
+                                        onResetHomePage = { viewModel.resetScopeToDefaults(ResetScope.PAGE_HOME) },
+                                        onToggleStreamHoldShield = { viewModel.toggleStreamHoldShieldMode(it) },
+                                        onOpenStreamHoldPanel = {
+                                            showStreamHoldSheet = true
+                                            viewModel.runStreamHoldWatchdogScanAndSeal()
+                                        }
                                     )
                                 } else {
                                 DashboardScreen(
@@ -1426,6 +1434,20 @@ fun NetFvpSuperAppRoot(
                     onAutoFixAll = { viewModel.autoFixAllTotalScanFlaws() },
                     onFixSingleFlaw = { viewModel.fixSingleTotalScanFlaw(it) },
                     onDismiss = { showTotalScanSheet = false }
+                )
+            }
+
+            if (showStreamHoldSheet) {
+                val vpnRunningNow by viewModel.isVpnRunning.collectAsStateWithLifecycle()
+                StreamHoldShieldSheet(
+                    prefs = prefs,
+                    isVpnRunning = vpnRunningNow,
+                    report = streamHoldReport,
+                    onToggleStreamHoldShield = { viewModel.toggleStreamHoldShieldMode(it) },
+                    onUpdatePrefs = { viewModel.updatePreferences(it) },
+                    onRunWatchdogScanAndSeal = { viewModel.runStreamHoldWatchdogScanAndSeal() },
+                    onResetStreamHold = { viewModel.resetStreamHoldToDefaults() },
+                    onDismiss = { showStreamHoldSheet = false }
                 )
             }
 

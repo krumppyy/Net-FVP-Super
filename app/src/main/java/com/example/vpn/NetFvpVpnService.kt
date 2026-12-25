@@ -935,8 +935,9 @@ class NetFvpVpnService : VpnService() {
                 continue
             }
 
+            val streamHoldSsdGuard = cachedPrefs.streamHoldShieldModeEnabled && cachedPrefs.streamHoldSsdWriteGuardEnabled
             ppsCounter.incrementAndGet()
-            if (cachedPrefs.engineMode == EngineMode.FULL_PCAP) {
+            if (cachedPrefs.engineMode == EngineMode.FULL_PCAP && !streamHoldSsdGuard) {
                 FirewallRuntimeHub.captureRawPacket(buffer, length)
             }
 
@@ -1016,8 +1017,9 @@ class NetFvpVpnService : VpnService() {
                 else -> "IP"
             }
 
-            // Queue non-blocking PTR lookup through bounded worker pool (disabled in Zero-Log mode)
+            // Queue non-blocking PTR lookup through bounded worker pool (disabled in Zero-Log / SSD Guard mode)
             if (!cachedPrefs.vpnStrictZeroLogMode &&
+                !streamHoldSsdGuard &&
                 !cachedPrefs.disableSystemPtrLookups &&
                 cachedPtrHost.isBlank() &&
                 !isLocalTunAddress(parsed.destIp) &&
@@ -1030,8 +1032,8 @@ class NetFvpVpnService : VpnService() {
                 }
             }
 
-            // Always-on Discovery Scanner queued through bounded worker pool
-            if (cachedPrefs.backgroundDiscoveryScanEnabled) {
+            // Always-on Discovery Scanner queued through bounded worker pool (skipped when SSD Write Guard is ON)
+            if (cachedPrefs.backgroundDiscoveryScanEnabled && !streamHoldSsdGuard) {
                 val hit = DiscoveryScannerEngine.classifyObservation(
                     packageName = pkgName,
                     appName = appName,
@@ -1047,8 +1049,9 @@ class NetFvpVpnService : VpnService() {
                 }
             }
 
-            // Strict Zero-Log VPN Mode OR global/per-app No-Log Policy stops persistent connection log disk writes
+            // Strict Zero-Log VPN Mode, StreamHold SSD Write Guard, OR global/per-app No-Log Policy stops persistent disk writes
             val suppressAppLog = cachedPrefs.vpnStrictZeroLogMode ||
+                streamHoldSsdGuard ||
                 cachedPrefs.noLogGlobalPolicy ||
                 rule?.noLogPolicy == true
             val isDeviceOnline = cachedNetState.transport != com.example.data.model.ActiveTransport.NONE
@@ -1136,14 +1139,19 @@ class NetFvpVpnService : VpnService() {
                                         "SMTP_BLOCKED" -> "SMTP Mail Relay Exfiltration Blocked"
                                         "REMOTE_P2P_BLOCKED" -> "Remote-Access / P2P Port Blocked"
                                         "CLOUD_EXFIL_BLOCKED" -> "Cloud-Drive / Bot Exfiltration Blocked"
+                                        "CRYPTO_MINING_BLOCKED" -> "StreamHold Blocked Crypto-Mining Pool"
+                                        "FTP_HACK_BLOCKED" -> "StreamHold Blocked Insecure FTP/TFTP"
+                                        "POPUP_BLOCKED" -> "StreamHold Blocked Popup / Overlay"
+                                        "INSECURE_PORT_BLOCKED" -> "StreamHold Blocked Insecure Port"
+                                        "INSECURE_CONNECTION_BLOCKED" -> "StreamHold Blocked Insecure Connection"
                                         else -> "Firewall Threat Mitigated"
                                     },
                                     description = "$appName -> ${displayDomain.ifBlank { "${parsed.destIp}:${parsed.destPort}" }} (${eval.reason})",
                                     sourceInfo = pkgName,
                                     category = eval.threatCategory,
                                     severity = when (eval.threatCategory) {
-                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING", "KEYLOGGER_BLOCKED", "OTHER_VPN_BLOCKED", "VPN_KILLSWITCH_BLOCKED", "CLOUD_EXFIL_BLOCKED", "REMOTE_P2P_BLOCKED" -> ThreatSeverity.CRITICAL.name
-                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK", "STREAM_PIN_LOCK_BLOCKED", "STREAM_SERVER_CUT_BLOCKED", "RAW_IP_BLOCKED", "BLUR_OVERLAY_BLOCKED", "CROSS_APP_BLOCKED", "WEBRTC_BLOCKED", "SMTP_BLOCKED" -> ThreatSeverity.HIGH.name
+                                        "DDOS_FLOOD", "MALWARE_DNS", "DNS_TUNNEL", "CLOUD_C2_EXFIL", "DANGEROUS_PORT", "HOMOGRAPH_PHISHING", "STINGRAY_2G", "METADATA_SSRF", "EXPLOIT_PAYLOAD", "DNS_REBINDING", "KEYLOGGER_BLOCKED", "OTHER_VPN_BLOCKED", "VPN_KILLSWITCH_BLOCKED", "CLOUD_EXFIL_BLOCKED", "REMOTE_P2P_BLOCKED", "CRYPTO_MINING_BLOCKED", "FTP_HACK_BLOCKED" -> ThreatSeverity.CRITICAL.name
+                                        "PORT_SCAN", "DOH_BYPASS", "STUN_WEBRTC_LEAK", "PLAINTEXT_HTTP", "ISOLATION_AIRGAP", "ISOLATION_LAN", "ISOLATION_PROTOCOL", "PAYMENT_CLEARTEXT", "PAYMENT_STUN", "IP_SHARING", "LOCATION_BLOCK", "STREAM_PIN_LOCK_BLOCKED", "STREAM_SERVER_CUT_BLOCKED", "RAW_IP_BLOCKED", "BLUR_OVERLAY_BLOCKED", "CROSS_APP_BLOCKED", "WEBRTC_BLOCKED", "SMTP_BLOCKED", "INSECURE_PORT_BLOCKED", "INSECURE_CONNECTION_BLOCKED", "POPUP_BLOCKED" -> ThreatSeverity.HIGH.name
                                         else -> ThreatSeverity.MEDIUM.name
                                     },
                                     actionTaken = eval.decision.label
@@ -1378,14 +1386,45 @@ class NetFvpVpnService : VpnService() {
     private fun startTelemetryLoop() {
         telemetryJob?.cancel()
         telemetryJob = serviceScope.launch(Dispatchers.Default) {
+            var tickCount = 0
             while (isActive) {
                 delay(1000L)
+                tickCount++
                 val pps = ppsCounter.getAndSet(0)
                 val blk = blockedInSecond.getAndSet(0)
                 FirewallRuntimeHub.flushTelemetrySnapshot()
                 FirewallRuntimeHub.updatePps(pps)
                 FirewallRuntimeHub.appendThroughputSample(blk)
                 updateStatusNotification()
+
+                // Continuous live StreamHold 24x7 Auto-Watchdog (every 15 seconds while VPN is running)
+                if (tickCount % 15 == 0 && cachedPrefs.streamHoldShieldModeEnabled && cachedPrefs.streamHoldWatchdogEnabled && !userRequestedStop && !FirewallRuntimeHub.isStopRequested()) {
+                    serviceScope.launch(Dispatchers.IO) {
+                        val prefsSnap = runCatching { repository.preferences.getSnapshot() }.getOrDefault(cachedPrefs)
+                        if (!prefsSnap.streamHoldShieldModeEnabled || !prefsSnap.streamHoldWatchdogEnabled) return@launch
+                        val rulesSnap = cachedRulesByPkg.values.toList()
+                        val seal = StreamHoldWatchdogEngine.auditAndSeal(
+                            prefs = prefsSnap,
+                            appRules = rulesSnap,
+                            isVpnRunning = FirewallRuntimeHub.isVpnRunning.value,
+                            activeNetwork = cachedNetState
+                        )
+                        if (seal.report.sealedCount > 0) {
+                            cachedPrefs = seal.updatedPrefs
+                            repository.preferences.update { current ->
+                                seal.updatedPrefs.copy(
+                                    isFirewallEnabled = current.isFirewallEnabled,
+                                    humanVpnTargetOn = current.humanVpnTargetOn,
+                                    lastHumanVpnToggleMs = current.lastHumanVpnToggleMs
+                                )
+                            }
+                            if (seal.updatedRules != rulesSnap) {
+                                repository.upsertRulesBatch(seal.updatedRules)
+                            }
+                            scheduleDebouncedTunnelReload()
+                        }
+                    }
+                }
             }
         }
     }

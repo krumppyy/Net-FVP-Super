@@ -187,6 +187,18 @@ class PreferencesRepository(private val context: Context) {
         val HUMAN_ONLY_VPN_CONTROL = booleanPreferencesKey("human_only_vpn_control")
         val HUMAN_VPN_TARGET_ON = booleanPreferencesKey("human_vpn_target_on")
         val LAST_HUMAN_VPN_TOGGLE_MS = longPreferencesKey("last_human_vpn_toggle_ms")
+        val STREAMHOLD_SHIELD_MODE = booleanPreferencesKey("streamhold_shield_mode")
+        val STREAMHOLD_WATCHDOG = booleanPreferencesKey("streamhold_watchdog")
+        val STREAMHOLD_SSD_WRITE_GUARD = booleanPreferencesKey("streamhold_ssd_write_guard")
+        val STREAMHOLD_INSECURE_PORT_BLOCK = booleanPreferencesKey("streamhold_insecure_port_block")
+        val STREAMHOLD_ANTI_MINING = booleanPreferencesKey("streamhold_anti_mining")
+        val STREAMHOLD_ANTI_FTP = booleanPreferencesKey("streamhold_anti_ftp")
+        val STREAMHOLD_ANTI_POPUP = booleanPreferencesKey("streamhold_anti_popup")
+        val STREAMHOLD_ANTI_API_DISCONNECT = booleanPreferencesKey("streamhold_anti_api_disconnect")
+        val STREAMHOLD_ANTI_NET_DROP = booleanPreferencesKey("streamhold_anti_net_drop")
+        val STREAMHOLD_AUTO_ASSIGN_VPN = booleanPreferencesKey("streamhold_auto_assign_vpn")
+        val STREAMHOLD_LAST_SCAN_MS = longPreferencesKey("streamhold_last_scan_ms")
+        val STREAMHOLD_LAST_SEALED_COUNT = intPreferencesKey("streamhold_last_sealed_count")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -344,7 +356,19 @@ class PreferencesRepository(private val context: Context) {
         savedUserSnapshotMs = prefs[Keys.SAVED_USER_SNAPSHOT_MS] ?: 0L,
         humanOnlyVpnControl = prefs[Keys.HUMAN_ONLY_VPN_CONTROL] ?: true,
         humanVpnTargetOn = prefs[Keys.HUMAN_VPN_TARGET_ON] ?: false,
-        lastHumanVpnToggleMs = prefs[Keys.LAST_HUMAN_VPN_TOGGLE_MS] ?: 0L
+        lastHumanVpnToggleMs = prefs[Keys.LAST_HUMAN_VPN_TOGGLE_MS] ?: 0L,
+        streamHoldShieldModeEnabled = prefs[Keys.STREAMHOLD_SHIELD_MODE] ?: false,
+        streamHoldWatchdogEnabled = prefs[Keys.STREAMHOLD_WATCHDOG] ?: true,
+        streamHoldSsdWriteGuardEnabled = prefs[Keys.STREAMHOLD_SSD_WRITE_GUARD] ?: true,
+        streamHoldInsecurePortBlock = prefs[Keys.STREAMHOLD_INSECURE_PORT_BLOCK] ?: true,
+        streamHoldAntiMiningEnabled = prefs[Keys.STREAMHOLD_ANTI_MINING] ?: true,
+        streamHoldAntiFtpHackEnabled = prefs[Keys.STREAMHOLD_ANTI_FTP] ?: true,
+        streamHoldAntiPopupEnabled = prefs[Keys.STREAMHOLD_ANTI_POPUP] ?: true,
+        streamHoldAntiApiDisconnectEnabled = prefs[Keys.STREAMHOLD_ANTI_API_DISCONNECT] ?: true,
+        streamHoldAntiNetworkDropEnabled = prefs[Keys.STREAMHOLD_ANTI_NET_DROP] ?: true,
+        streamHoldAutoAssignSecureVpn = prefs[Keys.STREAMHOLD_AUTO_ASSIGN_VPN] ?: true,
+        streamHoldLastWatchdogScanMs = prefs[Keys.STREAMHOLD_LAST_SCAN_MS] ?: 0L,
+        streamHoldLastSealedCount = prefs[Keys.STREAMHOLD_LAST_SEALED_COUNT] ?: 0
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -492,6 +516,18 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.HUMAN_ONLY_VPN_CONTROL] = updated.humanOnlyVpnControl
             prefs[Keys.HUMAN_VPN_TARGET_ON] = updated.humanVpnTargetOn
             prefs[Keys.LAST_HUMAN_VPN_TOGGLE_MS] = updated.lastHumanVpnToggleMs
+            prefs[Keys.STREAMHOLD_SHIELD_MODE] = updated.streamHoldShieldModeEnabled
+            prefs[Keys.STREAMHOLD_WATCHDOG] = updated.streamHoldWatchdogEnabled
+            prefs[Keys.STREAMHOLD_SSD_WRITE_GUARD] = updated.streamHoldSsdWriteGuardEnabled
+            prefs[Keys.STREAMHOLD_INSECURE_PORT_BLOCK] = updated.streamHoldInsecurePortBlock
+            prefs[Keys.STREAMHOLD_ANTI_MINING] = updated.streamHoldAntiMiningEnabled
+            prefs[Keys.STREAMHOLD_ANTI_FTP] = updated.streamHoldAntiFtpHackEnabled
+            prefs[Keys.STREAMHOLD_ANTI_POPUP] = updated.streamHoldAntiPopupEnabled
+            prefs[Keys.STREAMHOLD_ANTI_API_DISCONNECT] = updated.streamHoldAntiApiDisconnectEnabled
+            prefs[Keys.STREAMHOLD_ANTI_NET_DROP] = updated.streamHoldAntiNetworkDropEnabled
+            prefs[Keys.STREAMHOLD_AUTO_ASSIGN_VPN] = updated.streamHoldAutoAssignSecureVpn
+            prefs[Keys.STREAMHOLD_LAST_SCAN_MS] = updated.streamHoldLastWatchdogScanMs
+            prefs[Keys.STREAMHOLD_LAST_SEALED_COUNT] = updated.streamHoldLastSealedCount
         }
     }
 
