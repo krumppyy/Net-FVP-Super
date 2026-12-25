@@ -540,9 +540,29 @@ private fun AppLockSubScreen(
                         }
                     }
 
+                    val appLockContext = androidx.compose.ui.platform.LocalContext.current
+                    val appLockReadiness = androidx.compose.runtime.remember(prefs.appLockEngineEnabled, hasUsageAccess) {
+                        com.example.vpn.AppLockGuardMonitor.checkReadiness(appLockContext)
+                    }
+                    if (!appLockReadiness.hasOverlayPermission && prefs.appLockEngineEnabled) {
+                        Surface(
+                            color = tactical.warning.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, tactical.warning.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Heads up: ${appLockReadiness.statusMessage}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     TacticalSwitchRow(
                         title = "App Lock Engine",
-                        subtitle = "Overlay lock screen on locked apps with 5-attempt anti-brute-force lockout",
+                        subtitle = "Overlay lock screen on locked apps (Android 10+ requires Usage Access + Overlay permission)",
                         isRightSelected = prefs.appLockEngineEnabled,
                         leftLabel = "OFF",
                         rightLabel = "ARMED",

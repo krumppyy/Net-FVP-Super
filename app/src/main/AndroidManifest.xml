@@ -39,7 +39,6 @@
         android:name=".NetFvpApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:directBootAware="true"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -71,7 +70,6 @@
         <!-- Rootless Local VPN Firewall Service (Always-On VPN + Anti-Kill Capable) -->
         <service
             android:name=".vpn.NetFvpVpnService"
-            android:directBootAware="true"
             android:exported="true"
             android:foregroundServiceType="specialUse"
             android:label="@string/vpn_service_name"
@@ -91,7 +89,6 @@
         <!-- Persistent Anti-Kill Watchdog JobService -->
         <service
             android:name=".vpn.FirewallWatchdogJobService"
-            android:directBootAware="true"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
@@ -107,15 +104,13 @@
             </intent-filter>
         </service>
 
-        <!-- Boot, Direct-Boot & Package-Update Auto-Start Receiver -->
+        <!-- Boot & Package-Update Auto-Start Receiver -->
         <receiver
             android:name=".vpn.BootCompletedReceiver"
-            android:directBootAware="true"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
@@ -151,7 +146,7 @@
         <!-- One-Click Cleaner & Live RAM/SSD Home Screen Widget -->
         <receiver
             android:name=".widget.NetFvpCleanerWidgetProvider"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_cleaner_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

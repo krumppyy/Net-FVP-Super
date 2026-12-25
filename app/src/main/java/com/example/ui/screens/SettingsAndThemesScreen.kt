@@ -74,6 +74,7 @@ import com.example.data.model.DeviceRootMode
 import com.example.data.model.EngineMode
 import com.example.data.model.FirewallPosture
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.ResetScope
 import com.example.ui.components.MinimalModeSwitch
 import com.example.ui.components.PatternLockPad
 import com.example.ui.components.TacticalSwitchRow
@@ -112,7 +113,11 @@ fun SettingsAndThemesScreen(
     onBackToMySettings: () -> Unit = {},
     rootDetection: com.example.vpn.RootDetectionResult = com.example.vpn.RootDetectionResult(isRooted = isSuDetected),
     onRedetectRoot: () -> Unit = {},
-    onCopyRootRollbackScript: () -> Unit = {}
+    onCopyRootRollbackScript: () -> Unit = {},
+    lastBackupStatus: String = "",
+    onSetHumanOnlyVpnControl: (Boolean) -> Unit = {},
+    onOpenTotalScan: () -> Unit = {},
+    onResetScopeToDefaults: (ResetScope) -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val context = LocalContext.current
@@ -121,6 +126,7 @@ fun SettingsAndThemesScreen(
     var showPatternDialog by remember { mutableStateOf(false) }
     var showDualKeyExportDialog by remember { mutableStateOf(false) }
     var showRestoreDefaultsDialog by remember { mutableStateOf(false) }
+    var pendingResetScope by remember { mutableStateOf<ResetScope?>(null) }
 
     val darkThemes = remember { AppThemeOption.entries.filter { it.isDark } }
     val lightThemes = remember { AppThemeOption.entries.filter { !it.isDark } }
@@ -199,6 +205,39 @@ fun SettingsAndThemesScreen(
                     modifier = Modifier.testTag("settings_simple_pro_switch"),
                     onSelectRight = { isPro -> onUpdatePrefs { p -> p.copy(isSimpleUiMode = !isPro) } }
                 )
+            }
+        }
+
+        // 0.55. Human-Only VPN Control & Total Scan (visible in Simple & Pro modes)
+        item {
+            SettingsCard(
+                title = "VPN CONTROL & TOTAL SCAN",
+                icon = Icons.Filled.Security
+            ) {
+                TacticalSwitchRow(
+                    title = "Human-Only VPN Control",
+                    subtitle = "When ON, only sliding the VPN switch on Home can turn VPN ON or OFF. Boot rules, watchdogs, Auto-Fix, imports, and resets will never toggle it.",
+                    isRightSelected = prefs.humanOnlyVpnControl,
+                    leftLabel = "OFF",
+                    rightLabel = "LOCKED",
+                    leftColor = tactical.warning,
+                    rightColor = tactical.safe,
+                    leftStatusHint = "Auto-start & watchdog may restart VPN",
+                    rightStatusHint = "Human-Only Lock ON — only your slider controls VPN",
+                    onToggle = onSetHumanOnlyVpnControl
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onOpenTotalScan,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_total_scan_button")
+                ) {
+                    Icon(Icons.Filled.GppGood, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Run Total Scan & Auto-Fix")
+                }
             }
         }
 
@@ -583,15 +622,16 @@ fun SettingsAndThemesScreen(
                 )
             }
         }
+        } // end Pro Mode Self-Hardening
 
-        // 7. Rule Backup & Restore
+        // 7. Export & Import Settings (Backup) — visible in BOTH Simple & Pro modes
         item {
             SettingsCard(
-                title = "PORTABLE RULE BACKUP & RESTORE",
+                title = "EXPORT & IMPORT SETTINGS (BACKUP)",
                 icon = Icons.Filled.Backup
             ) {
                 Text(
-                    text = "Export or restore all per-app rules, endpoint overrides, custom blocklists, and settings as local JSON.",
+                    text = "Save or restore your settings, per-app rules, endpoint overrides, and custom DNS rules using Android's file picker. No storage permission required. Vault secrets & VPN ON/OFF state are excluded.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -606,7 +646,7 @@ fun SettingsAndThemesScreen(
                     ) {
                         Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Export JSON")
+                        Text("Export")
                     }
                     OutlinedButton(
                         onClick = onImportBackup,
@@ -614,11 +654,22 @@ fun SettingsAndThemesScreen(
                     ) {
                         Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Restore JSON")
+                        Text("Import")
                     }
+                }
+                if (lastBackupStatus.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = lastBackupStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tactical.safe,
+                        modifier = Modifier.testTag("settings_backup_status")
+                    )
                 }
             }
         }
+
+        if (!prefs.isSimpleUiMode) {
 
         // 7b. Two-Key Settings Reassignment (Zero Secrets)
         item {
@@ -686,7 +737,61 @@ fun SettingsAndThemesScreen(
                 )
             }
         }
-        } // end Pro Mode Self-Hardening & Backups
+        } // end Pro Mode Dual-Key Backups
+
+        // 7b2. Reset by Page or Function (visible in Simple & Pro modes)
+        item {
+            SettingsCard(
+                title = "RESET BY PAGE OR FUNCTION",
+                icon = Icons.Filled.RestartAlt
+            ) {
+                Text(
+                    text = "Reset a single page or feature back to defaults without touching Vault locks or VPN ON/OFF.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "PAGES",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                ResetScope.pages.forEach { scope ->
+                    OutlinedButton(
+                        onClick = { pendingResetScope = scope },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reset_scope_${scope.name.lowercase()}")
+                    ) {
+                        Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(scope.title, modifier = Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "FUNCTIONS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                ResetScope.functions.forEach { scope ->
+                    OutlinedButton(
+                        onClick = { pendingResetScope = scope },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("reset_scope_${scope.name.lowercase()}")
+                    ) {
+                        Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(scope.title, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
 
         // 7c. Restore All to Base Defaults (Vault-Safe) + 1-Click Back to My Saved Settings
         item {
@@ -865,6 +970,34 @@ fun SettingsAndThemesScreen(
             dismissButton = {
                 TextButton(
                     onClick = { showRestoreDefaultsDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingResetScope?.let { scope ->
+        AlertDialog(
+            onDismissRequest = { pendingResetScope = null },
+            icon = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
+            title = { Text("Reset ${scope.title}?") },
+            text = { Text(scope.description) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingResetScope = null
+                        onResetScopeToDefaults(scope)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_reset_scope_button")
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingResetScope = null },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Cancel")

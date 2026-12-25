@@ -179,6 +179,10 @@ object IsolationBoxRuntime {
         runCatching {
             context.stopService(Intent(context, IsolationBoxService::class.java))
         }
+        runCatching {
+            val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            nm?.cancel(4108)
+        }
     }
 
     fun syncStoredPackagesOnly(packages: Set<String>) {

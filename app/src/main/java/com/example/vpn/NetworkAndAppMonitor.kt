@@ -247,6 +247,7 @@ class NetworkAndAppMonitor(
             }
 
             else -> {
+                val detail = classifyOtherTransportLabel(caps)
                 updateState {
                     it.copy(
                         transport = ActiveTransport.OTHER,
@@ -259,11 +260,25 @@ class NetworkAndAppMonitor(
                         isWifiUnsecured = false,
                         isPrivateDnsActive = isPrivateDnsActive,
                         privateDnsServerName = privateDnsServer,
-                        activeHttpProxy = activeProxy
+                        activeHttpProxy = activeProxy,
+                        transportDetail = detail
                     )
                 }
             }
         }
+    }
+
+    private fun classifyOtherTransportLabel(caps: NetworkCapabilities): String = when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) -> "Bluetooth Tether"
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_USB) -> "USB Tether"
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI_AWARE) -> "Wi-Fi Aware"
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_LOWPAN) -> "LoWPAN Mesh"
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_SATELLITE) -> "Satellite Link"
+        else -> "Other / Tether"
     }
 
     @SuppressLint("MissingPermission")
@@ -311,31 +326,8 @@ class NetworkAndAppMonitor(
         return Triple(simSlot, carrier, gen)
     }
 
-    private fun mapTelephonyNetworkType(type: Int): CellularGen = when (type) {
-        TelephonyManager.NETWORK_TYPE_GPRS,
-        TelephonyManager.NETWORK_TYPE_EDGE,
-        TelephonyManager.NETWORK_TYPE_CDMA,
-        TelephonyManager.NETWORK_TYPE_1xRTT,
-        TelephonyManager.NETWORK_TYPE_IDEN,
-        TelephonyManager.NETWORK_TYPE_GSM -> CellularGen.GEN_2G
-
-        TelephonyManager.NETWORK_TYPE_UMTS,
-        TelephonyManager.NETWORK_TYPE_EVDO_0,
-        TelephonyManager.NETWORK_TYPE_EVDO_A,
-        TelephonyManager.NETWORK_TYPE_HSDPA,
-        TelephonyManager.NETWORK_TYPE_HSUPA,
-        TelephonyManager.NETWORK_TYPE_HSPA,
-        TelephonyManager.NETWORK_TYPE_EVDO_B,
-        TelephonyManager.NETWORK_TYPE_EHRPD,
-        TelephonyManager.NETWORK_TYPE_HSPAP,
-        TelephonyManager.NETWORK_TYPE_TD_SCDMA -> CellularGen.GEN_3G
-
-        TelephonyManager.NETWORK_TYPE_LTE,
-        TelephonyManager.NETWORK_TYPE_IWLAN -> CellularGen.GEN_4G
-
-        TelephonyManager.NETWORK_TYPE_NR -> CellularGen.GEN_5G
-        else -> CellularGen.UNKNOWN
-    }
+    private fun mapTelephonyNetworkType(type: Int): CellularGen =
+        mapTelephonyNetworkTypeStatic(type)
 
     private fun inspectWifiSecurity(caps: NetworkCapabilities): Triple<String, String, Boolean> {
         val wifiInfo: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -432,5 +424,40 @@ class NetworkAndAppMonitor(
             }
             return bestFallback ?: defaultNet
         }
+
+        /**
+         * Pure JVM mapping fixing N-02 from the NetFVP audit:
+         * - Type 18 (IWLAN / Wi-Fi calling) is NOT cellular 4G -> UNKNOWN
+         * - Type 19 (LTE_CA / carrier-aggregated LTE) IS cellular 4G -> GEN_4G
+         */
+        fun mapTelephonyNetworkTypeStatic(type: Int): CellularGen = when (type) {
+            TelephonyManager.NETWORK_TYPE_GPRS,
+            TelephonyManager.NETWORK_TYPE_EDGE,
+            TelephonyManager.NETWORK_TYPE_CDMA,
+            TelephonyManager.NETWORK_TYPE_1xRTT,
+            TelephonyManager.NETWORK_TYPE_IDEN,
+            TelephonyManager.NETWORK_TYPE_GSM -> CellularGen.GEN_2G
+
+            TelephonyManager.NETWORK_TYPE_UMTS,
+            TelephonyManager.NETWORK_TYPE_EVDO_0,
+            TelephonyManager.NETWORK_TYPE_EVDO_A,
+            TelephonyManager.NETWORK_TYPE_HSDPA,
+            TelephonyManager.NETWORK_TYPE_HSUPA,
+            TelephonyManager.NETWORK_TYPE_HSPA,
+            TelephonyManager.NETWORK_TYPE_EVDO_B,
+            TelephonyManager.NETWORK_TYPE_EHRPD,
+            TelephonyManager.NETWORK_TYPE_HSPAP,
+            TelephonyManager.NETWORK_TYPE_TD_SCDMA -> CellularGen.GEN_3G
+
+            TelephonyManager.NETWORK_TYPE_LTE,
+            NETWORK_TYPE_LTE_CA_CONST -> CellularGen.GEN_4G
+
+            TelephonyManager.NETWORK_TYPE_IWLAN -> CellularGen.UNKNOWN
+
+            TelephonyManager.NETWORK_TYPE_NR -> CellularGen.GEN_5G
+            else -> CellularGen.UNKNOWN
+        }
+
+        private const val NETWORK_TYPE_LTE_CA_CONST = 19
     }
 }

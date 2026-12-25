@@ -86,9 +86,7 @@ class AppLockOverlayActivity : ComponentActivity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         val fullyObscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0
-        val partiallyObscured = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            (ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
-        if (fullyObscured || partiallyObscured) {
+        if (fullyObscured) {
             val now = System.currentTimeMillis()
             if (now - lastObscuredNoticeMs > 3000L) {
                 lastObscuredNoticeMs = now

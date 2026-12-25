@@ -386,13 +386,15 @@ object PacketInspector {
      */
     fun extractDnsAnswerIps(dnsResponse: ByteArray): List<String> {
         if (dnsResponse.size < 12) return emptyList()
-        val qdCount = ((dnsResponse[4].toInt() and 0xFF) shl 8) or (dnsResponse[5].toInt() and 0xFF)
-        val anCount = ((dnsResponse[6].toInt() and 0xFF) shl 8) or (dnsResponse[7].toInt() and 0xFF)
+        val qdCount = (((dnsResponse[4].toInt() and 0xFF) shl 8) or (dnsResponse[5].toInt() and 0xFF)).coerceAtMost(32)
+        val anCount = (((dnsResponse[6].toInt() and 0xFF) shl 8) or (dnsResponse[7].toInt() and 0xFF)).coerceAtMost(64)
         if (anCount <= 0) return emptyList()
 
         var pos = 12
         repeat(qdCount) {
-            while (pos < dnsResponse.size) {
+            if (pos >= dnsResponse.size) return emptyList()
+            var safety = 0
+            while (pos < dnsResponse.size && safety < 64) {
                 val len = dnsResponse[pos].toInt() and 0xFF
                 if (len == 0) {
                     pos++
@@ -403,8 +405,10 @@ object PacketInspector {
                     break
                 }
                 pos += 1 + len
+                safety++
             }
             pos += 4 // QTYPE + QCLASS
+            if (pos > dnsResponse.size) return emptyList()
         }
 
         val ips = mutableListOf<String>()
@@ -689,7 +693,7 @@ object PacketInspector {
         parsed: ParsedPacket,
         udpPayload: ByteArray
     ): ByteArray? {
-        if (parsed.ipVersion != 4) return null
+        if (parsed.ipVersion != 4 || requestPacket.size < 20) return null
         val ipHeaderLen = 20
         val udpLen = 8 + udpPayload.size
         val totalLen = ipHeaderLen + udpLen

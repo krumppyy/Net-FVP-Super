@@ -76,8 +76,11 @@ class NetFvpVpnService : VpnService() {
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+    private val tunnelFdLock = Any()
     @Volatile
     private var userRequestedStop: Boolean = false
+    @Volatile
+    private var isServiceDestroyed: Boolean = false
     @Volatile
     private var revokedBySystem: Boolean = false
     private var packetLoopJob: Job? = null
@@ -116,6 +119,19 @@ class NetFvpVpnService : VpnService() {
     private val ipToDomainMap = ConcurrentHashMap<String, String>()
     private val reverseDnsCache = object : LruCache<String, String>(512) {}
     private val inFlightPtrLookups = ConcurrentHashMap.newKeySet<String>()
+    private val flowUidCache = FlowUidCache(maxEntries = 4096, ttlMs = 60_000L)
+    private lateinit var connectivityManager: ConnectivityManager
+
+    private sealed interface PacketSideEffect {
+        data class PtrLookup(val ip: String) : PacketSideEffect
+        data class DiscoveryHit(val hit: com.example.vpn.DiscoveryHit) : PacketSideEffect
+    }
+
+    private val sideEffectChannel = Channel<PacketSideEffect>(
+        capacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    private var sideEffectWorkersStarted = false
 
     private var vpnSlotCallback: ConnectivityManager.NetworkCallback? = null
     private var wakeReconnectReceiver: BroadcastReceiver? = null
@@ -152,14 +168,18 @@ class NetFvpVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceDestroyed = false
+        FirewallRuntimeHub.registerActiveService(this)
         repository = (application as NetFvpApp).firewallRepository
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         ensureNotificationChannels()
+        startSideEffectWorkersIfNeeded()
         networkMonitor = NetworkAndAppMonitor(
             context = this,
             onStateChanged = { state ->
                 val foregroundChanged = state.foregroundPackage != cachedNetState.foregroundPackage
                 val needsFgTunnelReload = foregroundChanged && (
-                    cachedPrefs.isLockdownMode ||
+                    cachedPrefs.effectiveNetworkOnlyMode() == com.example.data.model.NetworkOnlyMode.LOCKDOWN ||
                         cachedPrefs.engineMode == EngineMode.SINKHOLE_FAST ||
                         com.example.isolation.IsolationBoxRuntime.state.value.isRunning
                     )
@@ -206,39 +226,72 @@ class NetFvpVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        when (action) {
             ACTION_STOP -> {
                 userRequestedStop = true
+                FirewallRuntimeHub.markStopRequested(true)
                 stopFirewall(intentional = true)
                 return START_NOT_STICKY
             }
             ACTION_RELOAD -> {
-                if (FirewallRuntimeHub.isVpnRunning.value) {
-                    scheduleDebouncedTunnelReload()
+                if (isServiceDestroyed || userRequestedStop || FirewallRuntimeHub.isStopRequested() || !FirewallRuntimeHub.isVpnRunning.value) {
+                    return START_NOT_STICKY
                 }
+                scheduleDebouncedTunnelReload()
                 return START_STICKY
             }
             else -> {
-                userRequestedStop = false
-                revokedBySystem = false
-                startFirewallForeground()
-                publishKernelAntiKillState()
-                FirewallWatchdogJobService.schedulePeriodicWatchdog(applicationContext)
-                serviceScope.launch {
-                    repository.preferences.update { it.copy(isFirewallEnabled = true) }
-                    startLogBatchFlusher()
-                    reconfigureTunnelAtomic()
-                    startTelemetryLoop()
+                val isHumanStart = action == ACTION_START_HUMAN
+                if (isHumanStart) {
+                    FirewallRuntimeHub.markStopRequested(false)
+                    userRequestedStop = false
+                    revokedBySystem = false
+                } else if (FirewallRuntimeHub.isStopRequested() || userRequestedStop) {
+                    // Android 8+ requires startForeground() when invoked via startForegroundService() before stopSelf()
+                    startFirewallForeground()
+                    stopFirewall(intentional = false)
+                    return START_NOT_STICKY
                 }
-                return START_STICKY
+                startFirewallForeground()
+                serviceScope.launch {
+                    val freshPrefs = runCatching { repository.preferences.getSnapshot() }
+                        .getOrDefault(cachedPrefs)
+                    cachedPrefs = freshPrefs
+                    FirewallRuntimeHub.updateHumanOnlyVpnLock(freshPrefs.humanOnlyVpnControl)
+                    val allowed = shouldAllowStart(
+                        action = action,
+                        stopRequested = FirewallRuntimeHub.isStopRequested() || userRequestedStop,
+                        humanOnlyLock = freshPrefs.humanOnlyVpnControl,
+                        humanVpnTargetOn = freshPrefs.humanVpnTargetOn,
+                        isFirewallEnabled = freshPrefs.isFirewallEnabled
+                    )
+                    if (!allowed || isServiceDestroyed) {
+                        stopFirewall(intentional = false)
+                        return@launch
+                    }
+                    revokedBySystem = false
+                    publishKernelAntiKillState()
+                    if (!freshPrefs.humanOnlyVpnControl) {
+                        FirewallWatchdogJobService.schedulePeriodicWatchdog(applicationContext)
+                    } else {
+                        FirewallRuntimeHub.cancelPendingResurrection(applicationContext)
+                    }
+                    startLogBatchFlusher()
+                    val established = reconfigureTunnelAtomic()
+                    if (established && !userRequestedStop && !FirewallRuntimeHub.isStopRequested() && !isServiceDestroyed) {
+                        startTelemetryLoop()
+                    }
+                }
+                return if (cachedPrefs.humanOnlyVpnControl) START_NOT_STICKY else START_STICKY
             }
         }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // Prevent task-swipe or third-party app cleaners from killing the firewall
-        if (!userRequestedStop) {
+        // Prevent task-swipe or third-party app cleaners from killing the firewall unless human-only lock forbids auto-restart
+        if (!isServiceDestroyed && !userRequestedStop && !FirewallRuntimeHub.isStopRequested() && !cachedPrefs.humanOnlyVpnControl && cachedPrefs.isFirewallEnabled) {
             scheduleImmediateSelfResurrection()
         }
     }
@@ -247,24 +300,29 @@ class NetFvpVpnService : VpnService() {
         // Triggered when another app attempts to hijack the VPN slot or forcibly revoke protection
         revokedBySystem = true
         FirewallRuntimeHub.updateVpnSlotHealth(false)
-        if (!userRequestedStop) {
+        if (!userRequestedStop && !FirewallRuntimeHub.isStopRequested()) {
             FirewallRuntimeHub.recordRevokeAlert()
-            val canAutoReconnect = cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke
-            val competingVpns = runCatching {
-                MalwareAntivirusEngine.detectSystemAndInstalledVpns(applicationContext)
-                    .take(4)
-                    .joinToString { "${it.appName}${if (it.isPreconfiguredOem) " (System VPN)" else ""}" }
-            }.getOrDefault("")
-            val vpnHint = if (competingVpns.isNotBlank()) " Detected competing/system VPN(s): $competingVpns." else ""
-            val detail = when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled ->
-                    "Another app or system action revoked the VPN slot.$vpnHint Android Kernel Lockdown blocked all traffic to prevent leaks."
-                canAutoReconnect ->
-                    "Another app or system battery cleaner revoked Net FVP Super's VPN slot.$vpnHint Anti-Auto-Disconnect recovery has been armed."
-                else ->
-                    "Another app or system action revoked Net FVP Super's VPN slot.$vpnHint Enable 'Block connections without VPN' in Android VPN Settings for zero-nanosecond leak protection."
-            }
-            serviceScope.launch {
+            val canAutoReconnect = !cachedPrefs.humanOnlyVpnControl &&
+                cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke
+            val appCtx = applicationContext
+            val isKernelLockdown = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                runCatching { isLockdownEnabled }.getOrDefault(false)
+            // Perform competing VPN package scan off the binder callback thread to avoid blocking onRevoke
+            serviceScope.launch(Dispatchers.IO) {
+                val competingVpns = runCatching {
+                    MalwareAntivirusEngine.detectSystemAndInstalledVpns(appCtx)
+                        .take(4)
+                        .joinToString { "${it.appName}${if (it.isPreconfiguredOem) " (System VPN)" else ""}" }
+                }.getOrDefault("")
+                val vpnHint = if (competingVpns.isNotBlank()) " Detected competing/system VPN(s): $competingVpns." else ""
+                val detail = when {
+                    isKernelLockdown ->
+                        "Another app or system action revoked the VPN slot.$vpnHint Android Kernel Lockdown blocked all traffic to prevent leaks."
+                    canAutoReconnect ->
+                        "Another app or system battery cleaner revoked Net FVP Super's VPN slot.$vpnHint Anti-Auto-Disconnect recovery has been armed."
+                    else ->
+                        "Another app or system action revoked Net FVP Super's VPN slot.$vpnHint Enable 'Block connections without VPN' in Android VPN Settings for zero-nanosecond leak protection."
+                }
                 repository.recordThreat(
                     ThreatEventEntity(
                         title = "VPN Hijack / Kill Attempt Detected",
@@ -275,8 +333,8 @@ class NetFvpVpnService : VpnService() {
                         actionTaken = if (canAutoReconnect) "Revocation alert raised & auto-reconnect scheduled" else "Revocation alert raised & recovery armed"
                     )
                 )
+                postRevokeRecoveryNotification(detail)
             }
-            postRevokeRecoveryNotification(detail)
             if (canAutoReconnect) {
                 FirewallRuntimeHub.recordReconnectAttempt()
                 scheduleImmediateSelfResurrection()
@@ -287,7 +345,10 @@ class NetFvpVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        isServiceDestroyed = true
+        FirewallRuntimeHub.clearActiveService(this)
         pendingReloadJob?.cancel()
+        telemetryJob?.cancel()
         logFlusherJob?.cancel()
         flushRemainingLogsAsync()
         unregisterAntiAutoDisconnectGuards()
@@ -295,13 +356,23 @@ class NetFvpVpnService : VpnService() {
         closeTunnel()
         FirewallRuntimeHub.setVpnRunning(false)
         FirewallRuntimeHub.updateVpnSlotHealth(false)
-        val shouldResurrect = !userRequestedStop && cachedPrefs.isFirewallEnabled &&
-            (!revokedBySystem || (cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke))
+        val shouldResurrect = shouldResurrectOnDestroy(
+            humanOnlyLock = cachedPrefs.humanOnlyVpnControl,
+            stopRequested = userRequestedStop || FirewallRuntimeHub.isStopRequested(),
+            isFirewallEnabled = cachedPrefs.isFirewallEnabled,
+            revokedBySystem = revokedBySystem,
+            preventAutoDisconnect = cachedPrefs.preventAutoDisconnect,
+            autoReconnectOnRevoke = cachedPrefs.autoReconnectOnRevoke
+        )
         if (shouldResurrect) {
             // Unexpected OS / OOM / task-killer / 3P VPN termination while armed -> resurrect immediately
             FirewallRuntimeHub.recordReconnectAttempt()
             scheduleImmediateSelfResurrection()
+        } else {
+            FirewallRuntimeHub.cancelPendingResurrection(applicationContext)
         }
+        sideEffectChannel.close()
+        logChannel.close()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -320,7 +391,7 @@ class NetFvpVpnService : VpnService() {
 
                 override fun onLost(network: Network) {
                     FirewallRuntimeHub.updateVpnSlotHealth(false)
-                    if (!userRequestedStop && cachedPrefs.isFirewallEnabled && cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke) {
+                    if (!isServiceDestroyed && !cachedPrefs.humanOnlyVpnControl && !userRequestedStop && !FirewallRuntimeHub.isStopRequested() && cachedPrefs.isFirewallEnabled && cachedPrefs.preventAutoDisconnect && cachedPrefs.autoReconnectOnRevoke) {
                         FirewallRuntimeHub.recordReconnectAttempt()
                         scheduleImmediateSelfResurrection()
                     }
@@ -332,7 +403,7 @@ class NetFvpVpnService : VpnService() {
         runCatching {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
-                    if (!userRequestedStop && cachedPrefs.isFirewallEnabled && cachedPrefs.preventAutoDisconnect && !FirewallRuntimeHub.isVpnRunning.value) {
+                    if (!isServiceDestroyed && !cachedPrefs.humanOnlyVpnControl && !userRequestedStop && !FirewallRuntimeHub.isStopRequested() && cachedPrefs.isFirewallEnabled && cachedPrefs.preventAutoDisconnect && !FirewallRuntimeHub.isVpnRunning.value) {
                         FirewallRuntimeHub.recordReconnectAttempt()
                         FirewallWatchdogJobService.scheduleImmediateRecovery(applicationContext)
                     }
@@ -378,6 +449,9 @@ class NetFvpVpnService : VpnService() {
     }
 
     private fun scheduleImmediateSelfResurrection() {
+        if (isServiceDestroyed || userRequestedStop || FirewallRuntimeHub.isStopRequested() || cachedPrefs.humanOnlyVpnControl) {
+            return
+        }
         FirewallWatchdogJobService.scheduleImmediateRecovery(applicationContext)
         val alarmManager = getSystemService(AlarmManager::class.java) ?: return
         val restartIntent = Intent(applicationContext, NetFvpVpnService::class.java).apply {
@@ -386,14 +460,14 @@ class NetFvpVpnService : VpnService() {
         val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             PendingIntent.getForegroundService(
                 applicationContext,
-                9105,
+                ALARM_REQUEST_CODE_RESURRECT,
                 restartIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
         } else {
             PendingIntent.getService(
                 applicationContext,
-                9105,
+                ALARM_REQUEST_CODE_RESURRECT,
                 restartIntent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
@@ -408,10 +482,13 @@ class NetFvpVpnService : VpnService() {
     }
 
     private fun scheduleDebouncedTunnelReload() {
+        if (isServiceDestroyed || userRequestedStop || FirewallRuntimeHub.isStopRequested()) return
         pendingReloadJob?.cancel()
         pendingReloadJob = serviceScope.launch {
             delay(200L)
-            reconfigureTunnelAtomic()
+            if (!isServiceDestroyed && !userRequestedStop && !FirewallRuntimeHub.isStopRequested()) {
+                reconfigureTunnelAtomic()
+            }
         }
     }
 
@@ -428,25 +505,76 @@ class NetFvpVpnService : VpnService() {
         }
     }
 
+    internal fun forceStopFromHub(): Boolean {
+        userRequestedStop = true
+        FirewallRuntimeHub.markStopRequested(true)
+        cachedPrefs = cachedPrefs.copy(isFirewallEnabled = false, humanVpnTargetOn = false)
+        FirewallRuntimeHub.cancelPendingResurrection(applicationContext)
+        stopFirewall(intentional = true)
+        return true
+    }
+
     private fun stopFirewall(intentional: Boolean = true) {
         pendingReloadJob?.cancel()
         packetLoopJob?.cancel()
         telemetryJob?.cancel()
         logFlusherJob?.cancel()
         flushRemainingLogsAsync()
-        closeTunnel()
-        FirewallRuntimeHub.setVpnRunning(false)
         if (intentional) {
             userRequestedStop = true
-            cachedPrefs = cachedPrefs.copy(isFirewallEnabled = false)
-            FirewallWatchdogJobService.cancelWatchdog(applicationContext)
+            FirewallRuntimeHub.markStopRequested(true)
+            cachedPrefs = cachedPrefs.copy(isFirewallEnabled = false, humanVpnTargetOn = false)
+            FirewallRuntimeHub.cancelPendingResurrection(applicationContext)
             // Detached scope prevents onDestroy() cancelling serviceScope from aborting the state write
+            val nowMs = System.currentTimeMillis()
             CoroutineScope(Dispatchers.IO).launch {
-                runCatching { repository.preferences.update { it.copy(isFirewallEnabled = false) } }
+                runCatching {
+                    repository.preferences.update {
+                        it.copy(
+                            isFirewallEnabled = false,
+                            humanVpnTargetOn = false,
+                            lastHumanVpnToggleMs = nowMs
+                        )
+                    }
+                }
             }
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        closeTunnel()
+        FirewallRuntimeHub.setVpnRunning(false)
+        FirewallRuntimeHub.updateVpnSlotHealth(false)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { stopSelf() }
+    }
+
+    private fun startSideEffectWorkersIfNeeded() {
+        if (sideEffectWorkersStarted) return
+        sideEffectWorkersStarted = true
+        repeat(2) {
+            serviceScope.launch(Dispatchers.IO) {
+                for (work in sideEffectChannel) {
+                    when (work) {
+                        is PacketSideEffect.PtrLookup -> {
+                            try {
+                                val ptr = runCatching {
+                                    val addr = InetAddress.getByName(work.ip)
+                                    val host = addr.canonicalHostName
+                                    if (host.isNotBlank() && host != work.ip) host.lowercase() else ""
+                                }.getOrDefault("")
+                                if (ptr.isNotBlank()) {
+                                    synchronized(reverseDnsCache) { reverseDnsCache.put(work.ip, ptr) }
+                                    runCatching { repository.updateReverseHostForIp(work.ip, ptr) }
+                                }
+                            } finally {
+                                inFlightPtrLookups.remove(work.ip)
+                            }
+                        }
+                        is PacketSideEffect.DiscoveryHit -> {
+                            runCatching { repository.recordDiscoveredHit(work.hit) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun startLogBatchFlusher() {
@@ -491,7 +619,14 @@ class NetFvpVpnService : VpnService() {
 
     private suspend fun refreshRuleSnapshots() {
         cachedPrefs = repository.preferences.getSnapshot()
-        if (cachedPrefs.isolationSessionActive && cachedPrefs.isolatedPackages.isNotEmpty() && !com.example.isolation.IsolationBoxRuntime.state.value.isRunning) {
+        FirewallRuntimeHub.updateHumanOnlyVpnLock(cachedPrefs.humanOnlyVpnControl)
+        if (!isServiceDestroyed &&
+            !userRequestedStop &&
+            !FirewallRuntimeHub.isStopRequested() &&
+            cachedPrefs.isolationSessionActive &&
+            cachedPrefs.isolatedPackages.isNotEmpty() &&
+            !com.example.isolation.IsolationBoxRuntime.state.value.isRunning
+        ) {
             com.example.isolation.IsolationBoxRuntime.startOrUpdatePersistentSession(applicationContext, cachedPrefs.isolatedPackages)
         }
         val rules = repository.getAllRulesSnapshot()
@@ -501,23 +636,38 @@ class NetFvpVpnService : VpnService() {
         cachedBlocklist = repository.getEnabledBlocklistSnapshot()
     }
 
-    @Synchronized
     private fun closeTunnel() {
-        packetLoopJob?.cancel()
-        packetLoopJob = null
-        runCatching { tunInterface?.close() }
-        tunInterface = null
+        synchronized(tunnelFdLock) {
+            packetLoopJob?.cancel()
+            packetLoopJob = null
+            flowUidCache.clear()
+            runCatching { tunInterface?.close() }
+            tunInterface = null
+        }
     }
 
-    private suspend fun reconfigureTunnelAtomic() = tunnelMutex.withLock {
+    private suspend fun reconfigureTunnelAtomic(): Boolean = tunnelMutex.withLock {
+        if (isServiceDestroyed || userRequestedStop || FirewallRuntimeHub.isStopRequested() || !serviceScope.isActive) {
+            closeTunnel()
+            FirewallRuntimeHub.setVpnRunning(false)
+            FirewallRuntimeHub.updateVpnSlotHealth(false)
+            return@withLock false
+        }
         publishKernelAntiKillState()
         refreshRuleSnapshots()
+        if (isServiceDestroyed || userRequestedStop || FirewallRuntimeHub.isStopRequested() || !serviceScope.isActive) {
+            closeTunnel()
+            FirewallRuntimeHub.setVpnRunning(false)
+            FirewallRuntimeHub.updateVpnSlotHealth(false)
+            return@withLock false
+        }
         val prefs = cachedPrefs
         val net = cachedNetState
 
         val builder = Builder()
             .setSession("Net FVP Super")
             .setMtu(1500)
+            .setBlocking(true)
             .addAddress(LOCAL_TUN_IPV4, 32)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -676,7 +826,7 @@ class NetFvpVpnService : VpnService() {
                             prefs.isolationSessionActive
                         )
                         !isolated && !rule.perAppKillSwitch && (
-                            !rule.routeThroughVpn || (!prefs.isLockdownMode && !rule.applyRules)
+                            !rule.routeThroughVpn || (activeMode != com.example.data.model.NetworkOnlyMode.LOCKDOWN && !rule.applyRules)
                             )
                     }
                     .forEach { bypassed ->
@@ -687,42 +837,101 @@ class NetFvpVpnService : VpnService() {
 
         // Make-Before-Break atomic kernel handoff: establish replacement TUN BEFORE closing
         // the old TUN so zero packets leak even for a yoctosecond during rule/network reloads.
-        val oldPfd = tunInterface
-        val oldLoopJob = packetLoopJob
+        val oldPfd: ParcelFileDescriptor?
+        val oldLoopJob: Job?
+        synchronized(tunnelFdLock) {
+            if (isServiceDestroyed || userRequestedStop || FirewallRuntimeHub.isStopRequested() || !serviceScope.isActive) {
+                return@withLock false
+            }
+            oldPfd = tunInterface
+            oldLoopJob = packetLoopJob
+        }
 
         val newPfd = runCatching { builder.establish() }.getOrNull()
         if (newPfd == null) {
             if (oldPfd == null) {
                 FirewallRuntimeHub.setVpnRunning(false)
+                FirewallRuntimeHub.updateVpnSlotHealth(false)
+                runCatching {
+                    repository.preferences.update { it.copy(isFirewallEnabled = false) }
+                }
             }
-            return@withLock
+            return@withLock oldPfd != null
         }
 
-        tunInterface = newPfd
+        // Critical race guard: if stop was requested while builder.establish() blocked on binder,
+        // close the freshly created kernel TUN immediately so it never stays alive in the background.
+        val accepted: Boolean
+        synchronized(tunnelFdLock) {
+            if (isServiceDestroyed || userRequestedStop || FirewallRuntimeHub.isStopRequested() || !serviceScope.isActive) {
+                runCatching { newPfd.close() }
+                runCatching { tunInterface?.close() }
+                tunInterface = null
+                packetLoopJob?.cancel()
+                packetLoopJob = null
+                accepted = false
+            } else {
+                tunInterface = newPfd
+                packetLoopJob = serviceScope.launch(Dispatchers.IO) {
+                    runPacketInspectionLoop(newPfd)
+                }
+                accepted = true
+            }
+        }
+        if (!accepted) {
+            FirewallRuntimeHub.setVpnRunning(false)
+            FirewallRuntimeHub.updateVpnSlotHealth(false)
+            return@withLock false
+        }
+
+        cachedPrefs = cachedPrefs.copy(isFirewallEnabled = true)
+        runCatching {
+            repository.preferences.update {
+                if (!userRequestedStop && !FirewallRuntimeHub.isStopRequested()) {
+                    it.copy(isFirewallEnabled = true)
+                } else {
+                    it
+                }
+            }
+        }
         FirewallRuntimeHub.setVpnRunning(true)
         updateStatusNotification()
-
-        packetLoopJob = serviceScope.launch(Dispatchers.IO) {
-            runPacketInspectionLoop(newPfd)
-        }
 
         // Safely tear down superseded TUN handle only after the new tunnel is live
         oldLoopJob?.cancel()
         if (oldPfd != null && oldPfd != newPfd) {
             runCatching { oldPfd.close() }
         }
+        return@withLock true
     }
 
     private suspend fun runPacketInspectionLoop(pfd: ParcelFileDescriptor) {
         val input = FileInputStream(pfd.fileDescriptor)
         val output = FileOutputStream(pfd.fileDescriptor)
         val buffer = ByteArray(32767)
+        var consecutiveReadErrors = 0
 
         while (serviceScope.isActive && tunInterface == pfd) {
-            val length = runCatching { input.read(buffer) }.getOrDefault(-1)
-            if (length <= 0) {
-                if (length < 0) break
-                delay(10)
+            val length = try {
+                val n = input.read(buffer)
+                consecutiveReadErrors = 0
+                n
+            } catch (e: java.io.InterruptedIOException) {
+                continue
+            } catch (e: java.io.IOException) {
+                if (!serviceScope.isActive || tunInterface != pfd) break
+                consecutiveReadErrors++
+                if (consecutiveReadErrors >= 5) {
+                    android.util.Log.w("NetFVP", "TUN read failed repeatedly; exiting loop for rebuild", e)
+                    break
+                }
+                delay(50L * consecutiveReadErrors)
+                continue
+            }
+            if (length < 0) {
+                break
+            }
+            if (length == 0) {
                 continue
             }
 
@@ -785,7 +994,7 @@ class NetFvpVpnService : VpnService() {
                                     parsed,
                                     answerPayload
                                 )
-                                if (replyPacket != null) {
+                                if (replyPacket != null && tunInterface === pfd) {
                                     synchronized(writeLock) {
                                         runCatching { output.write(replyPacket) }
                                     }
@@ -807,7 +1016,7 @@ class NetFvpVpnService : VpnService() {
                 else -> "IP"
             }
 
-            // Queue async non-blocking PTR reverse DNS lookup ONLY when allowed (disabled by default in Zero-Log mode to avoid OS resolver bypass!)
+            // Queue non-blocking PTR lookup through bounded worker pool (disabled in Zero-Log mode)
             if (!cachedPrefs.vpnStrictZeroLogMode &&
                 !cachedPrefs.disableSystemPtrLookups &&
                 cachedPtrHost.isBlank() &&
@@ -815,25 +1024,13 @@ class NetFvpVpnService : VpnService() {
                 !isNonRoutableForPtr(parsed.destIp) &&
                 inFlightPtrLookups.add(parsed.destIp)
             ) {
-                val ipToLookup = parsed.destIp
-                serviceScope.launch(Dispatchers.IO) {
-                    try {
-                        val ptr = runCatching {
-                            val addr = InetAddress.getByName(ipToLookup)
-                            val host = addr.canonicalHostName
-                            if (host.isNotBlank() && host != ipToLookup) host.lowercase() else ""
-                        }.getOrDefault("")
-                        if (ptr.isNotBlank()) {
-                            synchronized(reverseDnsCache) { reverseDnsCache.put(ipToLookup, ptr) }
-                            repository.updateReverseHostForIp(ipToLookup, ptr)
-                        }
-                    } finally {
-                        inFlightPtrLookups.remove(ipToLookup)
-                    }
+                val queued = sideEffectChannel.trySend(PacketSideEffect.PtrLookup(parsed.destIp)).isSuccess
+                if (!queued) {
+                    inFlightPtrLookups.remove(parsed.destIp)
                 }
             }
 
-            // Always-on Discovery Scanner (runs in OPEN, SECURE & LOCKDOWN modes so newly found trackers can be blocked manually)
+            // Always-on Discovery Scanner queued through bounded worker pool
             if (cachedPrefs.backgroundDiscoveryScanEnabled) {
                 val hit = DiscoveryScannerEngine.classifyObservation(
                     packageName = pkgName,
@@ -846,9 +1043,7 @@ class NetFvpVpnService : VpnService() {
                     modeSeen = DiscoveryScannerEngine.currentModeLabel(cachedPrefs)
                 )
                 if (hit != null) {
-                    serviceScope.launch(Dispatchers.IO) {
-                        runCatching { repository.recordDiscoveredHit(hit) }
-                    }
+                    sideEffectChannel.trySend(PacketSideEffect.DiscoveryHit(hit))
                 }
             }
 
@@ -1130,15 +1325,27 @@ class NetFvpVpnService : VpnService() {
 
     private fun resolveConnectionOwnerUid(parsed: ParsedPacket): Int {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val flowKey = FlowUidCache.FlowKey(
+                protocol = parsed.protocolNumber,
+                srcIp = parsed.sourceIp,
+                srcPort = parsed.sourcePort,
+                dstIp = parsed.destIp,
+                dstPort = parsed.destPort
+            )
+            flowUidCache.get(flowKey)?.let { cachedUid ->
+                if (cachedUid != Process.INVALID_UID) return cachedUid
+            }
             val uid = runCatching {
-                cm.getConnectionOwnerUid(
+                connectivityManager.getConnectionOwnerUid(
                     parsed.protocolNumber,
                     InetSocketAddress(InetAddress.getByName(parsed.sourceIp), parsed.sourcePort),
                     InetSocketAddress(InetAddress.getByName(parsed.destIp), parsed.destPort)
                 )
             }.getOrDefault(Process.INVALID_UID)
-            if (uid != Process.INVALID_UID) return uid
+            if (uid != Process.INVALID_UID) {
+                flowUidCache.put(flowKey, uid)
+                return uid
+            }
         }
         val fgPkg = cachedNetState.foregroundPackage
         if (fgPkg != null) {
@@ -1175,6 +1382,7 @@ class NetFvpVpnService : VpnService() {
                 delay(1000L)
                 val pps = ppsCounter.getAndSet(0)
                 val blk = blockedInSecond.getAndSet(0)
+                FirewallRuntimeHub.flushTelemetrySnapshot()
                 FirewallRuntimeHub.updatePps(pps)
                 FirewallRuntimeHub.appendThroughputSample(blk)
                 updateStatusNotification()
@@ -1251,7 +1459,11 @@ class NetFvpVpnService : VpnService() {
                 if (cachedPrefs.isLockdownMode) "Exit Lockdown" else getString(R.string.action_lockdown),
                 lockdownPending
             )
-            .addAction(0, getString(R.string.action_pause), pausePending)
+            .addAction(
+                0,
+                if (cachedPrefs.humanOnlyVpnControl) "Open" else getString(R.string.action_pause),
+                pausePending
+            )
             .build()
     }
 
@@ -1348,8 +1560,10 @@ class NetFvpVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "com.example.netfvp.ACTION_START"
+        const val ACTION_START_HUMAN = "com.example.netfvp.ACTION_START_HUMAN"
         const val ACTION_STOP = "com.example.netfvp.ACTION_STOP"
         const val ACTION_RELOAD = "com.example.netfvp.ACTION_RELOAD"
+        const val ALARM_REQUEST_CODE_RESURRECT = 9105
 
         private const val LOCAL_TUN_IPV4 = "10.215.173.1"
         private const val LOCAL_DNS_IPV4 = "10.215.173.2"
@@ -1359,5 +1573,35 @@ class NetFvpVpnService : VpnService() {
         private const val CHANNEL_VPN = "net_fvp_vpn_status"
         private const val CHANNEL_ALERTS = "net_fvp_security_alerts"
         private const val NOTIF_ID_VPN = 7001
+
+        /**
+         * Pure decision guard preventing automatic, sticky, Always-On, or watchdog restarts
+         * after the human turned the VPN OFF or while Human-Only VPN Control Lock is enabled.
+         */
+        internal fun shouldAllowStart(
+            action: String?,
+            stopRequested: Boolean,
+            humanOnlyLock: Boolean,
+            humanVpnTargetOn: Boolean,
+            isFirewallEnabled: Boolean
+        ): Boolean {
+            if (action == ACTION_START_HUMAN) return true
+            if (stopRequested) return false
+            if (humanOnlyLock && !humanVpnTargetOn) return false
+            if (action == null && !isFirewallEnabled) return false
+            return true
+        }
+
+        internal fun shouldResurrectOnDestroy(
+            humanOnlyLock: Boolean,
+            stopRequested: Boolean,
+            isFirewallEnabled: Boolean,
+            revokedBySystem: Boolean,
+            preventAutoDisconnect: Boolean,
+            autoReconnectOnRevoke: Boolean
+        ): Boolean {
+            if (humanOnlyLock || stopRequested || !isFirewallEnabled) return false
+            return !revokedBySystem || (preventAutoDisconnect && autoReconnectOnRevoke)
+        }
     }
 }

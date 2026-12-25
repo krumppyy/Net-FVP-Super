@@ -184,6 +184,9 @@ class PreferencesRepository(private val context: Context) {
         val DEVICE_ROOT_MODE = stringPreferencesKey("device_root_mode")
         val HAS_SAVED_USER_SNAPSHOT = booleanPreferencesKey("has_saved_user_snapshot")
         val SAVED_USER_SNAPSHOT_MS = longPreferencesKey("saved_user_snapshot_ms")
+        val HUMAN_ONLY_VPN_CONTROL = booleanPreferencesKey("human_only_vpn_control")
+        val HUMAN_VPN_TARGET_ON = booleanPreferencesKey("human_vpn_target_on")
+        val LAST_HUMAN_VPN_TOGGLE_MS = longPreferencesKey("last_human_vpn_toggle_ms")
     }
 
     val preferencesFlow: Flow<FirewallPreferences> = context.firewallDataStore.data
@@ -338,7 +341,10 @@ class PreferencesRepository(private val context: Context) {
         deviceRootMode = prefs[Keys.DEVICE_ROOT_MODE]?.let { runCatching { DeviceRootMode.valueOf(it) }.getOrNull() }
             ?: DeviceRootMode.NON_ROOT_VPN,
         hasSavedUserSnapshot = prefs[Keys.HAS_SAVED_USER_SNAPSHOT] ?: false,
-        savedUserSnapshotMs = prefs[Keys.SAVED_USER_SNAPSHOT_MS] ?: 0L
+        savedUserSnapshotMs = prefs[Keys.SAVED_USER_SNAPSHOT_MS] ?: 0L,
+        humanOnlyVpnControl = prefs[Keys.HUMAN_ONLY_VPN_CONTROL] ?: true,
+        humanVpnTargetOn = prefs[Keys.HUMAN_VPN_TARGET_ON] ?: false,
+        lastHumanVpnToggleMs = prefs[Keys.LAST_HUMAN_VPN_TOGGLE_MS] ?: 0L
     )
 
     suspend fun getSnapshot(): FirewallPreferences = preferencesFlow.first()
@@ -483,6 +489,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.DEVICE_ROOT_MODE] = updated.deviceRootMode.name
             prefs[Keys.HAS_SAVED_USER_SNAPSHOT] = updated.hasSavedUserSnapshot
             prefs[Keys.SAVED_USER_SNAPSHOT_MS] = updated.savedUserSnapshotMs
+            prefs[Keys.HUMAN_ONLY_VPN_CONTROL] = updated.humanOnlyVpnControl
+            prefs[Keys.HUMAN_VPN_TARGET_ON] = updated.humanVpnTargetOn
+            prefs[Keys.LAST_HUMAN_VPN_TOGGLE_MS] = updated.lastHumanVpnToggleMs
         }
     }
 

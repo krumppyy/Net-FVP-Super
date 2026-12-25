@@ -16,8 +16,10 @@ import com.example.tools.SafeStorageCleanerEngine
 import com.example.vpn.FirewallRuntimeHub
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 /**
@@ -30,10 +32,14 @@ class NetFvpCleanerWidgetProvider : AppWidgetProvider() {
         const val ACTION_ONE_CLICK_CLEAN = "com.example.widget.ACTION_ONE_CLICK_CLEAN"
         const val ACTION_REFRESH_WIDGET = "com.example.widget.ACTION_REFRESH_WIDGET"
 
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         fun refreshAllWidgets(context: Context) {
             val appCtx = context.applicationContext
-            CoroutineScope(Dispatchers.IO).launch {
-                refreshAllWidgetsSync(appCtx)
+            widgetScope.launch {
+                withTimeoutOrNull(8_000L) {
+                    refreshAllWidgetsSync(appCtx)
+                }
             }
         }
 
@@ -128,10 +134,12 @@ class NetFvpCleanerWidgetProvider : AppWidgetProvider() {
         val pendingResult = goAsync()
         val appCtx = context.applicationContext
         val idsCopy = appWidgetIds.copyOf()
-        CoroutineScope(Dispatchers.IO).launch {
+        widgetScope.launch {
             try {
-                idsCopy.forEach { widgetId ->
-                    updateSingleWidget(appCtx, appWidgetManager, widgetId, statusNote = null)
+                withTimeoutOrNull(8_000L) {
+                    idsCopy.forEach { widgetId ->
+                        updateSingleWidget(appCtx, appWidgetManager, widgetId, statusNote = null)
+                    }
                 }
             } finally {
                 pendingResult.finish()
@@ -145,9 +153,11 @@ class NetFvpCleanerWidgetProvider : AppWidgetProvider() {
             ACTION_REFRESH_WIDGET -> {
                 val pendingResult = goAsync()
                 val appCtx = context.applicationContext
-                CoroutineScope(Dispatchers.IO).launch {
+                widgetScope.launch {
                     try {
-                        refreshAllWidgetsSync(appCtx)
+                        withTimeoutOrNull(8_000L) {
+                            refreshAllWidgetsSync(appCtx)
+                        }
                     } finally {
                         pendingResult.finish()
                     }
@@ -156,22 +166,24 @@ class NetFvpCleanerWidgetProvider : AppWidgetProvider() {
             ACTION_ONE_CLICK_CLEAN -> {
                 val pendingResult = goAsync()
                 val appCtx = context.applicationContext
-                CoroutineScope(Dispatchers.IO).launch {
+                widgetScope.launch {
                     try {
-                        val (freedBytes, _) = SafeStorageCleanerEngine.performOneClickSafeRelief(appCtx)
-                        val kb = (freedBytes / 1024L).coerceAtLeast(0L)
-                        val note = if (kb > 1024L) {
-                            String.format(Locale.US, "Cleaned %.1f MB + Clip wiped", kb / 1024.0)
-                        } else {
-                            "Cleaned ${kb} KB + Clip & RAM refreshed"
-                        }
-                        val manager = AppWidgetManager.getInstance(appCtx)
-                        val ids = manager.getAppWidgetIds(
-                            ComponentName(appCtx, NetFvpCleanerWidgetProvider::class.java)
-                        )
-                        ids.forEach { id -> updateSingleWidget(appCtx, manager, id, statusNote = note) }
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(appCtx, "Net FVP Super: $note", Toast.LENGTH_SHORT).show()
+                        withTimeoutOrNull(8_000L) {
+                            val (freedBytes, _) = SafeStorageCleanerEngine.performOneClickSafeRelief(appCtx)
+                            val kb = (freedBytes / 1024L).coerceAtLeast(0L)
+                            val note = if (kb > 1024L) {
+                                String.format(Locale.US, "Cleaned %.1f MB + Clip wiped", kb / 1024.0)
+                            } else {
+                                "Cleaned ${kb} KB + Clip & RAM refreshed"
+                            }
+                            val manager = AppWidgetManager.getInstance(appCtx)
+                            val ids = manager.getAppWidgetIds(
+                                ComponentName(appCtx, NetFvpCleanerWidgetProvider::class.java)
+                            )
+                            ids.forEach { id -> updateSingleWidget(appCtx, manager, id, statusNote = note) }
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(appCtx, "Net FVP Super: $note", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     } finally {
                         pendingResult.finish()

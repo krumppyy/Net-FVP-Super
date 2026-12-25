@@ -22,20 +22,27 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsOff
-import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -45,7 +52,10 @@ import com.example.data.model.ActiveNetworkState
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.GlobalRulePrecedence
 import com.example.data.model.NetworkOnlyMode
+import com.example.data.model.ResetScope
+import com.example.ui.components.HumanVpnSlider
 import com.example.ui.theme.LocalTacticalColors
+import com.example.vpn.TotalScanReport
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -58,17 +68,21 @@ fun SimpleHomeScreen(
     pushBlockedCount: Int,
     adsAndTrackersBlockedCount: Int,
     lockdownAllowedCount: Int,
-    onToggleFirewall: () -> Unit,
+    onHumanSlideToState: (turnOn: Boolean) -> Unit,
     onSelectNetworkMode: (NetworkOnlyMode) -> Unit,
     onSelectRulePrecedence: (GlobalRulePrecedence) -> Unit,
     onTogglePushBlocker: (Boolean) -> Unit,
     onToggleAdBlocker: (Boolean) -> Unit,
     onOpenLockdownRules: () -> Unit,
-    onOpenProTools: () -> Unit
+    onOpenProTools: () -> Unit,
+    totalScanReport: TotalScanReport? = null,
+    onOpenTotalScan: () -> Unit = {},
+    onResetHomePage: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val activeMode = prefs.effectiveNetworkOnlyMode()
     val statusColor = if (isVpnRunning) tactical.safe else MaterialTheme.colorScheme.onSurfaceVariant
+    var showResetHomeDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -127,32 +141,50 @@ fun SimpleHomeScreen(
                                 )
                             }
                         }
+                        IconButton(
+                            onClick = { showResetHomeDialog = true },
+                            modifier = Modifier.testTag("home_reset_page_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RestartAlt,
+                                contentDescription = "Reset Home Page to default",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
-                    Button(
-                        onClick = onToggleFirewall,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isVpnRunning) tactical.threat else tactical.safe,
-                            contentColor = MaterialTheme.colorScheme.background
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("home_firewall_power_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PowerSettingsNew,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isVpnRunning) "Turn Firewall OFF" else "Turn Firewall ON",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    HumanVpnSlider(
+                        isVpnRunning = isVpnRunning,
+                        humanOnlyLockEnabled = prefs.humanOnlyVpnControl,
+                        onHumanSlideToState = onHumanSlideToState
+                    )
+                }
+            }
+        }
+
+        // 1b. Total Scan & Auto-Fix Card
+        item {
+            SimpleCard(title = "Total Scan & Auto-Fix", icon = Icons.Filled.Security) {
+                Text(
+                    text = totalScanReport?.summary
+                        ?: "Scan firewall rules, apps, Isolation Box, Wi-Fi safety, OS permissions & VPN lock.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onOpenTotalScan,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("home_total_scan_button")
+                ) {
+                    Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (totalScanReport == null) "Run Total Scan"
+                        else "View Scan (${totalScanReport.score}/100 · ${totalScanReport.flaws.size} flaws)"
+                    )
                 }
             }
         }
@@ -297,6 +329,34 @@ fun SimpleHomeScreen(
                 }
             }
         }
+    }
+
+    if (showResetHomeDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetHomeDialog = false },
+            icon = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
+            title = { Text("Reset ${ResetScope.PAGE_HOME.title}?") },
+            text = { Text(ResetScope.PAGE_HOME.description) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetHomeDialog = false
+                        onResetHomePage()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("home_reset_confirm_button")
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetHomeDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

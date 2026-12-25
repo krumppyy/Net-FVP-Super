@@ -5,6 +5,7 @@ import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -12,6 +13,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebViewDatabase
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
@@ -50,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -146,6 +149,7 @@ fun IsolatedWebSandboxDialog(
     var lastLoadedTabId by remember { mutableStateOf(activeTab.id) }
     var isLoading by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
 
     Dialog(
         onDismissRequest = onDismissKeepRunning,
@@ -170,7 +174,7 @@ fun IsolatedWebSandboxDialog(
                         ) {
                             IconButton(
                                 onClick = onDismissKeepRunning,
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Return keeping sandbox active")
                             }
@@ -199,16 +203,7 @@ fun IsolatedWebSandboxDialog(
                             }
                             FilledTonalButton(
                                 onClick = {
-                                    webViewRef?.apply {
-                                        clearCache(true)
-                                        clearHistory()
-                                        clearFormData()
-                                    }
-                                    runCatching {
-                                        CookieManager.getInstance().removeAllCookies(null)
-                                        CookieManager.getInstance().flush()
-                                        WebStorage.getInstance().deleteAllData()
-                                    }
+                                    webViewRef?.let { shredWebViewData(it, clearPersistentSession = true) }
                                     onShredSandboxData()
                                 },
                                 colors = ButtonDefaults.filledTonalButtonColors(
@@ -332,7 +327,7 @@ fun IsolatedWebSandboxDialog(
                             FilledTonalButton(
                                 onClick = { IsolationBoxRuntime.openOrSelectWebTab("https://duckduckgo.com/", "New Isolated Tab") },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                modifier = Modifier.height(30.dp)
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             ) {
                                 Icon(Icons.Filled.Add, null, Modifier.size(14.dp))
                                 Text("Tab", style = MaterialTheme.typography.labelSmall)
@@ -347,27 +342,33 @@ fun IsolatedWebSandboxDialog(
 
                 // Hardened Sandboxed WebView
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(true)
-                                cm.setAcceptThirdPartyCookies(this, false)
+                    key(webViewGeneration) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    val cm = CookieManager.getInstance()
+                                    cm.setAcceptCookie(true)
+                                    cm.setAcceptThirdPartyCookies(this, false)
 
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.databaseEnabled = false
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.saveFormData = false
-                                settings.setGeolocationEnabled(false)
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                                settings.setSupportMultipleWindows(false)
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                    settings.safeBrowsingEnabled = false // Zero Google Safe Browsing network calls
-                                }
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.databaseEnabled = false
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowFileAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowUniversalAccessFromFileURLs = false
+                                    settings.saveFormData = false
+                                    settings.setGeolocationEnabled(false)
+                                    settings.mediaPlaybackRequiresUserGesture = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                                    settings.setSupportMultipleWindows(false)
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                        settings.safeBrowsingEnabled = true
+                                    }
 
                                 // Hard-deny geolocation, camera, mic & protected media prompts
                                 webChromeClient = object : WebChromeClient() {
@@ -476,37 +477,19 @@ fun IsolatedWebSandboxDialog(
                                         if (!url.isNullOrBlank()) {
                                             addressInput = url
                                         }
-                                        // Hard-shield: strict no-referrer meta, WebRTC IP-leak block, Geolocation block & anti-fingerprinting normalization
-                                        view?.evaluateJavascript(
-                                            """
-                                            (function(){
-                                              try {
-                                                var meta = document.querySelector('meta[name="referrer"]');
-                                                if (!meta && document.head) {
-                                                  meta = document.createElement('meta');
-                                                  meta.name = 'referrer';
-                                                  meta.content = 'no-referrer';
-                                                  document.head.appendChild(meta);
-                                                } else if (meta) {
-                                                  meta.content = 'no-referrer';
-                                                }
-                                                Object.defineProperty(window, 'RTCPeerConnection', {value: undefined, configurable: false});
-                                                Object.defineProperty(window, 'webkitRTCPeerConnection', {value: undefined, configurable: false});
-                                                if (navigator) {
-                                                  Object.defineProperty(navigator, 'hardwareConcurrency', {get: function(){ return 4; }, configurable: false});
-                                                  Object.defineProperty(navigator, 'deviceMemory', {get: function(){ return 4; }, configurable: false});
-                                                  Object.defineProperty(navigator, 'plugins', {get: function(){ return []; }, configurable: false});
-                                                  Object.defineProperty(navigator, 'getBattery', {value: undefined, configurable: false});
-                                                  if (navigator.geolocation) {
-                                                    navigator.geolocation.getCurrentPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); };
-                                                    navigator.geolocation.watchPosition = function(_, err){ if (err) err({code:1, message:'Blocked by Net FVP Sandbox'}); return -1; };
-                                                  }
-                                                }
-                                              } catch(e){}
-                                            })();
-                                            """.trimIndent(),
-                                            null
-                                        )
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?
+                                    ): Boolean {
+                                        if (view != null) {
+                                            (view.parent as? android.view.ViewGroup)?.removeView(view)
+                                            view.destroy()
+                                            if (webViewRef === view) webViewRef = null
+                                        }
+                                        webViewGeneration++
+                                        return true
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -534,6 +517,7 @@ fun IsolatedWebSandboxDialog(
                         },
                         onRelease = { view ->
                             view.stopLoading()
+                            shredWebViewData(view, clearPersistentSession = !isolationState.isRunning)
                             view.webViewClient = WebViewClient()
                             view.destroy()
                             if (webViewRef === view) {
@@ -541,8 +525,23 @@ fun IsolatedWebSandboxDialog(
                             }
                         }
                     )
+                    }
                 }
             }
+        }
+    }
+}
+
+private fun shredWebViewData(view: WebView, clearPersistentSession: Boolean) {
+    runCatching {
+        view.clearCache(true)
+        view.clearHistory()
+        view.clearFormData()
+        WebViewDatabase.getInstance(view.context).clearFormData()
+        if (clearPersistentSession) {
+            CookieManager.getInstance().removeAllCookies(null)
+            CookieManager.getInstance().flush()
+            WebStorage.getInstance().deleteAllData()
         }
     }
 }

@@ -114,9 +114,12 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import com.example.data.model.PacketDecision
+import com.example.data.model.ResetScope
+import com.example.ui.components.TotalScanSheet
 import com.example.ui.screens.SimpleAppsScreen
 import com.example.ui.screens.SimpleHomeScreen
 import com.example.ui.screens.SimpleRulesScreen
+import com.example.vpn.FirewallRuntimeHub
 
 const val ROUTE_DASHBOARD = "dashboard"
 const val ROUTE_APPS = "apps"
@@ -176,15 +179,13 @@ class MainActivity : ComponentActivity() {
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (antiTapjackingArmed) {
             val isFullyObscured = (ev.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0
-            val isPartiallyObscured = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                (ev.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED) != 0
-            if (isFullyObscured || isPartiallyObscured) {
+            if (isFullyObscured) {
                 val now = System.currentTimeMillis()
                 if (now - lastTapjackingToastMs > 3000L) {
                     lastTapjackingToastMs = now
                     Toast.makeText(
                         this,
-                        "Anti-Tapjacking Shield blocked touch from screen overlay",
+                        "Anti-Tapjacking Shield blocked touch from full-screen overlay",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -229,9 +230,13 @@ fun NetFvpSuperAppRoot(
     val securityWarnings by viewModel.securityWarnings.collectAsStateWithLifecycle()
     val totalAuditReport by viewModel.totalAuditReport.collectAsStateWithLifecycle()
     val selfIntegrityReport by viewModel.selfIntegrityReport.collectAsStateWithLifecycle()
+    val totalScanReport by viewModel.totalScanReport.collectAsStateWithLifecycle()
+    val isRunningTotalScan by viewModel.isRunningTotalScan.collectAsStateWithLifecycle()
+    val lastBackupStatus by viewModel.lastBackupStatus.collectAsStateWithLifecycle()
     var showLockdownSheet by remember { mutableStateOf(false) }
     var showTutorialGuide by remember { mutableStateOf(false) }
     var showWebSandbox by remember { mutableStateOf(false) }
+    var showTotalScanSheet by remember { mutableStateOf(false) }
     var pendingDualKeyExportKeys by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingDualKeyImportUri by remember { mutableStateOf<Uri?>(null) }
     var toolsInitialSubTab by remember { mutableIntStateOf(TOOLS_SUBTAB_ISOLATION) }
@@ -261,7 +266,7 @@ fun NetFvpSuperAppRoot(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.startFirewall()
+            viewModel.setFirewallByHumanSlider(true)
         } else {
             viewModel.emitMessage("VPN permission is required to activate the local firewall")
         }
@@ -335,17 +340,26 @@ fun NetFvpSuperAppRoot(
         contract = ActivityResultContracts.CreateDocument("application/vnd.tcpdump.pcap")
     ) { uri -> uri?.let { viewModel.exportPcap(it) } }
 
-    val requestStartOrStopVpn: () -> Unit = {
-        if (viewModel.isVpnRunning.value) {
-            viewModel.stopFirewall()
-        } else {
+    val handleHumanVpnSlide: (Boolean) -> Unit = { turnOn ->
+        if (turnOn) {
             val prepareIntent = VpnService.prepare(context)
             if (prepareIntent != null) {
                 vpnConsentLauncher.launch(prepareIntent)
             } else {
-                viewModel.startFirewall()
+                viewModel.setFirewallByHumanSlider(true)
             }
+        } else {
+            viewModel.setFirewallByHumanSlider(false)
         }
+    }
+
+    val requestStartOrStopVpn: () -> Unit = {
+        handleHumanVpnSlide(!viewModel.isVpnRunning.value)
+    }
+
+    val openTotalScan: () -> Unit = {
+        showTotalScanSheet = true
+        viewModel.runTotalScan()
     }
 
     val openAlwaysOnVpnSettings: () -> Unit = {
@@ -410,6 +424,10 @@ fun NetFvpSuperAppRoot(
             antiTapjacking = prefs.antiTapjackingEnabled,
             flagSecure = shouldEnforceFlagSecure
         )
+    }
+
+    LaunchedEffect(prefs.humanOnlyVpnControl) {
+        FirewallRuntimeHub.updateHumanOnlyVpnLock(prefs.humanOnlyVpnControl)
     }
 
     NetFvpSuperTheme(
@@ -753,7 +771,7 @@ fun NetFvpSuperAppRoot(
                                         pushBlockedCount = pushBlockedCount,
                                         adsAndTrackersBlockedCount = adsBlocked + bgTrackersBlocked + fgTrackersBlocked,
                                         lockdownAllowedCount = lockdownAllowedCount,
-                                        onToggleFirewall = requestStartOrStopVpn,
+                                        onHumanSlideToState = handleHumanVpnSlide,
                                         onSelectNetworkMode = { viewModel.setNetworkOnlyMode(it) },
                                         onSelectRulePrecedence = { viewModel.setGlobalRulePrecedence(it) },
                                         onTogglePushBlocker = { viewModel.toggleGlobalPushBlocker(it) },
@@ -763,7 +781,10 @@ fun NetFvpSuperAppRoot(
                                             }
                                         },
                                         onOpenLockdownRules = { navigateTopLevel(ROUTE_SHIELD) },
-                                        onOpenProTools = { openToolsAt(TOOLS_SUBTAB_ISOLATION) }
+                                        onOpenProTools = { openToolsAt(TOOLS_SUBTAB_ISOLATION) },
+                                        totalScanReport = totalScanReport,
+                                        onOpenTotalScan = openTotalScan,
+                                        onResetHomePage = { viewModel.resetScopeToDefaults(ResetScope.PAGE_HOME) }
                                     )
                                 } else {
                                 DashboardScreen(
@@ -881,6 +902,7 @@ fun NetFvpSuperAppRoot(
                                     SimpleAppsScreen(
                                         rules = appRules,
                                         prefs = prefs,
+                                        activeNetwork = activeNetwork,
                                         isSyncing = isSyncingApps,
                                         evaluateLiveAppStatus = { viewModel.evaluateLiveAppStatus(it) },
                                         onUpdateRule = { viewModel.updateAppRule(it) },
@@ -890,7 +912,8 @@ fun NetFvpSuperAppRoot(
                                         onTogglePushAllForApp = { pkg, blocked -> viewModel.togglePushAllForApp(pkg, blocked) },
                                         onResetApp = { pkg -> viewModel.resetSingleAppRules(pkg) },
                                         onRefreshApps = { viewModel.refreshAppsAndAudit() },
-                                        onOpenOsPermissions = { pkg -> viewModel.openAppOsPermissions(pkg, false) }
+                                        onOpenOsPermissions = { pkg -> viewModel.openAppOsPermissions(pkg, false) },
+                                        onResetAppsPage = { viewModel.resetScopeToDefaults(ResetScope.PAGE_APPS) }
                                     )
                                 } else {
                                 AppsFirewallScreen(
@@ -1094,7 +1117,8 @@ fun NetFvpSuperAppRoot(
                                         onSetLockdownBypass = { pkg, allowed -> viewModel.setLockdownBypass(pkg, allowed) },
                                         onSetFollowGlobalMode = { pkg, follow -> viewModel.setFollowGlobalMode(pkg, follow) },
                                         onResetApp = { pkg -> viewModel.resetSingleAppRules(pkg) },
-                                        onOpenOsPermissions = { pkg -> viewModel.openAppOsPermissions(pkg, false) }
+                                        onOpenOsPermissions = { pkg -> viewModel.openAppOsPermissions(pkg, false) },
+                                        onResetRulesPage = { viewModel.resetScopeToDefaults(ResetScope.PAGE_RULES) }
                                     )
                                 } else {
                                 ShieldDefenseScreen(
@@ -1350,7 +1374,11 @@ fun NetFvpSuperAppRoot(
                                     onBackToMySettings = { viewModel.restoreSavedUserSettingsSnapshot() },
                                     rootDetection = rootDetection,
                                     onRedetectRoot = { viewModel.redetectRootAndAutoTune(silentIfUnchanged = false) },
-                                    onCopyRootRollbackScript = { viewModel.copyRootRollbackScript() }
+                                    onCopyRootRollbackScript = { viewModel.copyRootRollbackScript() },
+                                    lastBackupStatus = lastBackupStatus,
+                                    onSetHumanOnlyVpnControl = { viewModel.setHumanOnlyVpnControl(it) },
+                                    onOpenTotalScan = openTotalScan,
+                                    onResetScopeToDefaults = { viewModel.resetScopeToDefaults(it) }
                                 )
                             }
                         }
@@ -1388,6 +1416,17 @@ fun NetFvpSuperAppRoot(
 
             if (showTutorialGuide) {
                 NoviceTutorialGuideSheet(onDismiss = { showTutorialGuide = false })
+            }
+
+            if (showTotalScanSheet) {
+                TotalScanSheet(
+                    report = totalScanReport,
+                    isScanning = isRunningTotalScan,
+                    onRunScan = { viewModel.runTotalScan() },
+                    onAutoFixAll = { viewModel.autoFixAllTotalScanFlaws() },
+                    onFixSingleFlaw = { viewModel.fixSingleTotalScanFlaw(it) },
+                    onDismiss = { showTotalScanSheet = false }
+                )
             }
 
             pendingDualKeyImportUri?.let { uri ->

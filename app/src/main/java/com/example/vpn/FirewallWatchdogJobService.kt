@@ -34,11 +34,14 @@ class FirewallWatchdogJobService : JobService() {
                 val app = applicationContext as? NetFvpApp
                 if (app != null) {
                     val prefs = app.preferencesRepository.getSnapshot()
-                    val shouldRun = prefs.isFirewallEnabled || prefs.autoStartOnBoot
+                    FirewallRuntimeHub.updateHumanOnlyVpnLock(prefs.humanOnlyVpnControl)
+                    val shouldRun = !prefs.humanOnlyVpnControl &&
+                        prefs.isFirewallEnabled &&
+                        !FirewallRuntimeHub.isStopRequested()
                     val hasVpnConsent = VpnService.prepare(applicationContext) == null
                     if (shouldRun && hasVpnConsent && !FirewallRuntimeHub.isVpnRunning.value) {
                         FirewallRuntimeHub.recordWatchdogRecovery()
-                        FirewallRuntimeHub.startVpnService(applicationContext)
+                        FirewallRuntimeHub.startVpnService(applicationContext, humanInitiated = false)
                     }
                 }
             } finally {

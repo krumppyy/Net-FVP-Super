@@ -328,7 +328,8 @@ data class ActiveNetworkState(
     val foregroundPackage: String? = null,
     val isPrivateDnsActive: Boolean = false,
     val privateDnsServerName: String = "",
-    val activeHttpProxy: String = ""
+    val activeHttpProxy: String = "",
+    val transportDetail: String = ""
 ) {
     val badgeLabel: String
         get() = when (transport) {
@@ -352,7 +353,7 @@ data class ActiveNetworkState(
                 if (isRoaming) append(" · Roaming")
             }
             ActiveTransport.ETHERNET -> "Ethernet · Wired"
-            ActiveTransport.OTHER -> "Other / Tether"
+            ActiveTransport.OTHER -> transportDetail.ifBlank { "Other / Tether" }
             ActiveTransport.NONE -> "No Active Link"
         }
 }
@@ -523,7 +524,11 @@ data class FirewallPreferences(
     // v14: Root vs Non-Root 1-button tuning & 1-click User Settings Snapshot
     val deviceRootMode: DeviceRootMode = DeviceRootMode.NON_ROOT_VPN,
     val hasSavedUserSnapshot: Boolean = false,
-    val savedUserSnapshotMs: Long = 0L
+    val savedUserSnapshotMs: Long = 0L,
+    // v22: Human-only VPN ON/OFF slider lock (blocks boot/watchdog/auto-reconnect/software toggles)
+    val humanOnlyVpnControl: Boolean = true,
+    val humanVpnTargetOn: Boolean = false,
+    val lastHumanVpnToggleMs: Long = 0L
 ) {
     val hasVaultLockConfigured: Boolean
         get() = (pinVaultEnabled && pinHash.isNotBlank()) ||

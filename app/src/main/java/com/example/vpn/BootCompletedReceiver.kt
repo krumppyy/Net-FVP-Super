@@ -7,41 +7,52 @@ import android.net.VpnService
 import com.example.NetFvpApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED &&
-            action != Intent.ACTION_LOCKED_BOOT_COMPLETED &&
             action != Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
             return
         }
 
         val pendingResult = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        val appCtx = context.applicationContext
+        receiverScope.launch {
             try {
-                val app = context.applicationContext as? NetFvpApp ?: return@launch
-                val prefs = runCatching { app.preferencesRepository.getSnapshot() }.getOrNull() ?: return@launch
-                runCatching {
-                    com.example.tools.CleanerAutoScanJobService.scheduleOrCancel(
-                        context.applicationContext,
-                        prefs.cleanerDailyAutoCheckEnabled
-                    )
-                    AvCloudUpdateJobService.scheduleOrCancel(
-                        context.applicationContext,
-                        prefs.avCloudAutoUpdateDaily
-                    )
-                    com.example.widget.NetFvpCleanerWidgetProvider.refreshAllWidgetsSync(context.applicationContext)
-                }
-                if (prefs.autoStartOnBoot && VpnService.prepare(context) == null) {
-                    FirewallWatchdogJobService.schedulePeriodicWatchdog(context.applicationContext)
-                    FirewallRuntimeHub.startVpnService(context)
+                withTimeoutOrNull(8_000L) {
+                    val app = appCtx as? NetFvpApp ?: return@withTimeoutOrNull
+                    val prefs = runCatching { app.preferencesRepository.getSnapshot() }
+                        .onFailure { android.util.Log.w("NetFVP", "Boot prefs read failed", it) }
+                        .getOrNull() ?: return@withTimeoutOrNull
+                    runCatching {
+                        com.example.tools.CleanerAutoScanJobService.scheduleOrCancel(
+                            appCtx,
+                            prefs.cleanerDailyAutoCheckEnabled
+                        )
+                        AvCloudUpdateJobService.scheduleOrCancel(
+                            appCtx,
+                            prefs.avCloudAutoUpdateDaily
+                        )
+                        com.example.widget.NetFvpCleanerWidgetProvider.refreshAllWidgetsSync(appCtx)
+                    }.onFailure { android.util.Log.w("NetFVP", "Boot job scheduling failed", it) }
+                    FirewallRuntimeHub.updateHumanOnlyVpnLock(prefs.humanOnlyVpnControl)
+                    if (!prefs.humanOnlyVpnControl && prefs.autoStartOnBoot && !FirewallRuntimeHub.isStopRequested() && VpnService.prepare(appCtx) == null) {
+                        FirewallWatchdogJobService.schedulePeriodicWatchdog(appCtx)
+                        FirewallRuntimeHub.startVpnService(appCtx, humanInitiated = false)
+                    }
                 }
             } finally {
                 pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

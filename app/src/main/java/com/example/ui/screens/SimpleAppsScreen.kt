@@ -30,12 +30,16 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,7 +65,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppRuleEntity
+import com.example.data.model.ActiveNetworkState
 import com.example.data.model.FirewallPreferences
+import com.example.data.model.NetworkOnlyMode
+import com.example.data.model.ResetScope
 import com.example.ui.components.AppGranularRuleDrawer
 import com.example.ui.components.AppIconCache
 import com.example.ui.components.NetGuardIconToggle
@@ -78,6 +86,7 @@ private enum class SimpleAppsFilter(val label: String) {
 fun SimpleAppsScreen(
     rules: List<AppRuleEntity>,
     prefs: FirewallPreferences,
+    activeNetwork: ActiveNetworkState,
     isSyncing: Boolean,
     evaluateLiveAppStatus: (AppRuleEntity) -> Pair<Boolean, String>,
     onUpdateRule: (AppRuleEntity) -> Unit,
@@ -87,11 +96,13 @@ fun SimpleAppsScreen(
     onTogglePushAllForApp: (String, Boolean) -> Unit,
     onResetApp: (String) -> Unit,
     onRefreshApps: () -> Unit,
-    onOpenOsPermissions: (String) -> Unit
+    onOpenOsPermissions: (String) -> Unit,
+    onResetAppsPage: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SimpleAppsFilter.USER) }
     var expandedPkg by remember { mutableStateOf<String?>(null) }
+    var showResetAppsDialog by remember { mutableStateOf(false) }
 
     val filteredRules = remember(rules, searchQuery, activeFilter) {
         val q = searchQuery.trim().lowercase()
@@ -150,6 +161,12 @@ fun SimpleAppsScreen(
                 ) {
                     Icon(Icons.Filled.Refresh, contentDescription = "Refresh app list")
                 }
+                IconButton(
+                    onClick = { showResetAppsDialog = true },
+                    modifier = Modifier.testTag("simple_apps_reset_btn")
+                ) {
+                    Icon(Icons.Filled.RestartAlt, contentDescription = "Reset Apps Page to default")
+                }
             }
 
             Row(
@@ -201,7 +218,7 @@ fun SimpleAppsScreen(
             ) {
                 items(items = filteredRules, key = { it.packageName }) { rule ->
                     val expanded = expandedPkg == rule.packageName
-                    val (isBlockedNow, statusReason) = remember(rule, prefs) {
+                    val (isBlockedNow, statusReason) = remember(rule, prefs, activeNetwork) {
                         evaluateLiveAppStatus(rule)
                     }
                     SimpleNetGuardAppRow(
@@ -224,6 +241,34 @@ fun SimpleAppsScreen(
                 }
             }
         }
+    }
+
+    if (showResetAppsDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetAppsDialog = false },
+            icon = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
+            title = { Text("Reset ${ResetScope.PAGE_APPS.title}?") },
+            text = { Text(ResetScope.PAGE_APPS.description) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetAppsDialog = false
+                        onResetAppsPage()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("apps_reset_confirm_button")
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetAppsDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -253,8 +298,13 @@ private fun SimpleNetGuardAppRow(
         }
     }
 
-    val pushAllowed = !(rule.blockPushForeground || rule.blockPushBackground || rule.blockPushInApp)
-    val adsAllowed = rule.allowAdsOverride || (!prefs.adBlockerGlobalEnabled && !rule.blockAdsPerApp)
+    val appPushAllowed = !(rule.blockPushForeground || rule.blockPushBackground || rule.blockPushInApp)
+    val pushEffectivelyAllowed = appPushAllowed && !prefs.blockPushGlobal
+    val isEssentialOnlyInLockdown = prefs.effectiveNetworkOnlyMode() == NetworkOnlyMode.LOCKDOWN &&
+        rule.bypassLockdown &&
+        rule.lockdownEssentialOnly
+    val adsAllowed = !rule.blockAdsPerApp && !isEssentialOnlyInLockdown &&
+        (rule.allowAdsOverride || !prefs.adBlockerGlobalEnabled)
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -373,11 +423,17 @@ private fun SimpleNetGuardAppRow(
                 )
                 NetGuardIconToggle(
                     label = "Push",
-                    icon = Icons.Filled.NotificationsOff,
-                    isAllowed = pushAllowed,
-                    contentDesc = "${rule.appName} Push ${if (pushAllowed) "Allowed" else "Blocked"}",
+                    icon = if (pushEffectivelyAllowed) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
+                    isAllowed = pushEffectivelyAllowed,
+                    contentDesc = "${rule.appName} Push ${
+                        when {
+                            prefs.blockPushGlobal -> "Blocked globally"
+                            pushEffectivelyAllowed -> "Allowed"
+                            else -> "Blocked"
+                        }
+                    }",
                     testTag = "app_toggle_push_$pkg",
-                    onClick = { onTogglePushAllForApp(pkg, pushAllowed) }
+                    onClick = { onTogglePushAllForApp(pkg, appPushAllowed) }
                 )
                 NetGuardIconToggle(
                     label = "Ads",

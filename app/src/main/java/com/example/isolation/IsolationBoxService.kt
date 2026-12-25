@@ -15,6 +15,11 @@ import com.example.MainActivity
 import com.example.R
 import com.example.tools.SafeStorageCleanerEngine
 import com.example.vpn.FirewallRuntimeHub
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
  * Persistent Foreground Service keeping the App Isolation Box alive continuously across app switches,
@@ -22,6 +27,8 @@ import com.example.vpn.FirewallRuntimeHub
  * switch away from an isolated app — only an explicit manual "Stop & Seal" action stops it.
  */
 class IsolationBoxService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     companion object {
         const val ACTION_START_OR_UPDATE = "com.example.isolation.START_OR_UPDATE"
@@ -126,21 +133,24 @@ class IsolationBoxService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_MANUAL -> {
-                val shouldWipe = runCatching {
-                    val prefs = (applicationContext as? com.example.NetFvpApp)?.preferencesRepository
-                    kotlinx.coroutines.runBlocking {
+                val appCtx = applicationContext
+                IsolationBoxRuntime.markSessionStoppedLocally()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                serviceScope.launch {
+                    val shouldWipe = runCatching {
+                        val prefs = (appCtx as? com.example.NetFvpApp)?.preferencesRepository
                         val snap = prefs?.getSnapshot()
                         prefs?.update { it.copy(isolationSessionActive = false) }
                         snap?.isolationWipeClipboardOnSwitch == true
+                    }.onFailure {
+                        android.util.Log.w("NetFVP", "Isolation stop prefs update failed", it)
+                    }.getOrDefault(true)
+                    if (shouldWipe) {
+                        SafeStorageCleanerEngine.clearSensitiveClipboard(appCtx)
                     }
-                }.getOrDefault(true)
-                if (shouldWipe) {
-                    SafeStorageCleanerEngine.clearSensitiveClipboard(applicationContext)
+                    FirewallRuntimeHub.reloadVpnRules(appCtx)
+                    stopSelf(startId)
                 }
-                IsolationBoxRuntime.markSessionStoppedLocally()
-                FirewallRuntimeHub.reloadVpnRules(applicationContext)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_WIPE_CLIPBOARD -> {
@@ -155,6 +165,24 @@ class IsolationBoxService : Service() {
                 return START_STICKY
             }
             else -> {
+                val action = intent?.action
+                val isRuntimeRunning = IsolationBoxRuntime.state.value.isRunning
+                if (action == null && !isRuntimeRunning) {
+                    val appCtx = applicationContext
+                    val notification = buildNotification(appCtx)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 val notification = buildNotification(applicationContext)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     startForeground(
@@ -165,9 +193,26 @@ class IsolationBoxService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }
+                if (action == null) {
+                    serviceScope.launch {
+                        val activeInPrefs = runCatching {
+                            (applicationContext as? com.example.NetFvpApp)?.preferencesRepository
+                                ?.getSnapshot()?.isolationSessionActive == true
+                        }.getOrDefault(false)
+                        if (!activeInPrefs && !IsolationBoxRuntime.state.value.isRunning) {
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf(startId)
+                        }
+                    }
+                }
                 FirewallRuntimeHub.reloadVpnRules(applicationContext)
                 return START_STICKY
             }
         }
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
     }
 }

@@ -55,8 +55,22 @@ class RuleEvaluator {
     ): Pair<Boolean, String> {
         val execState = resolveExecutionState(rule.packageName, net)
 
-        val isStreamHoldActive = (rule.streamHoldEnabled || rule.streamMediaOnlyMode || (prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe)) &&
-            prefs.streamHoldPreserveMediaOnKillSwitch
+        val isStreamHoldActive = isStreamHoldActiveForRule(rule, prefs)
+
+        // 1a. Persistent App Isolation Box Hardening (enforced FIRST across ALL modes including GLOBAL_OVERRIDE!)
+        val isActivelyIsolated = IsolationBoxRuntime.isEffectivelyIsolated(
+            packageName = rule.packageName,
+            isolatedPackages = prefs.isolatedPackages,
+            sessionActive = prefs.isolationSessionActive
+        )
+        if (isActivelyIsolated) {
+            if (prefs.isolationAirGapOffline) {
+                return true to "Isolation Box: Air-Gap Offline active"
+            }
+            if (prefs.isolationBlockBgAndLan && execState != AppExecutionState.FOREGROUND) {
+                return true to "Isolation Box: Background blocked"
+            }
+        }
 
         val mode = prefs.effectiveNetworkOnlyMode()
         val enforceGlobalMode = when (prefs.globalRulePrecedence) {
@@ -72,25 +86,10 @@ class RuleEvaluator {
                 return true to modeBlockReason
             }
             if (prefs.globalRulePrecedence == com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE) {
-                // Global Override strictly allows/blocks based on active mode alone
+                // Global Override skips per-app network/FG/BG rules once Isolation Box & active mode pass
                 return false to "Allowed by ${mode.shortLabel} (Global Override)"
             }
             // RESPECT_APP_RULES / PER_APP_CHOICE: fall through so app's own applied rules are enforced too!
-        }
-
-        // 1a. Persistent App Isolation Box Hardening (enforced across SINKHOLE_FAST & HYBRID_TUN!)
-        val isActivelyIsolated = IsolationBoxRuntime.isEffectivelyIsolated(
-            packageName = rule.packageName,
-            isolatedPackages = prefs.isolatedPackages,
-            sessionActive = prefs.isolationSessionActive
-        )
-        if (isActivelyIsolated) {
-            if (prefs.isolationAirGapOffline) {
-                return true to "Isolation Box: Air-Gap Offline active"
-            }
-            if (prefs.isolationBlockBgAndLan && execState != AppExecutionState.FOREGROUND) {
-                return true to "Isolation Box: Background blocked"
-            }
         }
 
         // 2. NetGuard-style "Apply rules and conditions" master toggle
@@ -234,10 +233,7 @@ class RuleEvaluator {
         val inspectedDomain = packet.resolvedDomain.ifBlank { reverseMappedDomain }
         val isStreamSafe = prefs.livestreamAntiCutEnabled && rule?.isLivestreamSafe == true
         val isStreamMediaOnly = rule?.streamMediaOnlyMode == true
-        val isStreamHoldActive = (rule?.streamHoldEnabled == true || isStreamMediaOnly || isStreamSafe ||
-            rule?.streamBlockServerCutSignals == true || rule?.streamDisablePinLockTrigger == true ||
-            rule?.antiKickEnabled == true || rule?.antiBlockEnabled == true) &&
-            prefs.streamHoldPreserveMediaOnKillSwitch
+        val isStreamHoldActive = isStreamHoldActiveForRule(rule, prefs)
         val isEssentialOnlyInLockdown = prefs.effectiveNetworkOnlyMode() == com.example.data.model.NetworkOnlyMode.LOCKDOWN &&
             rule?.bypassLockdown == true &&
             rule.lockdownEssentialOnly
@@ -525,13 +521,8 @@ class RuleEvaluator {
                     executionState = execState
                 )
             }
-            if (prefs.globalRulePrecedence == com.example.data.model.GlobalRulePrecedence.GLOBAL_OVERRIDE) {
-                return EvaluationResult(
-                    decision = PacketDecision.ALLOWED,
-                    reason = "Allowed by ${activeMode.shortLabel} (Global Override)",
-                    executionState = execState
-                )
-            }
+            // GLOBAL_OVERRIDE skips only the per-app network/FG/BG matrix at step 8,
+            // keeping Isolation Box, SSRF/Exploit, DDoS, AdBlocker, and Tracker shields active.
         }
 
         // 1-stream-pin-cut. Separate per-app Anti-Block & Anti-Kick (plus legacy & Apex Zero-Trust side-channel rules)
@@ -1197,6 +1188,18 @@ class RuleEvaluator {
         )
     }
 
+    private fun isStreamHoldActiveForRule(rule: AppRuleEntity?, prefs: FirewallPreferences): Boolean {
+        if (rule == null || !prefs.streamHoldPreserveMediaOnKillSwitch) return false
+        val isStreamSafe = prefs.livestreamAntiCutEnabled && rule.isLivestreamSafe
+        return rule.streamHoldEnabled ||
+            rule.streamMediaOnlyMode ||
+            isStreamSafe ||
+            rule.streamBlockServerCutSignals ||
+            rule.streamDisablePinLockTrigger ||
+            rule.antiKickEnabled ||
+            rule.antiBlockEnabled
+    }
+
     private fun resolveExecutionState(packageName: String, net: ActiveNetworkState): AppExecutionState {
         if (!net.isScreenOn) return AppExecutionState.SCREEN_OFF
         val fg = net.foregroundPackage ?: return AppExecutionState.FOREGROUND
@@ -1616,7 +1619,7 @@ class RuleEvaluator {
         fun isStreamCutSignalHost(domain: String): Boolean {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
-            return d.contains("kick.") || d.contains("kickout") || d.contains("kick-out") ||
+            return d.startsWith("kick.") || d.contains(".kick.") || d.contains("kickout") || d.contains("kick-out") ||
                 d.contains("kick-user") || d.contains("user-kick") || d.contains("session-kick") ||
                 d.contains("room-kick") || d.contains("ctrl-kick") || d.contains("kickmsg") ||
                 d.contains("evict") || d.contains("force-exit") || d.contains("forceexit") ||
@@ -1719,7 +1722,13 @@ class RuleEvaluator {
         fun isAutoUpdateHost(domain: String): Boolean {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
-            return AUTO_UPDATE_HINTS.any { d.startsWith(it) || d.contains(".$it") || d.contains(it) }
+            return AUTO_UPDATE_HINTS.any { hint ->
+                if (hint.endsWith('.')) {
+                    d.startsWith(hint) || d.contains(".$hint")
+                } else {
+                    d.contains(hint)
+                }
+            }
         }
 
         private val WEBRTC_STUN_TURN_PORTS = setOf(3478, 3479, 5349, 5350) + (19302..19309).toSet()
@@ -1756,7 +1765,13 @@ class RuleEvaluator {
         fun isCloudExfilDropHost(domain: String): Boolean {
             val d = domain.lowercase().trimEnd('.')
             if (d.isBlank()) return false
-            return CLOUD_EXFIL_HINTS.any { d == it || d.endsWith(".$it") || d.contains(it) }
+            return CLOUD_EXFIL_HINTS.any { hint ->
+                if (hint.contains('.')) {
+                    d == hint || d.endsWith(".$hint")
+                } else {
+                    d.contains(hint)
+                }
+            }
         }
 
         // Bounded dynamic cache of resolved push/in-app server IPs so HYBRID_TUN routes & drops cached push sockets

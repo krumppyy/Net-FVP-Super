@@ -1,12 +1,41 @@
 package com.example.vpn
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Process
+import android.provider.Settings
+import android.util.Log
 import com.example.AppLockOverlayActivity
 import com.example.data.local.AppRuleEntity
 import com.example.data.model.FirewallPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+
+data class AppLockReadiness(
+    val hasUsageStatsAccess: Boolean = false,
+    val hasOverlayPermission: Boolean = false,
+    val lastError: String? = null
+) {
+    val isReadyForBackgroundLock: Boolean
+        get() = hasUsageStatsAccess && hasOverlayPermission
+
+    val statusMessage: String
+        get() = when {
+            !hasUsageStatsAccess && !hasOverlayPermission ->
+                "Requires Usage Access + Display Over Other Apps (Android 10+ blocks background lock screens without overlay permission)."
+            !hasUsageStatsAccess ->
+                "Requires Usage Access permission to detect which app is in the foreground."
+            !hasOverlayPermission ->
+                "Requires 'Display Over Other Apps' permission on Android 10+ so the lock screen can appear over locked apps."
+            lastError != null -> "Last lock launch blocked: $lastError"
+            else -> "Ready — Usage Access & overlay permissions granted."
+        }
+}
 
 /**
  * Coordinates real-time App Lock protection for individual, installed, system, and all locked apps.
@@ -24,6 +53,44 @@ object AppLockGuardMonitor {
     private val consecutiveFailedAttempts = AtomicInteger(0)
     @Volatile
     private var lockoutUntilMs: Long = 0L
+
+    private val _readiness = MutableStateFlow(AppLockReadiness())
+    val readiness: StateFlow<AppLockReadiness> = _readiness.asStateFlow()
+
+    fun checkReadiness(context: Context): AppLockReadiness {
+        val usageOk = hasUsageStatsAccess(context)
+        val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+        } else {
+            true
+        }
+        val state = AppLockReadiness(
+            hasUsageStatsAccess = usageOk,
+            hasOverlayPermission = overlayOk,
+            lastError = _readiness.value.lastError
+        )
+        _readiness.value = state
+        return state
+    }
+
+    private fun hasUsageStatsAccess(context: Context): Boolean = runCatching {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName
+            )
+        }
+        mode == AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
 
     fun onScreenTurnedOff() {
         unlockedUntilMs.clear()
@@ -91,6 +158,13 @@ object AppLockGuardMonitor {
         if (!rule.isAppLocked && !lockByPaymentMode) return
         if (isAppCurrentlyUnlocked(pkg)) return
 
+        val state = checkReadiness(context)
+        if (!state.isReadyForBackgroundLock) {
+            _readiness.value = state.copy(lastError = "Missing required permission(s) for background lock")
+            Log.w("NetFVP", "App Lock skipped for $pkg: ${state.statusMessage}")
+            return
+        }
+
         val now = System.currentTimeMillis()
         if (pkg == lastPromptedPkg && now - lastPromptedAtMs < 1500L) return
         lastPromptedPkg = pkg
@@ -107,6 +181,10 @@ object AppLockGuardMonitor {
                 putExtra(AppLockOverlayActivity.EXTRA_TARGET_APP_NAME, rule.appName)
             }
             context.startActivity(intent)
+            _readiness.value = state.copy(lastError = null)
+        }.onFailure { err ->
+            Log.w("NetFVP", "App Lock launch failed for $pkg", err)
+            _readiness.value = state.copy(lastError = err.javaClass.simpleName ?: "Launch blocked")
         }
     }
 

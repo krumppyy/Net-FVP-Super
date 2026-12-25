@@ -111,7 +111,10 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     val isPreferencesLoaded: StateFlow<Boolean> = _isPreferencesLoaded.asStateFlow()
 
     val preferences: StateFlow<FirewallPreferences> = prefsRepo.preferencesFlow
-        .onEach { _isPreferencesLoaded.value = true }
+        .onEach {
+            _isPreferencesLoaded.value = true
+            FirewallRuntimeHub.updateHumanOnlyVpnLock(it.humanOnlyVpnControl)
+        }
         .stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
@@ -147,6 +150,15 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
 
     private val _isScanningAuditLab = MutableStateFlow(false)
     val isScanningAuditLab: StateFlow<Boolean> = _isScanningAuditLab.asStateFlow()
+
+    private val _totalScanReport = MutableStateFlow<com.example.vpn.TotalScanReport?>(null)
+    val totalScanReport: StateFlow<com.example.vpn.TotalScanReport?> = _totalScanReport.asStateFlow()
+
+    private val _isRunningTotalScan = MutableStateFlow(false)
+    val isRunningTotalScan: StateFlow<Boolean> = _isRunningTotalScan.asStateFlow()
+
+    private val _lastBackupStatus = MutableStateFlow("")
+    val lastBackupStatus: StateFlow<String> = _lastBackupStatus.asStateFlow()
 
     private val _lastWeaknessAlert = MutableStateFlow<com.example.data.model.SecurityRiskWarning?>(null)
     val lastWeaknessAlert: StateFlow<com.example.data.model.SecurityRiskWarning?> = _lastWeaknessAlert.asStateFlow()
@@ -607,18 +619,198 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startFirewall() {
-        FirewallRuntimeHub.startVpnService(app)
-        emitMessage("Net FVP Super Shield armed")
+        val started = FirewallRuntimeHub.startVpnService(app, humanInitiated = true)
+        emitMessage(
+            if (started) "Net FVP Super Shield armed"
+            else "Could not start VPN service — check VPN permission and battery settings"
+        )
     }
 
     fun stopFirewall() {
-        FirewallRuntimeHub.stopVpnService(app)
-        emitMessage("Firewall Shield paused")
+        val stopped = FirewallRuntimeHub.stopVpnService(app)
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            prefsRepo.update {
+                it.copy(
+                    isFirewallEnabled = false,
+                    humanVpnTargetOn = false,
+                    lastHumanVpnToggleMs = nowMs
+                )
+            }
+        }
+        emitMessage(
+            if (stopped) "Firewall Shield paused"
+            else "Could not pause Firewall Shield"
+        )
+    }
+
+    /**
+     * Strictly invoked by the human slide-to-toggle VPN control (after OS VPN consent if turning ON).
+     * Never called by boot receivers, watchdogs, Auto-Fix, resets, or backup imports.
+     */
+    fun setFirewallByHumanSlider(turnOn: Boolean) {
+        if (!turnOn) {
+            // Immediately tear down the real kernel TUN and cancel resurrection timers before suspending on DataStore
+            val stopped = FirewallRuntimeHub.stopVpnService(app)
+            emitMessage(
+                if (stopped) "VPN Firewall turned OFF by your slide"
+                else "Could not pause VPN service"
+            )
+            viewModelScope.launch {
+                val nowMs = System.currentTimeMillis()
+                prefsRepo.update {
+                    it.copy(
+                        isFirewallEnabled = false,
+                        humanVpnTargetOn = false,
+                        lastHumanVpnToggleMs = nowMs
+                    )
+                }
+            }
+            return
+        }
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            prefsRepo.update {
+                it.copy(
+                    humanVpnTargetOn = true,
+                    lastHumanVpnToggleMs = nowMs
+                )
+            }
+            val started = FirewallRuntimeHub.startVpnService(app, humanInitiated = true)
+            if (started) {
+                emitMessage("VPN Firewall turned ON by your slide")
+            } else {
+                prefsRepo.update {
+                    it.copy(
+                        isFirewallEnabled = false,
+                        humanVpnTargetOn = false
+                    )
+                }
+                emitMessage("Could not start VPN service — check VPN permission and battery settings")
+            }
+        }
+    }
+
+    fun setHumanOnlyVpnControl(enabled: Boolean) {
+        FirewallRuntimeHub.updateHumanOnlyVpnLock(enabled)
+        updatePreferences { it.copy(humanOnlyVpnControl = enabled) }
+        emitMessage(
+            if (enabled) "Human-Only VPN Lock ON — only the slider can toggle VPN"
+            else "Human-Only VPN Lock OFF — boot/watchdog may restart VPN"
+        )
+    }
+
+    fun runTotalScan() {
+        if (_isRunningTotalScan.value) return
+        viewModelScope.launch {
+            _isRunningTotalScan.value = true
+            try {
+                val report = withContext(Dispatchers.Default) {
+                    val prefs = preferences.value
+                    val rules = appRules.value
+                    val vpnRunning = isVpnRunning.value
+                    val hasVpnConsent = android.net.VpnService.prepare(app) == null
+                    val wifiReport = com.example.vpn.WifiSecurityGuard.inspect(app)
+                    val appLockReadiness = AppLockGuardMonitor.checkReadiness(app)
+                    val competingVpns = detectedVpns.value.size
+                    _wifiSecurityReport.value = wifiReport
+                    com.example.vpn.TotalScanEngine.evaluateSnapshot(
+                        prefs = prefs,
+                        appRules = rules,
+                        isVpnRunning = vpnRunning,
+                        hasVpnConsent = hasVpnConsent,
+                        permissions = permissionReadiness.value,
+                        appLockReadiness = appLockReadiness,
+                        activeNetwork = activeNetwork.value,
+                        wifiReport = wifiReport,
+                        competingVpnCount = competingVpns
+                    )
+                }
+                _totalScanReport.value = report
+            } finally {
+                _isRunningTotalScan.value = false
+            }
+        }
+    }
+
+    fun autoFixAllTotalScanFlaws() {
+        val currentReport = _totalScanReport.value ?: return
+        val fixable = currentReport.flaws.filter { it.canAutoFix }
+        if (fixable.isEmpty()) {
+            emitMessage("No auto-fixable flaws left — remaining items need manual action.")
+            return
+        }
+        viewModelScope.launch {
+            val prefsNow = preferences.value
+            val rulesNow = appRules.value
+            val result = withContext(Dispatchers.Default) {
+                com.example.vpn.TotalScanEngine.applyAllAutoFixes(prefsNow, rulesNow, fixable)
+            }
+            // Strictly preserve human-only VPN state even after prefsRepo update
+            prefsRepo.update { current ->
+                result.updatedPrefs.copy(
+                    isFirewallEnabled = current.isFirewallEnabled,
+                    humanVpnTargetOn = current.humanVpnTargetOn,
+                    lastHumanVpnToggleMs = current.lastHumanVpnToggleMs
+                )
+            }
+            if (result.updatedRules != rulesNow) {
+                repository.upsertRulesBatch(result.updatedRules)
+            }
+            FirewallRuntimeHub.updateHumanOnlyVpnLock(result.updatedPrefs.humanOnlyVpnControl)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage(
+                "Auto-Fixed ${result.fixedCount} flaw(s). VPN ON/OFF unchanged (human-only slider)."
+            )
+            runTotalScan()
+        }
+    }
+
+    fun fixSingleTotalScanFlaw(flaw: com.example.vpn.TotalScanFlaw) {
+        if (!flaw.canAutoFix) {
+            emitMessage(flaw.manualHint.ifBlank { "This item requires manual action." })
+            return
+        }
+        viewModelScope.launch {
+            val prefsNow = preferences.value
+            val rulesNow = appRules.value
+            val result = withContext(Dispatchers.Default) {
+                com.example.vpn.TotalScanEngine.applyAutoFix(prefsNow, rulesNow, flaw)
+            }
+            prefsRepo.update { current ->
+                result.updatedPrefs.copy(
+                    isFirewallEnabled = current.isFirewallEnabled,
+                    humanVpnTargetOn = current.humanVpnTargetOn,
+                    lastHumanVpnToggleMs = current.lastHumanVpnToggleMs
+                )
+            }
+            if (result.updatedRules != rulesNow) {
+                repository.upsertRulesBatch(result.updatedRules)
+            }
+            FirewallRuntimeHub.updateHumanOnlyVpnLock(result.updatedPrefs.humanOnlyVpnControl)
+            FirewallRuntimeHub.reloadVpnRules(app)
+            emitMessage("Fixed: ${flaw.title}")
+            runTotalScan()
+        }
+    }
+
+    fun resetScopeToDefaults(scope: com.example.data.model.ResetScope) {
+        viewModelScope.launch {
+            repository.resetScopeToDefaults(scope)
+            if (scope == com.example.data.model.ResetScope.PAGE_SETTINGS ||
+                scope == com.example.data.model.ResetScope.FN_VPN_HUMAN_LOCK
+            ) {
+                FirewallRuntimeHub.updateHumanOnlyVpnLock(true)
+            }
+            FirewallRuntimeHub.reloadVpnRules(app)
+            refreshPermissionProfiles()
+            emitMessage("Reset ${scope.title} to default (VPN ON/OFF unchanged).")
+        }
     }
 
     fun toggleLockdownMode() {
         viewModelScope.launch {
-            val next = !preferences.value.isLockdownMode
+            val next = preferences.value.effectiveNetworkOnlyMode() != com.example.data.model.NetworkOnlyMode.LOCKDOWN
             val nextMode = if (next) com.example.data.model.NetworkOnlyMode.LOCKDOWN else com.example.data.model.NetworkOnlyMode.ALL_NETWORKS
             prefsRepo.update { it.copy(isLockdownMode = next, networkOnlyMode = nextMode) }
             FirewallRuntimeHub.reloadVpnRules(app)
@@ -2751,19 +2943,34 @@ class FirewallViewModel(application: Application) : AndroidViewModel(application
     fun exportBackup(uri: Uri) {
         viewModelScope.launch {
             val result = repository.exportBackupJson(uri)
-            result.onSuccess { count -> emitMessage("Exported backup ($count rules saved)") }
-                .onFailure { err -> emitMessage("Backup failed: ${err.message}") }
+            val stamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date())
+            result.onSuccess { count ->
+                val msg = "Backup exported at $stamp ($count rules & settings saved)"
+                _lastBackupStatus.value = msg
+                emitMessage(msg)
+            }.onFailure { err ->
+                val msg = "Backup failed: ${err.message}"
+                _lastBackupStatus.value = msg
+                emitMessage(msg)
+            }
         }
     }
 
     fun importBackup(uri: Uri) {
         viewModelScope.launch {
             val result = repository.importBackupJson(uri)
+            val stamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date())
             result.onSuccess { count ->
                 FirewallRuntimeHub.reloadVpnRules(app)
-                emitMessage("Restored backup ($count rules imported)")
+                val msg = "Backup imported at $stamp ($count rules restored · VPN ON/OFF unchanged)"
+                _lastBackupStatus.value = msg
+                emitMessage(msg)
             }.onFailure { err ->
-                emitMessage("Restore failed: ${err.message}")
+                val msg = "Restore failed: ${err.message}"
+                _lastBackupStatus.value = msg
+                emitMessage(msg)
             }
         }
     }

@@ -32,8 +32,10 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +67,7 @@ import com.example.data.local.DnsBlocklistEntity
 import com.example.data.model.DohProvider
 import com.example.data.model.FirewallPreferences
 import com.example.data.model.NetworkOnlyMode
+import com.example.data.model.ResetScope
 import com.example.ui.components.AppGranularRuleDrawer
 import com.example.ui.components.AppIconCache
 import com.example.ui.components.summarizeAppliedLockdownRules
@@ -86,7 +90,8 @@ fun SimpleRulesScreen(
     onSetLockdownBypass: (String, Boolean) -> Unit,
     onSetFollowGlobalMode: (String, Boolean) -> Unit,
     onResetApp: (String) -> Unit,
-    onOpenOsPermissions: (String) -> Unit
+    onOpenOsPermissions: (String) -> Unit,
+    onResetRulesPage: () -> Unit = {}
 ) {
     val tactical = LocalTacticalColors.current
     val isLockdownOn = prefs.effectiveNetworkOnlyMode() == NetworkOnlyMode.LOCKDOWN
@@ -97,6 +102,7 @@ fun SimpleRulesScreen(
 
     var domainInput by remember { mutableStateOf("") }
     var showCustomDomains by remember { mutableStateOf(false) }
+    var showResetRulesDialog by remember { mutableStateOf(false) }
 
     val customDnsRules = remember(dnsRules) {
         dnsRules.filter { it.category == "CUSTOM" }
@@ -126,6 +132,21 @@ fun SimpleRulesScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0. Reset Rules Page bar
+        item {
+            OutlinedButton(
+                onClick = { showResetRulesDialog = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("rules_reset_page_button")
+            ) {
+                Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Reset Rules Page to Default")
+            }
+        }
+
         // 1. Push Messaging Blocker
         item {
             SimpleCard(title = "Push Messaging Blocker", icon = Icons.Filled.NotificationsOff) {
@@ -383,6 +404,34 @@ fun SimpleRulesScreen(
                 onOpenOsPermissions = onOpenOsPermissions
             )
         }
+    }
+
+    if (showResetRulesDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetRulesDialog = false },
+            icon = { Icon(Icons.Filled.RestartAlt, contentDescription = null) },
+            title = { Text("Reset ${ResetScope.PAGE_RULES.title}?") },
+            text = { Text(ResetScope.PAGE_RULES.description) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetRulesDialog = false
+                        onResetRulesPage()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("rules_reset_confirm_button")
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetRulesDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

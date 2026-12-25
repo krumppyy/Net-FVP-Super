@@ -18,11 +18,34 @@ class NetFvpTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (FirewallRuntimeHub.isVpnRunning.value) {
-            FirewallRuntimeHub.stopVpnService(this)
+        val app = applicationContext as? com.example.NetFvpApp
+        val humanLocked = app?.let {
+            FirewallRuntimeHub.lastKnownHumanOnlyVpnLock.value
+        } ?: true
+        if (humanLocked) {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val pi = android.app.PendingIntent.getActivity(
+                    this,
+                    0,
+                    intent,
+                    android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                startActivityAndCollapse(pi)
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(intent)
+            }
+            refreshTileState()
+            return
+        }
+        val targetRunning: Boolean? = if (FirewallRuntimeHub.isVpnRunning.value) {
+            if (FirewallRuntimeHub.stopVpnService(this)) false else null
         } else {
             if (VpnService.prepare(this) == null) {
-                FirewallRuntimeHub.startVpnService(this)
+                if (FirewallRuntimeHub.startVpnService(this, humanInitiated = true)) true else null
             } else {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -39,14 +62,15 @@ class NetFvpTileService : TileService() {
                     @Suppress("DEPRECATION")
                     startActivityAndCollapse(intent)
                 }
+                null
             }
         }
-        refreshTileState()
+        refreshTileState(overrideRunning = targetRunning)
     }
 
-    private fun refreshTileState() {
+    private fun refreshTileState(overrideRunning: Boolean? = null) {
         val tile = qsTile ?: return
-        val running = FirewallRuntimeHub.isVpnRunning.value
+        val running = overrideRunning ?: FirewallRuntimeHub.isVpnRunning.value
         tile.state = if (running) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = if (running) "Net FVP ON" else "Net FVP OFF"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

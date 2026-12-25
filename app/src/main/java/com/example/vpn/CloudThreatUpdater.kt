@@ -7,11 +7,14 @@ import com.example.data.model.AvCloudSyncResult
 import com.example.data.model.BlocklistCategory
 import com.example.data.model.CloudFeedStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 /**
  * Functional Zero-Google Multi-Provider Cloud Threat Database Sync Engine.
@@ -135,13 +138,15 @@ object CloudThreatUpdater {
             }
         }
 
-        // Sync MalwareBazaar keyless recent SHA-256 malware file hashes
+        // Abuse.ch MalwareBazaar export now requires an Auth-Key for many clients; skip cleanly on 401/403
         val (rawHashes, hashStatus) = fetchFeedBounded(MALWARE_BAZAAR_SHA256_URL)
         val parsedHashes = if (rawHashes != null) {
             parseSha256FeedLines(rawHashes, MAX_HASHES_PER_SYNC)
         } else {
             emptyList()
         }
+        val hashAuthRequired = hashStatus == "HTTP 401" || hashStatus == "HTTP 403"
+        val totalAttemptedFeeds = if (hashAuthRequired) DOMAIN_FEEDS.size else DOMAIN_FEEDS.size + 1
         if (parsedHashes.isNotEmpty()) {
             saveCachedSha256Set(context, parsedHashes)
             successfulFeeds++
@@ -161,7 +166,11 @@ object CloudThreatUpdater {
                     feedType = "Recent Malware SHA-256",
                     ok = false,
                     entriesLoaded = 0,
-                    detail = hashStatus
+                    detail = if (hashAuthRequired) {
+                        "$hashStatus · Auth-Key required (skipped; keyless feeds active)"
+                    } else {
+                        hashStatus
+                    }
                 )
             )
         }
@@ -204,32 +213,48 @@ object CloudThreatUpdater {
             addedHashes = parsedHashes.size,
             totalCloudSignatures = totalSignatures,
             success = true,
-            summary = "Synced $successfulFeeds/${DOMAIN_FEEDS.size + 1} free feeds: ${entities.size} malware domains + ${parsedHashes.size} SHA-256 hashes ($totalSignatures total).",
+            summary = "Synced $successfulFeeds/$totalAttemptedFeeds keyless feeds: ${entities.size} malware domains + ${parsedHashes.size} SHA-256 hashes ($totalSignatures total).",
             feedStatuses = feedStatuses
         )
     }
 
-    private fun fetchFeedBounded(url: String): Pair<String?, String> = runCatching {
+    private suspend fun fetchFeedBounded(url: String): Pair<String?, String> {
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0")
+            .header("User-Agent", "NetFVPSuper/1.0")
             .get()
             .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val code = resp.code
-            if (!resp.isSuccessful) return@use null to "HTTP $code"
-            val body = resp.body ?: return@use null to "Empty body"
-            val text = body.source().use { source ->
-                source.request(MAX_RESPONSE_BYTES.toLong())
-                val buf = source.buffer
-                val bytesToRead = minOf(buf.size, MAX_RESPONSE_BYTES.toLong())
-                buf.readUtf8(bytesToRead)
+        val call = httpClient.newCall(req)
+        val completionHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+        return try {
+            runCatching {
+                call.execute().use { resp ->
+                    val code = resp.code
+                    if (!resp.isSuccessful) return@use null to "HTTP $code"
+                    val body = resp.body ?: return@use null to "Empty body"
+                    val text = body.source().use { source ->
+                        source.request(MAX_RESPONSE_BYTES.toLong())
+                        val buf = source.buffer
+                        val bytesToRead = minOf(buf.size, MAX_RESPONSE_BYTES.toLong())
+                        buf.readUtf8(bytesToRead)
+                    }
+                    text to "HTTP $code OK"
+                }
+            }.getOrElse { err ->
+                null to (err.javaClass.simpleName ?: "Network error")
             }
-            text to "HTTP $code OK"
+        } finally {
+            completionHandle?.dispose()
         }
-    }.getOrElse { err ->
-        null to (err.javaClass.simpleName ?: "Network error")
     }
+
+    internal fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    internal fun isAuthRequiredStatus(status: String): Boolean =
+        status == "HTTP 401" || status == "HTTP 403"
 
     /**
      * Parses hosts entries (`0.0.0.0 d`, `127.0.0.1 d`), Adblock rules (`||d^`), plain domain lists,

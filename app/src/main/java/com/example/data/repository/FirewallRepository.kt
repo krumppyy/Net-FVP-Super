@@ -1484,6 +1484,43 @@ class FirewallRepository(
                 lockdownAllowForeground = true,
                 lockdownAllowBackground = false,
                 allowAdsOverride = false,
+                lockdownEssentialOnly = true,
+                streamHoldEnabled = false,
+                blockIpSharing = false,
+                blockLocationSharing = false,
+                blockPushForeground = false,
+                blockPushBackground = false,
+                blockPushInApp = false,
+                blockOverlayTriggers = false,
+                streamMediaOnlyMode = false,
+                blockIncomingData = false,
+                blockOutgoingData = false,
+                noLogPolicy = false,
+                blockLogSharing = false,
+                streamDisablePinLockTrigger = false,
+                streamBlockServerCutSignals = false,
+                streamBlockOverlayEnabled = false,
+                blockShortConnections = false,
+                blockWriteSettings = false,
+                blockOtherAppAccess = false,
+                blockAdsPerApp = false,
+                blockDirectRawIp = false,
+                blockBlurScreenOverlay = false,
+                blockGooglePlayServices = false,
+                blockOtherVpnAccess = false,
+                blockCleartextHttpPerApp = false,
+                blockQuicPerApp = false,
+                routeThroughVpn = true,
+                perAppKillSwitch = false,
+                blockTelemetryFingerprinting = false,
+                blockAutoUpdateEndpoints = false,
+                blockWebRtcStunTurn = false,
+                blockSmtpMailRelay = false,
+                blockRemoteDesktopP2p = false,
+                blockCloudStorageExfil = false,
+                antiKickEnabled = false,
+                antiBlockEnabled = false,
+                followGlobalMode = true,
                 isCustomConfigured = false,
                 lastUpdatedMs = System.currentTimeMillis()
             )
@@ -1603,12 +1640,7 @@ class FirewallRepository(
         category: BlocklistCategory = BlocklistCategory.CUSTOM,
         isAllowException: Boolean = false
     ) {
-        val cleaned = domain.trim().lowercase()
-            .removePrefix("https://")
-            .removePrefix("http://")
-        // Preserve both IPv4 (/0..32) and IPv6 (/0..128) CIDR suffixes while stripping URL paths like example.com/ads
-        val isCidr = com.example.vpn.PacketInspector.isValidIpCidr(cleaned)
-        val normalized = if (isCidr) cleaned else cleaned.substringBefore("/")
+        val normalized = normalizeDnsRuleInput(domain)
         if (normalized.isBlank()) return
         dnsBlocklistDao.upsert(
             DnsBlocklistEntity(
@@ -1634,122 +1666,15 @@ class FirewallRepository(
             val endpoints = endpointRuleDao.getAllSnapshot()
             val dnsRules = dnsBlocklistDao.getEnabledSnapshot().filter { it.isUserCustom }
 
-            val root = JSONObject().apply {
-                put("format", "net_fvp_super_backup_v3")
+            val baseJson = buildNonSensitiveSettingsPayloadJson(
+                prefs = prefs,
+                rules = rules,
+                endpoints = endpoints,
+                customDns = dnsRules
+            )
+            val root = JSONObject(baseJson).apply {
+                put("format", "net_fvp_super_backup_v4")
                 put("exportedAtMs", System.currentTimeMillis())
-                put("preferences", JSONObject().apply {
-                    put("engineMode", prefs.engineMode.name)
-                    put("posture", prefs.posture.name)
-                    put("activeProfile", prefs.activeProfile.name)
-                    put("isLockdownMode", prefs.isLockdownMode)
-                    put("autoStartOnBoot", prefs.autoStartOnBoot)
-                    put("ipv6LeakProtection", prefs.ipv6LeakProtection)
-                    put("captivePortalBypass", prefs.captivePortalBypass)
-                    put("lockAllMobileData", prefs.lockAllMobileData)
-                    put("lockSim1Global", prefs.lockSim1Global)
-                    put("lockSim2Global", prefs.lockSim2Global)
-                    put("block2gDowngradeGlobal", prefs.block2gDowngradeGlobal)
-                    put("adBlockerGlobalEnabled", prefs.adBlockerGlobalEnabled)
-                    put("blockHomographPhishingDns", prefs.blockHomographPhishingDns)
-                    put("proxyChainEnabled", prefs.proxyChainEnabled)
-                    put("proxyProtocol", prefs.proxyProtocol.name)
-                    put("proxyHost", prefs.proxyHost)
-                    put("proxyPort", prefs.proxyPort)
-                    put("proxyBypassLocalLan", prefs.proxyBypassLocalLan)
-                    put("blockBackgroundTrackersGlobal", prefs.blockBackgroundTrackersGlobal)
-                    put("blockForegroundTrackersGlobal", prefs.blockForegroundTrackersGlobal)
-                    put("blockNearbyLanGlobal", prefs.blockNearbyLanGlobal)
-                    put("blockMdns", prefs.blockMdns)
-                    put("blockSsdpUpnp", prefs.blockSsdpUpnp)
-                    put("blockNetbiosLlmnr", prefs.blockNetbiosLlmnr)
-                    put("blockCastDiscovery", prefs.blockCastDiscovery)
-                    put("blockPrivateLanSubnets", prefs.blockPrivateLanSubnets)
-                    put("blockPlaintextHttp", prefs.blockPlaintextHttp)
-                    put("blockDnsBypassPorts", prefs.blockDnsBypassPorts)
-                    put("blockDangerousPorts", prefs.blockDangerousPorts)
-                    put("blockQuicUdp443", prefs.blockQuicUdp443)
-                    put("blockDohCanaryAndResolvers", prefs.blockDohCanaryAndResolvers)
-                    put("blockStunWebRtcLeaks", prefs.blockStunWebRtcLeaks)
-                    put("blockCloudC2Abuse", prefs.blockCloudC2Abuse)
-                    put("antiTapjackingEnabled", prefs.antiTapjackingEnabled)
-                    put("screenPrivacyFlagSecure", prefs.screenPrivacyFlagSecure)
-                    put("quarantineNewInstalledApps", prefs.quarantineNewInstalledApps)
-                    put("nightScheduleEnabled", prefs.nightScheduleEnabled)
-                    put("nightStartHour", prefs.nightStartHour)
-                    put("nightEndHour", prefs.nightEndHour)
-                    put("ddosProtectionEnabled", prefs.ddosProtectionEnabled)
-                    put("ddosPpsThreshold", prefs.ddosPpsThreshold)
-                    put("portScanDetectionEnabled", prefs.portScanDetectionEnabled)
-                    put("wifiEvilTwinMonitorEnabled", prefs.wifiEvilTwinMonitorEnabled)
-                    put("dohEnabled", prefs.dohEnabled)
-                    put("dohProvider", prefs.dohProvider.name)
-                    put("customDohUrl", prefs.customDohUrl)
-                    put("categoryTrackersEnabled", prefs.categoryTrackersEnabled)
-                    put("categoryTelemetryEnabled", prefs.categoryTelemetryEnabled)
-                    put("categoryAdsEnabled", prefs.categoryAdsEnabled)
-                    put("categoryMalwareEnabled", prefs.categoryMalwareEnabled)
-                    put("categoryCryptoEnabled", prefs.categoryCryptoEnabled)
-                    put("appRowLayoutMode", prefs.appRowLayoutMode.name)
-                    put("isSimpleUiMode", prefs.isSimpleUiMode)
-                    put("isolatedPackages", JSONArray().apply { prefs.isolatedPackages.forEach { put(it) } })
-                    put("isolationStripAdsTrackers", prefs.isolationStripAdsTrackers)
-                    put("isolationBlockBgAndLan", prefs.isolationBlockBgAndLan)
-                    put("isolationBlockCleartextQuicStun", prefs.isolationBlockCleartextQuicStun)
-                    put("isolationAirGapOffline", prefs.isolationAirGapOffline)
-                    put("isolationWipeClipboardOnSwitch", prefs.isolationWipeClipboardOnSwitch)
-                    put("cleanerAutoScanOnOpen", prefs.cleanerAutoScanOnOpen)
-                    put("cleanerDailyAutoCheckEnabled", prefs.cleanerDailyAutoCheckEnabled)
-                    put("theme", prefs.theme.name)
-                    put("dynamicMaterialYou", prefs.dynamicMaterialYou)
-                })
-                put("appRules", JSONArray().apply {
-                    rules.forEach { r ->
-                        put(JSONObject().apply {
-                            put("packageName", r.packageName)
-                            put("allowWifi", r.allowWifi)
-                            put("allowSim1", r.allowSim1)
-                            put("allowSim2", r.allowSim2)
-                            put("allowOtherNetwork", r.allowOtherNetwork)
-                            put("allowRoaming", r.allowRoaming)
-                            put("allow2G", r.allow2G)
-                            put("allow3G", r.allow3G)
-                            put("allow4G", r.allow4G)
-                            put("allow5G", r.allow5G)
-                            put("allowForeground", r.allowForeground)
-                            put("allowBackground", r.allowBackground)
-                            put("allowScreenOff", r.allowScreenOff)
-                            put("blockForegroundTrackers", r.blockForegroundTrackers)
-                            put("blockBackgroundTrackers", r.blockBackgroundTrackers)
-                            put("allowLanNearby", r.allowLanNearby)
-                            put("applyRules", r.applyRules)
-                            put("bypassLockdown", r.bypassLockdown)
-                            put("lockdownAllowForeground", r.lockdownAllowForeground)
-                            put("lockdownAllowBackground", r.lockdownAllowBackground)
-                            put("allowAdsOverride", r.allowAdsOverride)
-                            put("isAppLocked", r.isAppLocked)
-                            put("isCustomConfigured", r.isCustomConfigured)
-                        })
-                    }
-                })
-                put("endpointRules", JSONArray().apply {
-                    endpoints.forEach { e ->
-                        put(JSONObject().apply {
-                            put("packageName", e.packageName)
-                            put("hostOrIp", e.hostOrIp)
-                            put("port", e.port)
-                            put("action", e.action)
-                        })
-                    }
-                })
-                put("customDnsRules", JSONArray().apply {
-                    dnsRules.forEach { d ->
-                        put(JSONObject().apply {
-                            put("domain", d.domain)
-                            put("category", d.category)
-                            put("isAllowException", d.isAllowException)
-                        })
-                    }
-                })
             }
 
             context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -1761,8 +1686,21 @@ class FirewallRepository(
 
     suspend fun importBackupJson(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                ?: error("Unable to open backup file")
+            val maxBytes = 5 * 1024 * 1024
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    require(total <= maxBytes) { "Backup file exceeds 5 MB limit" }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: error("Unable to open backup file")
+            val content = String(bytes, Charsets.UTF_8)
             val root = JSONObject(content)
             require(root.optString("format").startsWith("net_fvp_super_backup")) {
                 "Unsupported backup format"
@@ -1779,78 +1717,7 @@ class FirewallRepository(
                     }
                 }
                 preferences.update { cur ->
-                    cur.copy(
-                        engineMode = runCatching { EngineMode.valueOf(p.optString("engineMode")) }
-                            .getOrDefault(cur.engineMode),
-                        posture = runCatching { FirewallPosture.valueOf(p.optString("posture")) }
-                            .getOrDefault(cur.posture),
-                        activeProfile = runCatching { TacticalProfile.valueOf(p.optString("activeProfile")) }
-                            .getOrDefault(cur.activeProfile),
-                        isLockdownMode = p.optBoolean("isLockdownMode", cur.isLockdownMode),
-                        autoStartOnBoot = p.optBoolean("autoStartOnBoot", cur.autoStartOnBoot),
-                        ipv6LeakProtection = p.optBoolean("ipv6LeakProtection", cur.ipv6LeakProtection),
-                        captivePortalBypass = p.optBoolean("captivePortalBypass", cur.captivePortalBypass),
-                        lockAllMobileData = p.optBoolean("lockAllMobileData", cur.lockAllMobileData),
-                        lockSim1Global = p.optBoolean("lockSim1Global", cur.lockSim1Global),
-                        lockSim2Global = p.optBoolean("lockSim2Global", cur.lockSim2Global),
-                        block2gDowngradeGlobal = p.optBoolean("block2gDowngradeGlobal", cur.block2gDowngradeGlobal),
-                        adBlockerGlobalEnabled = p.optBoolean("adBlockerGlobalEnabled", cur.adBlockerGlobalEnabled),
-                        blockHomographPhishingDns = p.optBoolean("blockHomographPhishingDns", cur.blockHomographPhishingDns),
-                        proxyChainEnabled = p.optBoolean("proxyChainEnabled", cur.proxyChainEnabled),
-                        proxyProtocol = runCatching { ProxyProtocol.valueOf(p.optString("proxyProtocol")) }
-                            .getOrDefault(cur.proxyProtocol),
-                        proxyHost = p.optString("proxyHost", cur.proxyHost),
-                        proxyPort = p.optInt("proxyPort", cur.proxyPort).coerceIn(1, 65535),
-                        proxyBypassLocalLan = p.optBoolean("proxyBypassLocalLan", cur.proxyBypassLocalLan),
-                        blockBackgroundTrackersGlobal = p.optBoolean("blockBackgroundTrackersGlobal", cur.blockBackgroundTrackersGlobal),
-                        blockForegroundTrackersGlobal = p.optBoolean("blockForegroundTrackersGlobal", cur.blockForegroundTrackersGlobal),
-                        blockNearbyLanGlobal = p.optBoolean("blockNearbyLanGlobal", cur.blockNearbyLanGlobal),
-                        blockMdns = p.optBoolean("blockMdns", cur.blockMdns),
-                        blockSsdpUpnp = p.optBoolean("blockSsdpUpnp", cur.blockSsdpUpnp),
-                        blockNetbiosLlmnr = p.optBoolean("blockNetbiosLlmnr", cur.blockNetbiosLlmnr),
-                        blockCastDiscovery = p.optBoolean("blockCastDiscovery", cur.blockCastDiscovery),
-                        blockPrivateLanSubnets = p.optBoolean("blockPrivateLanSubnets", cur.blockPrivateLanSubnets),
-                        blockPlaintextHttp = p.optBoolean("blockPlaintextHttp", cur.blockPlaintextHttp),
-                        blockDnsBypassPorts = p.optBoolean("blockDnsBypassPorts", cur.blockDnsBypassPorts),
-                        blockDangerousPorts = p.optBoolean("blockDangerousPorts", cur.blockDangerousPorts),
-                        blockQuicUdp443 = p.optBoolean("blockQuicUdp443", cur.blockQuicUdp443),
-                        blockDohCanaryAndResolvers = p.optBoolean("blockDohCanaryAndResolvers", cur.blockDohCanaryAndResolvers),
-                        blockStunWebRtcLeaks = p.optBoolean("blockStunWebRtcLeaks", cur.blockStunWebRtcLeaks),
-                        blockCloudC2Abuse = p.optBoolean("blockCloudC2Abuse", cur.blockCloudC2Abuse),
-                        antiTapjackingEnabled = p.optBoolean("antiTapjackingEnabled", cur.antiTapjackingEnabled),
-                        screenPrivacyFlagSecure = p.optBoolean("screenPrivacyFlagSecure", cur.screenPrivacyFlagSecure),
-                        quarantineNewInstalledApps = p.optBoolean("quarantineNewInstalledApps", cur.quarantineNewInstalledApps),
-                        nightScheduleEnabled = p.optBoolean("nightScheduleEnabled", cur.nightScheduleEnabled),
-                        nightStartHour = p.optInt("nightStartHour", cur.nightStartHour),
-                        nightEndHour = p.optInt("nightEndHour", cur.nightEndHour),
-                        ddosProtectionEnabled = p.optBoolean("ddosProtectionEnabled", cur.ddosProtectionEnabled),
-                        ddosPpsThreshold = p.optInt("ddosPpsThreshold", cur.ddosPpsThreshold),
-                        portScanDetectionEnabled = p.optBoolean("portScanDetectionEnabled", cur.portScanDetectionEnabled),
-                        wifiEvilTwinMonitorEnabled = p.optBoolean("wifiEvilTwinMonitorEnabled", cur.wifiEvilTwinMonitorEnabled),
-                        dohEnabled = p.optBoolean("dohEnabled", cur.dohEnabled),
-                        dohProvider = runCatching { DohProvider.valueOf(p.optString("dohProvider")) }
-                            .getOrDefault(cur.dohProvider),
-                        customDohUrl = p.optString("customDohUrl", cur.customDohUrl),
-                        categoryTrackersEnabled = p.optBoolean("categoryTrackersEnabled", cur.categoryTrackersEnabled),
-                        categoryTelemetryEnabled = p.optBoolean("categoryTelemetryEnabled", cur.categoryTelemetryEnabled),
-                        categoryAdsEnabled = p.optBoolean("categoryAdsEnabled", cur.categoryAdsEnabled),
-                        categoryMalwareEnabled = p.optBoolean("categoryMalwareEnabled", cur.categoryMalwareEnabled),
-                        categoryCryptoEnabled = p.optBoolean("categoryCryptoEnabled", cur.categoryCryptoEnabled),
-                        appRowLayoutMode = runCatching { AppRowLayoutMode.valueOf(p.optString("appRowLayoutMode")) }
-                            .getOrDefault(cur.appRowLayoutMode),
-                        isSimpleUiMode = p.optBoolean("isSimpleUiMode", cur.isSimpleUiMode),
-                        isolatedPackages = restoredIsolated ?: cur.isolatedPackages,
-                        isolationStripAdsTrackers = p.optBoolean("isolationStripAdsTrackers", cur.isolationStripAdsTrackers),
-                        isolationBlockBgAndLan = p.optBoolean("isolationBlockBgAndLan", cur.isolationBlockBgAndLan),
-                        isolationBlockCleartextQuicStun = p.optBoolean("isolationBlockCleartextQuicStun", cur.isolationBlockCleartextQuicStun),
-                        isolationAirGapOffline = p.optBoolean("isolationAirGapOffline", cur.isolationAirGapOffline),
-                        isolationWipeClipboardOnSwitch = p.optBoolean("isolationWipeClipboardOnSwitch", cur.isolationWipeClipboardOnSwitch),
-                        cleanerAutoScanOnOpen = p.optBoolean("cleanerAutoScanOnOpen", cur.cleanerAutoScanOnOpen),
-                        cleanerDailyAutoCheckEnabled = p.optBoolean("cleanerDailyAutoCheckEnabled", cur.cleanerDailyAutoCheckEnabled),
-                        theme = runCatching { AppThemeOption.valueOf(p.optString("theme")) }
-                            .getOrDefault(cur.theme),
-                        dynamicMaterialYou = p.optBoolean("dynamicMaterialYou", cur.dynamicMaterialYou)
-                    )
+                    applyNonSensitivePreferences(cur, p, restoredIsolated)
                 }
                 if (restoredIsolated != null) {
                     IsolationBoxRuntime.syncIsolatedPackages(context, restoredIsolated)
@@ -1862,35 +1729,10 @@ class FirewallRepository(
             val appRulesArr = root.optJSONArray("appRules")
             if (appRulesArr != null) {
                 for (i in 0 until appRulesArr.length()) {
-                    val obj = appRulesArr.getJSONObject(i)
-                    val pkg = obj.optString("packageName")
+                    val obj = appRulesArr.optJSONObject(i) ?: continue
+                    val pkg = obj.optString("packageName").trim()
                     val base = existingRules[pkg] ?: continue
-                    batchRules.add(
-                        base.copy(
-                            allowWifi = obj.optBoolean("allowWifi", base.allowWifi),
-                            allowSim1 = obj.optBoolean("allowSim1", base.allowSim1),
-                            allowSim2 = obj.optBoolean("allowSim2", base.allowSim2),
-                            allowOtherNetwork = obj.optBoolean("allowOtherNetwork", base.allowOtherNetwork),
-                            allowRoaming = obj.optBoolean("allowRoaming", base.allowRoaming),
-                            allow2G = obj.optBoolean("allow2G", base.allow2G),
-                            allow3G = obj.optBoolean("allow3G", base.allow3G),
-                            allow4G = obj.optBoolean("allow4G", base.allow4G),
-                            allow5G = obj.optBoolean("allow5G", base.allow5G),
-                            allowForeground = obj.optBoolean("allowForeground", base.allowForeground),
-                            allowBackground = obj.optBoolean("allowBackground", base.allowBackground),
-                            allowScreenOff = obj.optBoolean("allowScreenOff", base.allowScreenOff),
-                            blockForegroundTrackers = obj.optBoolean("blockForegroundTrackers", base.blockForegroundTrackers),
-                            blockBackgroundTrackers = obj.optBoolean("blockBackgroundTrackers", base.blockBackgroundTrackers),
-                            allowLanNearby = obj.optBoolean("allowLanNearby", base.allowLanNearby),
-                            applyRules = obj.optBoolean("applyRules", base.applyRules),
-                            bypassLockdown = obj.optBoolean("bypassLockdown", base.bypassLockdown),
-                            lockdownAllowForeground = obj.optBoolean("lockdownAllowForeground", base.lockdownAllowForeground),
-                            lockdownAllowBackground = obj.optBoolean("lockdownAllowBackground", base.lockdownAllowBackground),
-                            allowAdsOverride = obj.optBoolean("allowAdsOverride", base.allowAdsOverride),
-                            isAppLocked = obj.optBoolean("isAppLocked", base.isAppLocked),
-                            isCustomConfigured = obj.optBoolean("isCustomConfigured", true)
-                        )
-                    )
+                    batchRules.add(applyNonSensitiveAppRule(base, obj))
                     importedCount++
                 }
             }
@@ -1899,9 +1741,9 @@ class FirewallRepository(
             val endpointsArr = root.optJSONArray("endpointRules")
             if (endpointsArr != null) {
                 for (i in 0 until endpointsArr.length()) {
-                    val obj = endpointsArr.getJSONObject(i)
+                    val obj = endpointsArr.optJSONObject(i) ?: continue
                     val pkg = obj.optString("packageName").trim()
-                    val host = obj.optString("hostOrIp").trim().lowercase()
+                    val host = normalizeDnsRuleInput(obj.optString("hostOrIp"))
                     if (pkg.isBlank() || host.isBlank()) continue
                     val port = obj.optInt("port", 0).coerceIn(0, 65535)
                     val action = runCatching { EndpointAction.valueOf(obj.optString("action")) }
@@ -1922,8 +1764,8 @@ class FirewallRepository(
             val dnsArr = root.optJSONArray("customDnsRules")
             if (dnsArr != null) {
                 for (i in 0 until dnsArr.length()) {
-                    val obj = dnsArr.getJSONObject(i)
-                    val dom = obj.optString("domain").trim().lowercase()
+                    val obj = dnsArr.optJSONObject(i) ?: continue
+                    val dom = normalizeDnsRuleInput(obj.optString("domain"))
                     if (dom.isBlank()) continue
                     dnsBlocklistDao.upsert(
                         DnsBlocklistEntity(
@@ -1938,6 +1780,34 @@ class FirewallRepository(
                 }
             }
             importedCount
+        }
+    }
+
+    suspend fun resetScopeToDefaults(scope: com.example.data.model.ResetScope) = withContext(Dispatchers.IO) {
+        when (scope) {
+            com.example.data.model.ResetScope.PAGE_APPS -> {
+                appRuleDao.getAllRulesSnapshot().forEach { rule ->
+                    resetSingleAppRules(rule.packageName)
+                }
+            }
+            com.example.data.model.ResetScope.PAGE_ACTIVITY -> {
+                connectionLogDao.clearLogs()
+                threatEventDao.clearThreats()
+                discoveredTrackerDao.clearAll()
+            }
+            com.example.data.model.ResetScope.PAGE_RULES -> {
+                preferences.update { com.example.data.model.SettingsResetCatalog.resetPreferences(it, scope) }
+                dnsBlocklistDao.deleteCustomRules()
+            }
+            else -> {
+                preferences.update { com.example.data.model.SettingsResetCatalog.resetPreferences(it, scope) }
+            }
+        }
+    }
+
+    suspend fun upsertRulesBatch(rules: List<AppRuleEntity>) = withContext(Dispatchers.IO) {
+        if (rules.isNotEmpty()) {
+            appRuleDao.upsertRules(rules)
         }
     }
 
@@ -2080,6 +1950,9 @@ class FirewallRepository(
             // Reset preferences to baseline while keeping all Vault secrets/locks, VPN power & snapshot flag intact
             val baselinePrefs = FirewallPreferences(
                 isFirewallEnabled = currentPrefs.isFirewallEnabled,
+                humanOnlyVpnControl = true,
+                humanVpnTargetOn = currentPrefs.humanVpnTargetOn,
+                lastHumanVpnToggleMs = currentPrefs.lastHumanVpnToggleMs,
                 isLockdownMode = false,
                 appLockEngineEnabled = currentPrefs.appLockEngineEnabled,
                 vaultUseBiometric = currentPrefs.vaultUseBiometric,
@@ -2522,12 +2395,17 @@ class FirewallRepository(
         ): String {
             val prefsMap: Map<String, Any> = linkedMapOf(
                 "isLockdownMode" to prefs.isLockdownMode,
+                "networkOnlyMode" to prefs.networkOnlyMode.name,
+                "globalRulePrecedence" to prefs.globalRulePrecedence.name,
                 "engineMode" to prefs.engineMode.name,
                 "posture" to prefs.posture.name,
                 "activeProfile" to prefs.activeProfile.name,
                 "autoStartOnBoot" to prefs.autoStartOnBoot,
+                "humanOnlyVpnControl" to prefs.humanOnlyVpnControl,
                 "ipv6LeakProtection" to prefs.ipv6LeakProtection,
                 "captivePortalBypass" to prefs.captivePortalBypass,
+                "lockWifiGlobal" to prefs.lockWifiGlobal,
+                "lockOtherNetworkGlobal" to prefs.lockOtherNetworkGlobal,
                 "lockAllMobileData" to prefs.lockAllMobileData,
                 "lockSim1Global" to prefs.lockSim1Global,
                 "lockSim2Global" to prefs.lockSim2Global,
@@ -2701,6 +2579,7 @@ class FirewallRepository(
                     "blockCloudStorageExfil" to r.blockCloudStorageExfil,
                     "antiKickEnabled" to r.antiKickEnabled,
                     "antiBlockEnabled" to r.antiBlockEnabled,
+                    "followGlobalMode" to r.followGlobalMode,
                     "isCustomConfigured" to r.isCustomConfigured
                 )
             }
@@ -2772,14 +2651,19 @@ class FirewallRepository(
                 }
             }
             return cur.copy(
-                // NOTE: strictly preserves cur.isFirewallEnabled, Vault locks/hashes, proxy credentials & cleanerTreeUris
+                // NOTE: strictly preserves cur.isFirewallEnabled, cur.humanVpnTargetOn, Vault locks/hashes, proxy credentials & cleanerTreeUris
                 isLockdownMode = p.optBoolean("isLockdownMode", cur.isLockdownMode),
+                networkOnlyMode = runCatching { com.example.data.model.NetworkOnlyMode.valueOf(p.optString("networkOnlyMode")) }.getOrDefault(cur.networkOnlyMode),
+                globalRulePrecedence = runCatching { com.example.data.model.GlobalRulePrecedence.valueOf(p.optString("globalRulePrecedence")) }.getOrDefault(cur.globalRulePrecedence),
                 engineMode = runCatching { EngineMode.valueOf(p.optString("engineMode")) }.getOrDefault(cur.engineMode),
                 posture = runCatching { FirewallPosture.valueOf(p.optString("posture")) }.getOrDefault(cur.posture),
                 activeProfile = runCatching { TacticalProfile.valueOf(p.optString("activeProfile")) }.getOrDefault(cur.activeProfile),
                 autoStartOnBoot = p.optBoolean("autoStartOnBoot", cur.autoStartOnBoot),
+                humanOnlyVpnControl = p.optBoolean("humanOnlyVpnControl", cur.humanOnlyVpnControl),
                 ipv6LeakProtection = p.optBoolean("ipv6LeakProtection", cur.ipv6LeakProtection),
                 captivePortalBypass = p.optBoolean("captivePortalBypass", cur.captivePortalBypass),
+                lockWifiGlobal = p.optBoolean("lockWifiGlobal", cur.lockWifiGlobal),
+                lockOtherNetworkGlobal = p.optBoolean("lockOtherNetworkGlobal", cur.lockOtherNetworkGlobal),
                 lockAllMobileData = p.optBoolean("lockAllMobileData", cur.lockAllMobileData),
                 lockSim1Global = p.optBoolean("lockSim1Global", cur.lockSim1Global),
                 lockSim2Global = p.optBoolean("lockSim2Global", cur.lockSim2Global),
@@ -2945,8 +2829,40 @@ class FirewallRepository(
             blockCloudStorageExfil = obj.optBoolean("blockCloudStorageExfil", base.blockCloudStorageExfil),
             antiKickEnabled = obj.optBoolean("antiKickEnabled", base.antiKickEnabled),
             antiBlockEnabled = obj.optBoolean("antiBlockEnabled", base.antiBlockEnabled),
+            followGlobalMode = obj.optBoolean("followGlobalMode", base.followGlobalMode),
             isCustomConfigured = obj.optBoolean("isCustomConfigured", base.isCustomConfigured),
             lastUpdatedMs = System.currentTimeMillis()
         )
+
+        internal fun normalizeDnsRuleInput(raw: String): String {
+            var cleaned = raw.trim().lowercase()
+                .removePrefix("https://")
+                .removePrefix("http://")
+                .removePrefix("*.")
+            // Strip URL query strings and fragments before inspecting CIDR vs host
+            cleaned = cleaned.substringBefore('?').substringBefore('#')
+            if (cleaned.isBlank()) return ""
+
+            // Preserve valid IPv4 (/0..32) and IPv6 (/0..128) CIDR entries verbatim
+            if (com.example.vpn.PacketInspector.isValidIpCidr(cleaned)) {
+                return cleaned
+            }
+
+            // Strip any URL path
+            cleaned = cleaned.substringBefore('/').trim()
+
+            // Handle bracketed IPv6 literals like [2001:db8::1]:443
+            if (cleaned.startsWith('[')) {
+                val closeIdx = cleaned.indexOf(']')
+                if (closeIdx > 1) {
+                    cleaned = cleaned.substring(1, closeIdx)
+                }
+            } else if (cleaned.count { it == ':' } == 1) {
+                // Single colon indicates host:port or ipv4:port (leave bare IPv6 with 2+ colons untouched)
+                cleaned = cleaned.substringBefore(':')
+            }
+
+            return cleaned.trim().trimEnd('.')
+        }
     }
 }
